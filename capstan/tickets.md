@@ -1,0 +1,32 @@
+# Capstan tickets
+
+A ticket is one Markdown file named `NNN-<slug>.md` in a feature's ticket
+directory, with YAML frontmatter. The first four fields are `design-workflow`'s
+slice metadata, unchanged; the rest are optional Capstan fields.
+
+```yaml
+---
+id: "003"                 # quoted, matches the file's numeric prefix
+status: planned           # planned, blocked, in progress, checks pending,
+                          # ready for review, done
+depends_on: ["001", "002"]
+blockers: []              # non-empty strings for anything else in the way
+os: any                   # any (default), linux, or macos
+workload: heavy           # heavy (default) uses a build slot; light doesn't
+preserve_commits: false   # true keeps the ticket's commits instead of squashing
+---
+```
+
+The first `# ` heading is the ticket's title.
+
+`capstan-plan <dir>` checks every ticket and the references between them:
+duplicate IDs, missing or self dependencies, cycles, and `blocked` tickets with
+no stated reason are plan errors. A ticket is available when its status is
+`planned`, it has no blockers, and every dependency is `done`. A plan with any
+error has nothing available, so fix the plan before Hamster starts work.
+
+Hamster also dispatches feature checks under reserved IDs: `qa-linux` and
+`qa-macos` for cross-OS QA, `final-review` for the Final Reviewer, with a `-2`
+and so on for a rerun in a fresh workspace. They aren't files, and since ticket
+IDs are all digits, they can't collide with one
+([D-022](../docs/designs/capstan/decisions.md#d-022--feature-checks-run-as-stand-in-tickets)).

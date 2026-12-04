@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Every capstan-* command is a link to this file. It runs the command with the
+# Python or Node from the agentfiles flake, so a node gets the pinned versions,
+# and straight from this checkout, so edits are live.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+TOOLS="${CAPSTAN_TOOLS:-$HOME/.local/state/capstan/tools}"
+export CAPSTAN_TOOLS="$TOOLS"
+
+# ~/.local/bin/capstan-match links to capstan/bin/capstan-match, which links to
+# this file. Following every link finds the checkout's capstan/ directory.
+capstan_root() {
+	local script bin_dir
+	script="$(readlink -f "${BASH_SOURCE[0]}")"
+	bin_dir="$(dirname "$script")"
+	dirname "$bin_dir"
+}
+
+require_tools() {
+	if [[ ! -x "$TOOLS/bin/python3" || ! -x "$TOOLS/bin/node" ]]; then
+		printf 'capstan: tools missing at %s; from the agentfiles checkout run:\n' "$TOOLS" >&2
+		printf '  nix build .#capstan-tools --out-link %s\n' "$TOOLS" >&2
+		exit 1
+	fi
+}
+
+main() {
+	local command root
+	# The name it was invoked by, before any link is followed, picks the command.
+	command="$(basename "$0")"
+	root="$(capstan_root)"
+	require_tools
+
+	if [[ "$command" == "capstan-paseo" ]]; then
+		if [[ ! -d "$root/paseo/node_modules" ]]; then
+			printf 'capstan-paseo: run "pnpm install --frozen-lockfile" in %s\n' "$root/paseo" >&2
+			exit 1
+		fi
+		exec "$TOOLS/bin/node" "$root/paseo/src/main.ts" "$@"
+	fi
+	exec "$TOOLS/bin/python3" "$root/lib/cli.py" "$command" "$@"
+}
+
+main "$@"

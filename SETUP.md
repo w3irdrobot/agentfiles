@@ -20,6 +20,10 @@ It is configuration deployment, not workstation provisioning or agent installati
    ./link.py --tools maple,codex --dry-run
    ```
 
+   It also links the global gitignore to `~/.config/git/ignore`. An existing
+   file there, or a Git `core.excludesFile` setting, is reported as a conflict.
+   If the node will run Capstan workers or coordinate them, add `--capstan` and
+   confirm Nix with flakes is installed; see the README's Capstan section.
 5. Report conflicts and reconcile them with the user. Do not delete or replace
    existing instructions, skills, or links automatically. If the preview succeeds
    and deployment was requested, repeat without `--dry-run`.
@@ -30,7 +34,8 @@ It is configuration deployment, not workstation provisioning or agent installati
 7. Verify links and skill discovery in a fresh session of each selected tool.
    Check that the shared instructions and any node guidance are actually read.
    For Paseo, verify discovery in the app with each configured
-   provider and check that its process uses the intended home.
+   provider and check that its process uses the intended home. On a Capstan
+   host, run `~/.local/bin/capstan-sync` once, then `capstan-status`.
 8. Report the checkout path/revision, selected tools, changed links, conflicts,
    and checks actually performed. Do not claim a filesystem check proves runtime
    loading. Keep the checkout: installed links point into it.

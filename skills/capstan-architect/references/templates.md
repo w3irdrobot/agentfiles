@@ -1,0 +1,144 @@
+# Document shapes
+
+Starting points, not forms to fill. Use the repository's own locations and
+formats when it has them, drop sections that don't apply, and replace every
+placeholder with real content.
+
+## Design: `docs/designs/<feature>/design.md`
+
+```markdown
+# <Feature>
+
+<What we're building and the problem it solves, in a short opening.>
+
+Status: <draft or accepted direction; only what's known.>
+
+## The problem
+
+<Who needs this, what they do today, and what's missing.>
+
+## What using it looks like
+
+<One or two concrete scenarios, API examples, or flows. Label pseudocode.>
+
+## Current behavior
+
+<For a change to existing code: the code paths and contracts it touches, and
+where docs and code disagree.>
+
+## The approach
+
+<Responsibilities, data and control flow, integration points, and why this shape
+fits. Topic subsections as needed.>
+
+## Tradeoffs
+
+<Alternatives actually considered and the costs we accept. Link decisions.>
+
+## Open questions
+
+<What needs deciding, why it matters, and which tickets it blocks.>
+
+## Supporting documents
+
+<Decision log, ticket plan, and existing specs.>
+```
+
+## Decision log: `decisions.md`
+
+```markdown
+# <Feature> decisions
+
+Significant accepted choices for [<feature>](design.md). Proposals stay in the
+design's open questions until accepted.
+
+## D-001 — <Choice>
+
+Accepted: <YYYY-MM-DD>
+
+**Choice:** <What we decided.>
+
+**Why:** <Context, and why this fits better than the alternatives considered.>
+
+**Tradeoff:** <Costs and limits we accept.>
+```
+
+Use the next unused ID. To change a decision, add a new entry with
+`Supersedes: D-00N` and mark the old one `Superseded by:`; keep its rationale.
+
+## Ticket index: `tickets/README.md`
+
+```markdown
+# <Feature> tickets
+
+The ticket plan for [<feature>](../design.md). Each file's frontmatter is
+canonical over this list. Hamster starts every available ticket once Alex
+approves the plan.
+
+1. [001 — <Observable outcome>](001-<slug>.md) — planned.
+2. [002 — <Observable outcome>](002-<slug>.md) — planned; depends on 001.
+```
+
+## Ticket: `tickets/NNN-<slug>.md`
+
+`capstan-plan` checks the frontmatter:
+
+- `id`: a quoted number matching the file's prefix, such as `"001"`. Digits
+  only; Hamster reserves names like `qa-linux` for its feature checks.
+- `status`: `planned`, `blocked`, `in progress`, `checks pending`,
+  `ready for review`, or `done`. New tickets are `planned`; Hamster moves them.
+- `depends_on`: quoted IDs of tickets that must be `done` first, or `[]`. No
+  cycles, and no ticket depending on itself.
+- `blockers`: non-empty strings for anything else in the way, or `[]`. A
+  `blocked` ticket needs a dependency or a blocker.
+- `os` (optional): `any` (default), `linux`, or `macos`.
+- `workload` (optional): `heavy` (default) takes a build slot; `light` doesn't.
+- `preserve_commits` (optional): `true` lands the ticket's commits as they are
+  instead of squashing them into one.
+
+```markdown
+---
+id: "001"
+status: planned
+depends_on: []
+blockers: []
+os: any
+workload: heavy
+---
+
+# 001 — <Observable outcome>
+
+## Outcome
+
+<What someone can do after this ticket that they can't now.>
+
+## Scope
+
+<Included behavior, and the adjacent work deliberately left out.>
+
+## Dependencies and decisions
+
+<Earlier tickets, design and decision links, and blockers. "None" if none.>
+
+## Implementation plan
+
+<Likely files and modules, marked proposed where they don't exist yet.>
+
+1. <Concrete step.>
+2. <Integration and tests.>
+
+## Acceptance criteria
+
+- [ ] <Observable behavior, checkable against a file, a test, or a command.>
+- [ ] <A failure case or boundary that matters.>
+- [ ] <Formatter and linter clean, readable to a maintainer, one concern per
+      commit.>
+
+## Validation plan
+
+<The real commands, inputs and their sizes, and environments to check on.>
+
+## Results
+
+Not started.
+```

@@ -1,0 +1,79 @@
+# Model pool per Capstan role (D-012).
+#
+# `family` is who trained the model, not who serves it, so diversity checks
+# still hold when one provider serves several families. Maple doesn't say who
+# trained ergo or inkling, so each counts as its own family.
+#
+# `thinking` is the thinking option Capstan launches with. It's null for models
+# that have no thinking options, and the launch leaves thinkingOptionId out.
+
+# Workers run unattended in their own workspaces (D-013): the mode or provider
+# options each provider needs so it doesn't stop to ask permission.
+unattended:
+  claude: {mode: bypassPermissions}
+  codex: {mode: full-access}
+  antigravity: {mode: full-access}
+  maple: {options: {auto_accept: true}}
+
+excluded:
+  - codex/gpt-6.2-astra
+  - maple/kimi-k3-1-pro
+
+models:
+  claude/claude-fable-5-2: {family: anthropic, thinking: medium}
+  claude/claude-opus-5-5: {family: anthropic, thinking: medium}
+  claude/claude-sonnet-5-5: {family: anthropic, thinking: medium}
+  codex/gpt-6.2-sol: {family: openai, thinking: high}
+  codex/gpt-6-luna: {family: openai, thinking: medium}
+  antigravity/gemini-4-neon: {family: google, thinking: high}
+  maple/ergo: {family: ergo, thinking: null}
+  maple/inkling-2-small: {family: inkling, thinking: high}
+  maple/glm-5-3: {family: zhipu, thinking: high}
+  maple/glm-5-3-flash: {family: zhipu, thinking: high}
+  maple/deepseek-v4-1-flash: {family: deepseek, thinking: high}
+  maple/deepseek-v4-1-flash-1017-uncensored: {family: deepseek, thinking: high}
+
+roles:
+  architect:
+    - claude/claude-fable-5-2
+    - antigravity/gemini-4-neon
+  hamster:
+    - claude/claude-opus-5-5
+    - claude/claude-sonnet-5-5
+    - codex/gpt-6.2-sol
+  implementer: &builders
+    - claude/claude-opus-5-5
+    - codex/gpt-6.2-sol
+    - antigravity/gemini-4-neon
+    - maple/ergo
+    - maple/inkling-2-small
+    - maple/glm-5-3
+  fixer: *builders
+  deslop:
+    - claude/claude-sonnet-5-5
+    - codex/gpt-6-luna
+    - maple/ergo
+    - maple/glm-5-3-flash
+    - maple/deepseek-v4-1-flash
+    - maple/inkling-2-small
+  ticket-qa: &qa
+    - claude/claude-opus-5-5
+    - codex/gpt-6.2-sol
+    - antigravity/gemini-4-neon
+    - maple/ergo
+    - maple/inkling-2-small
+    - maple/glm-5-3
+    - maple/glm-5-3-flash
+    - maple/deepseek-v4-1-flash
+  cross-os-qa: *qa
+  final-reviewer:
+    - claude/claude-fable-5-2
+    - claude/claude-opus-5-5
+    - codex/gpt-6.2-sol
+    - antigravity/gemini-4-neon
+  # Defensive security review; ergo first. The uncensored model is the last
+  # resort when other providers refuse, always paired with a stronger reviewer.
+  security-review:
+    - maple/ergo
+  refusal-fallback:
+    - maple/deepseek-v4-1-flash-1017-uncensored

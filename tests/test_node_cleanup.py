@@ -19,6 +19,10 @@ cleanup = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(cleanup)
 
 
+@unittest.skipUnless(
+    sys.platform.startswith("linux"),
+    "node-cleanup is Linux-only node tooling",
+)
 class NodeCleanupTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -187,9 +191,15 @@ class NodeCleanupTests(unittest.TestCase):
 
     def test_report_does_not_change_repository_files_or_index(self):
         paths = [self.repo / "source.txt", self.repo / ".git/index", self.repo / ".git/HEAD"]
-        before = {str(p): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest()) for p in paths}
+        before = {
+            str(p): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
+            for p in paths
+        }
         self.inventory().report()
-        after = {str(p): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest()) for p in paths}
+        after = {
+            str(p): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
+            for p in paths
+        }
         self.assertEqual(before, after)
 
     def test_apply_is_rejected_before_scanning(self):

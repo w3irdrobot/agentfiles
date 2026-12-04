@@ -1,0 +1,82 @@
+"""Ticket plan validation and which tickets Hamster may start."""
+
+from pathlib import Path
+import sys
+import unittest
+
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
+import tickets  # noqa: E402
+
+
+def document(ticket_id, status="planned", depends_on=(), blockers=()):
+    frontmatter = {
+        "id": ticket_id,
+        "status": status,
+        "depends_on": list(depends_on),
+        "blockers": list(blockers),
+    }
+    return (f"{ticket_id}-ticket.md", f"{ticket_id} — ticket", frontmatter)
+
+
+def available_ids(*documents):
+    plan = tickets.build_plan(documents)
+    return [ticket.id for ticket in tickets.available(plan)]
+
+
+class AvailabilityTests(unittest.TestCase):
+    def test_planned_ticket_with_finished_dependencies_is_available(self):
+        ids = available_ids(document("001", status="done"), document("002", depends_on=["001"]))
+
+        self.assertEqual(ids, ["002"])
+
+    def test_unfinished_dependency_holds_a_ticket(self):
+        ids = available_ids(document("001", status="ready for review"),
+                            document("002", depends_on=["001"]))
+
+        self.assertEqual(ids, [])
+
+    def test_blocker_holds_a_ticket(self):
+        ids = available_ids(document("001", blockers=["needs a decision on X"]))
+
+        self.assertEqual(ids, [])
+
+
+class PlanErrorTests(unittest.TestCase):
+    def assert_plan_error(self, documents, expected):
+        plan = tickets.build_plan(documents)
+
+        self.assertTrue(any(expected in error for error in plan.errors), plan.errors)
+        self.assertEqual(tickets.available(plan), [])
+
+    def test_cycle_is_an_error_and_nothing_is_available(self):
+        documents = [
+            document("001", depends_on=["002"]),
+            document("002", depends_on=["001"]),
+            document("003"),
+        ]
+
+        self.assert_plan_error(documents, "dependency cycle")
+
+    def test_missing_dependency_is_an_error(self):
+        self.assert_plan_error([document("001", depends_on=["009"])], "missing ticket(s) 009")
+
+    def test_repeated_dependency_is_an_error(self):
+        documents = [document("001", status="done"), document("002", depends_on=["001", "001"])]
+
+        self.assert_plan_error(documents, "dependency 001 more than once")
+
+    def test_duplicate_id_is_an_error(self):
+        duplicate = ("001-other.md", "001 — other", document("001")[2])
+
+        self.assert_plan_error([document("001"), duplicate], "duplicate id 001")
+
+    def test_unquoted_id_is_an_error(self):
+        file, title, frontmatter = document("001")
+        unquoted = (file, title, {**frontmatter, "id": 1})
+
+        self.assert_plan_error([unquoted], "id must be a quoted string")
+
+
+if __name__ == "__main__":
+    unittest.main()
