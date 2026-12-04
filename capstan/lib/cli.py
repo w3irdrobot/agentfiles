@@ -398,7 +398,9 @@ def state_lock(name):
 def find_ticket(directory, ticket_id):
     """The ticket from the plan in `directory`, or the stand-in for a feature check.
 
-    A feature check covers the whole feature, so every ticket must be done first.
+    A feature check covers the whole feature, so every ticket must be merged
+    first: `done`, or `ready for review` once Hamster has closed out and a check
+    is rerun.
     """
     documents, read_errors = ticket_files.read_documents(directory)
     ticket_plan = tickets.build_plan(documents)
@@ -406,7 +408,8 @@ def find_ticket(directory, ticket_id):
         raise fleet.FleetError(f"{directory} has plan errors or no tickets; run capstan-plan")
     check = dispatch.feature_check(ticket_id)
     if check:
-        unfinished = [ticket.id for ticket in ticket_plan.tickets if ticket.status != "done"]
+        unfinished = [ticket.id for ticket in ticket_plan.tickets
+                      if ticket.status not in ("done", "ready for review")]
         if unfinished:
             raise fleet.FleetError(f"{ticket_id} checks the whole feature, but ticket(s) "
                                    f"{', '.join(unfinished)} aren't done")

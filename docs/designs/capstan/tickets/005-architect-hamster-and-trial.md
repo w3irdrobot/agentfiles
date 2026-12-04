@@ -1,6 +1,6 @@
 ---
 id: "005"
-status: in progress
+status: checks pending
 depends_on: ["001", "002", "003", "004"]
 blockers: []
 ---
@@ -64,14 +64,14 @@ Paths are proposed.
 
 - [ ] `capstan-sync --pull` refuses a dirty checkout and reports it; on a clean
       one it fast-forwards and links. `--all-hosts` does the same per host.
-- [ ] Rerunning `link.py` or `capstan-sync` changes nothing, and CI's rehearsal
+- [x] Rerunning `link.py` or `capstan-sync` changes nothing, and CI's rehearsal
       covers the new links.
 - [ ] In the trial, the Architect detaches after handoff, Hamster runs unblocked
       tickets in parallel across at least two hosts, every ticket gets a Deslop
       pass, and every merged ticket is one commit on `feat/<feature>`.
-- [ ] Cross-OS QA runs on Linux and macOS from the pushed branch, and the Final
+- [x] Cross-OS QA runs on Linux and macOS from the pushed branch, and the Final
       Reviewer is on a family other than the dominant ticket family.
-- [ ] Hamster interrupted Alex only for the D-006 cases and asked before opening
+- [x] Hamster interrupted Alex only for the D-006 cases and asked before opening
       the PR.
 - [ ] Formatter and linter clean, a fresh reviewer finds it maintainable, one
       concern per commit.
@@ -220,3 +220,64 @@ Not yet checked: any of it live. `capstan-sync` can't run for real on
 `agent-node` until this is on `main`, since the node's links point at the main
 checkout; `--all-hosts` needs `capstan-sync` linked on the Mac first. Review
 and the trial are next.
+
+### Deployment and decisions after review, 2026-12-04
+
+- PR #3 opened from `feat/capstan` to `main`. CI first failed: `gitops` copied
+  the environment at import, so the merge tests' Git identity never reached
+  Git and they only passed where a global identity existed. Fixed; CI green.
+- With Alex's go-ahead, `agent-node`'s and the Mac's linked agentfiles
+  checkouts were detached at `origin/feat/capstan` and set up with
+  `link.py --capstan` and `capstan-sync`. No conflicts on either; a second
+  `capstan-sync` changed nothing on both.
+- Alex confirmed D-022 and D-023, replaced D-024 with a Deslop carry for small
+  fix rounds (`capstan-gate --carried-from`, checked by ancestry against the
+  recorded pass), and chose D-025: hosts are asked with a dry-run push whether
+  they can push to a repo, since the Mac's token only reaches MaplePrivacyLabs.
+  Probed live: `agent-node` can push to agentfiles, the Mac can't.
+- `capstan-handoff` starts Hamster in the pool's unattended mode, as Alex chose.
+
+### Trial, 2026-12-04
+
+Feature `cli-polish` in agentfiles (PR #4, `feat/cli-polish` into
+`feat/capstan`): 001 `capstan-status --feature`, 002 a command reference, and
+003, which Hamster added after macOS QA, skipping two Linux-only test suites
+off Linux. The record is
+`~/.local/state/capstan/github.com/w3irdrobot/agentfiles/cli-polish/hamster.md`,
+with every worker report under `reports/`.
+
+- The Architect (this session) handed off with `capstan-handoff` and didn't
+  follow Hamster. Hamster ran on `claude/claude-opus-5-5` in bypass mode.
+- 001 and 002 ran in parallel on `agent-node`. Implementers `maple/glm-5-3`
+  and `maple/inkling-2-small`, then Deslop `maple/ergo` on both (one with
+  edits), then QA `antigravity/gemini-4-neon` and `maple/glm-5-3-flash`, each
+  on another family. Both passed in one round and merged as one commit each.
+  003: `antigravity/gemini-4-neon`, Deslop `codex/gpt-6-luna`, QA
+  `maple/inkling-2-small`, one round.
+- Cross-OS QA: Linux (`maple/deepseek-v4-1-flash`) passed. macOS
+  (`claude/claude-opus-5-5`, on the Mac with `can_push: false`) failed on 16
+  tests in two suites for Linux-only tools, unrelated to the feature. With no
+  Fixer possible on the Mac, Hamster asked Alex, then added ticket 003 on
+  Linux. Reruns `qa-linux-2` and `qa-macos-2` (`codex/gpt-6.2-sol`) passed at
+  the new tip.
+- The Final Reviewer `claude/claude-fable-5-2` avoided the three implementer
+  families (a tie) and passed twice, with three minor notes.
+- Interrupts: asking to open the PR, and the macOS failure. Both are D-006
+  cases.
+
+Found by the trial:
+
+- Feature checks refused to rerun once Hamster had set tickets to
+  `ready for review`; Hamster worked around it by hand. Dispatch now accepts
+  `ready for review` too.
+- Workers in agentfiles worktrees had to `pnpm install` to run
+  `capstan-paseo`, and two did it in the wrong directory and cleaned up. That
+  only affects work on agentfiles itself.
+- Alex asked for the macOS Fixer to run "elsewhere". Dispatch has no way to
+  move a check's Fixer to another host; Hamster's new ticket did the job.
+
+Not met: tickets didn't spread across two hosts, since the Mac can't push to
+this repo, so it only ran QA. `capstan-sync --pull` and `--all-hosts` haven't
+run live, since both checkouts sit detached on the feature branch until PR #3
+merges. And the review never passed: the last round's findings were fixed
+after the cap.

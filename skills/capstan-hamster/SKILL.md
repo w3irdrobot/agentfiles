@@ -131,7 +131,8 @@ gone idle without a report; nudge it once, then treat it as blocked.
 
 When every ticket is `done`:
 
-Dispatch refuses these until every ticket in your working copy is `done`.
+Dispatch refuses these until every ticket in your working copy is `done` (or
+`ready for review`, after closing out).
 
 1. Dispatch `qa-linux` and `qa-macos` together:
    `capstan-dispatch <feature> qa-<os> --role cross-os-qa --tickets <tickets>`.

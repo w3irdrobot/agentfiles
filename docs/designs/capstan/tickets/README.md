@@ -20,8 +20,8 @@ Capstan can't run itself until 005.
    — ready for review; merge and guard passed Codex review; cleanup failed three
      rounds, last findings handled after the cap.
 5. [005 — Architect and Hamster skills, `capstan-sync`, and an end-to-end trial](005-architect-hamster-and-trial.md)
-   — in progress; built, Codex review failed three rounds with the last findings
-     handled after the cap; the trial is next.
+   — checks pending; trial `cli-polish` ran end to end (PR #4); two-host
+     tickets and a live `capstan-sync --pull` still unchecked.
 
 003 and 004 can run in parallel once 002 is done.
 
