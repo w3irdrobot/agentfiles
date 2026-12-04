@@ -287,5 +287,5 @@ after the cap.
 Alex held the retirement: long-running designs on `agent-node` still use
 `design-workflow` and `program-pm`. Both skills now open with a "retiring soon"
 note, with their descriptions unchanged so those runs keep loading them. The
-removal is ready on the `retire-old-workflows` branch (PR #5, closed for now)
-for when those jobs finish.
+removal (closed PR #5) was dropped, branch and all; it gets redone when Alex
+says those jobs are finished.
