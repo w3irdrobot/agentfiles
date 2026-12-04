@@ -106,8 +106,9 @@ What's built, before review and the trial:
   now record their start commit, and cleanup removes an unmerged worktree that's
   still there.
 - `capstan-gate <feature> <id> deslop|qa --commit <sha>` records a pass after
-  checking the commit is what's on origin; every fix round gets a fresh Deslop
-  ([D-024](../decisions.md#d-024--every-fix-round-gets-a-fresh-deslop)).
+  checking the commit is what's on origin; a small fix round can carry Deslop's
+  pass with `--carried-from`
+  ([D-024](../decisions.md#d-024--small-fix-rounds-carry-deslops-pass)).
 - `skills/capstan-hamster` and `skills/capstan-architect`, the latter with its
   own copy of `design-workflow`'s writing guide and Capstan templates. Hamster
   creates `feat/<feature>` and makes one closing doc commit itself

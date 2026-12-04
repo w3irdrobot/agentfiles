@@ -81,8 +81,12 @@ For each ticket `capstan-plan` lists as available, without asking:
 5. When QA reports `fail`, that's the next round, up to three. Send the
    findings to the same Implementer with the Paseo MCP `send_agent_prompt`
    tool (its `serverId` is the host's), and push back on findings that can't
-   happen with real inputs rather than passing them on. Every new commit needs
-   a fresh Deslop before QA, since both gates name the exact commit merged.
+   happen with real inputs rather than passing them on. Both gates name the
+   exact commit merged, so a new commit needs a Deslop pass too. After a large
+   round, dispatch a fresh Deslop. After a small one, a few lines fixing QA's
+   findings with no new files or rewritten history, carry the last pass
+   instead: `capstan-gate <feature> <id> deslop --commit <new tip>
+   --carried-from <commit Deslop passed>`. Note which you chose in your record.
    Send the next round to the same QA agent. After a third failed round, stop
    the ticket and bring Alex the open findings.
 

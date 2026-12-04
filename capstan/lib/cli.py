@@ -634,8 +634,13 @@ def gate(argv):
     parser.add_argument("ticket")
     parser.add_argument("gate", choices=("deslop", "qa"))
     parser.add_argument("--commit", required=True, help="the commit the worker reported passing")
+    parser.add_argument("--carried-from", metavar="COMMIT",
+                        help="deslop only: carry the pass recorded at COMMIT to --commit, "
+                        "for a small fix round (D-024)")
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     args = parser.parse_args(argv)
+    if args.carried_from and args.gate != "deslop":
+        parser.error("--carried-from is only for the deslop gate")
 
     gitops.check_name("feature", args.feature)
     gitops.check_name("ticket id", args.ticket)
@@ -652,12 +657,27 @@ def gate(argv):
         raise fleet.FleetError(f"origin's {wip} is at {tips[0]}, not the passed "
                                f"{args.commit}; the pass doesn't cover what was pushed")
 
+    if args.carried_from:
+        # Fetched by name, so the ancestry check sees exactly what origin has.
+        gitops.git(repo, "fetch", "--quiet", "origin",
+                   f"+{wip}:refs/remotes/origin/wip/{args.feature}/{args.ticket}")
+        if gitops.git(repo, "merge-base", "--is-ancestor", args.carried_from, args.commit,
+                      check=False).returncode != 0:
+            raise fleet.FleetError(f"{args.carried_from} isn't an ancestor of {args.commit}; "
+                                   "a rewritten branch needs a fresh Deslop pass")
+
     with state_lock("dispatch"):
         state = fleet.load_ticket_state(key, args.feature, args.ticket)
+        if args.carried_from:
+            if state.get("deslop_passed") != args.carried_from:
+                raise fleet.FleetError(f"Deslop's recorded pass is {state.get('deslop_passed')}, "
+                                       f"not {args.carried_from}; nothing to carry")
+            state.setdefault("deslop_carried", []).append(
+                {"from": args.carried_from, "to": args.commit})
         state[f"{args.gate}_passed"] = args.commit
         fleet.save_ticket_state(key, args.feature, args.ticket, state)
-    print(f"capstan-gate: {args.gate} passed at {args.commit} for "
-          f"{args.feature} {args.ticket}")
+    how = f"carried from {args.carried_from} to" if args.carried_from else "passed at"
+    print(f"capstan-gate: {args.gate} {how} {args.commit} for {args.feature} {args.ticket}")
     return 0
 
 

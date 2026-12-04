@@ -11,7 +11,7 @@ below this brief carry the failure report.
   it here.
 - Rerun the failing commands and the tests around your change, then commit with
   a message that says what broke and why, and push your branch.
-- A fresh Deslop agent and the QA runner check your fix after you.
+- A Deslop pass and the QA runner check your fix after you.
 
 Results:
 

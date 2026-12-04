@@ -152,7 +152,7 @@ pass after reviewers have already passed the code.
 **Tradeoff:** A slow or busy node keeps its ticket, and live agents and worktrees
 hold resources until the ticket or PR is done.
 
-Amended by: [D-024](#d-024--every-fix-round-gets-a-fresh-deslop)
+Amended by: [D-024](#d-024--small-fix-rounds-carry-deslops-pass)
 
 ## D-010 — Cross-OS QA from GitHub, in-place Fixers, cold final review
 
@@ -381,8 +381,7 @@ with the daemon's version. The TypeScript stays limited to Paseo I/O.
 
 ## D-022 — Feature checks run as stand-in tickets
 
-Accepted: 2026-12-04, by the Capstan lead under the standing go-ahead for the
-build; Alex to confirm in review.
+Accepted: 2026-12-04, proposed by the Capstan lead and confirmed by Alex.
 
 **Choice:** Cross-OS QA and the final review are dispatched under reserved IDs
 (`qa-linux`, `qa-macos`, `final-review`, with `-2` and so on for reruns) that
@@ -403,7 +402,7 @@ cleanup.
 
 ## D-023 — Hamster's own commits on feat/<feature>
 
-Accepted: 2026-12-04, by the Capstan lead; Alex to confirm in review.
+Accepted: 2026-12-04, proposed by the Capstan lead and confirmed by Alex.
 
 Amends: [D-008](#d-008--hamster-is-the-only-writer-to-featfeature)
 
@@ -420,19 +419,27 @@ change would put a commit between every ticket merge.
 **Tradeoff:** Two writes skip the deslop and QA gates; they only touch the
 design docs, which Alex reviews with the PR.
 
-## D-024 — Every fix round gets a fresh Deslop
+## D-024 — Small fix rounds carry Deslop's pass
 
-Accepted: 2026-12-04, by the Capstan lead; Alex to confirm in review.
+Accepted: 2026-12-04, by Alex.
 
 Amends: [D-009](#d-009--same-node-and-worktree-for-a-tickets-whole-pipeline)
 
 **Choice:** `capstan-gate` records the exact commit a Deslop or QA pass
-approved, and `capstan-merge` needs both to equal the branch tip. So every new
-commit, including a small fix round, gets a fresh Deslop pass before QA looks
-at it again, not only large rounds.
+approved, and `capstan-merge` needs both to equal the branch tip. After a
+large fix round Hamster dispatches a fresh Deslop. After a small one, a few
+lines fixing QA's findings with no new files, Hamster carries the last pass
+forward with `capstan-gate ... deslop --commit <new> --carried-from <old>`.
+That only works when `<old>` is the recorded pass and an ancestor of `<new>`
+on origin, so rewritten history always gets a fresh Deslop. Each carry is kept
+in the ticket's state.
 
-**Why:** Ticket 004 bound the gates to commits so a push after QA can't slip
-through. Letting Hamster carry a Deslop pass across commits by judgment would
-reopen that.
+**Why:** A Deslop run for a one-line fix costs more than it catches. Checking
+ancestry and the recorded pass keeps 004's guarantee: nothing pushed after QA
+merges without QA, and a carry can't skip work Deslop never saw on the branch.
 
-**Tradeoff:** One more cheap-model run per fix round.
+**Considered:** A fresh Deslop every round, proposed first; Alex chose the
+cheaper carry.
+
+**Tradeoff:** Whether a round is small is Hamster's judgment, and a carried
+round's lines get QA's readability check but not Deslop's.
