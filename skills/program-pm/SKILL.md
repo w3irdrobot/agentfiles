@@ -5,6 +5,10 @@ description: Act as the program manager for a feature that spans several slices.
 
 # Program PM
 
+> **Retiring soon.** Capstan's `capstan-architect` and `capstan-hamster` replace
+> this skill. It stays until the designs still running with it on `agent-node`
+> finish; finish those with it, and start new work with Capstan.
+
 One long-lived session keeps a multi-slice feature moving. It owns the plan and
 the conversation with Alex, and it hands the building and the checking to
 others:

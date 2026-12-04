@@ -281,3 +281,11 @@ this repo, so it only ran QA. `capstan-sync --pull` and `--all-hosts` haven't
 run live, since both checkouts sit detached on the feature branch until PR #3
 merges. And the review never passed: the last round's findings were fixed
 after the cap.
+
+### Retirement deferred, 2026-12-04
+
+Alex held the retirement: long-running designs on `agent-node` still use
+`design-workflow` and `program-pm`. Both skills now open with a "retiring soon"
+note, with their descriptions unchanged so those runs keep loading them. The
+removal is ready on the `retire-old-workflows` branch (PR #5, closed for now)
+for when those jobs finish.

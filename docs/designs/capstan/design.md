@@ -222,8 +222,9 @@ the checkout is clean, and `--all-hosts` brings every other connected host to
 the same commit through Paseo terminals, the way Capstan reaches any host. It
 never pulls over local changes.
 
-`design-workflow` and `program-pm` stay until Capstan completes an end-to-end
-trial on a real feature, then get retired.
+`design-workflow` and `program-pm` passed their retirement condition with
+Capstan's first trial, `cli-polish`, but stay, marked as retiring soon, until
+the long-running designs on `agent-node` that use them finish.
 
 ### Proposed layout in this repo
 

@@ -5,6 +5,10 @@ description: Collaboratively design new projects or scoped features in existing 
 
 # Design workflow
 
+> **Retiring soon.** Capstan's `capstan-architect` and `capstan-hamster` replace
+> this skill. It stays until the designs still running with it on `agent-node`
+> finish; finish those with it, and start new work with Capstan.
+
 Help turn an idea into an understandable design and a sequence of reviewable
 changes. This is a collaborative workflow, not a document-generation checklist.
 Enter at the stage the user requested; do not repeat an interview or regenerate
