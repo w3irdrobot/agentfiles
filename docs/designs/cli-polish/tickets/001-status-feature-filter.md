@@ -1,6 +1,6 @@
 ---
 id: "001"
-status: planned
+status: ready for review
 depends_on: []
 blockers: []
 os: linux
@@ -50,4 +50,25 @@ Run the unit tests. Run `capstan/bin/capstan-status --feature cli-polish` and
 
 ## Results
 
-Not started.
+### Build, 2026-12-04
+
+Merged as `2146e0d` on `feat/cli-polish` after one QA round, all on agent-node.
+
+- Implementer: `maple/glm-5-3`. Added `agents_for_feature()` in
+  `capstan/lib/cli.py`, wired `--feature` into `status()` ahead of both outputs,
+  and four unit tests in `tests/test_capstan_status.py`.
+- Deslop: `maple/ergo`. Passed `8674560` with no edits.
+- Ticket QA: `antigravity/gemini-4-neon`. Passed `8674560`: 113 tests under
+  `umask 022` on Python 3.13.5 and the pinned 3.14.10, ruff clean, live
+  `capstan-status` with and without `--feature` and `--json`, and a probe on a
+  real `capstan-paseo snapshot` with other-feature, unlabeled, prefix-colliding,
+  and empty-label agents added.
+- Linux QA (`maple/deepseek-v4-1-flash`) passed the feature tip `143b531`;
+  macOS QA was skipped for this trial, since the Mac mini can't push to GitHub
+  yet.
+- Final review (`claude/claude-fable-5-2`) passed `143b531`. It also checked
+  that flipping the filter's comparison fails the tests, that 6,000 synthetic
+  near-miss agents filter exactly, and that output without `--feature` is
+  byte-identical to `33f7b51`. Its non-blocking notes: a mistyped feature prints
+  "No Capstan agents." without naming the feature, and the test uses the literal
+  label rather than `hosts.FEATURE_LABEL`.

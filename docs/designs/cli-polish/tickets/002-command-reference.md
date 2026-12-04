@@ -1,6 +1,6 @@
 ---
 id: "002"
-status: planned
+status: ready for review
 depends_on: []
 blockers: []
 os: linux
@@ -53,4 +53,17 @@ Compare the list with `ls capstan/bin` and each command's `--help`
 
 ## Results
 
-Not started.
+### Build, 2026-12-04
+
+Merged as `143b531` on `feat/cli-polish` after one QA round, all on agent-node.
+
+- Implementer: `maple/inkling-2-small`. Wrote `capstan/README.md` and linked it
+  from the root `README.md`.
+- Deslop: `maple/ergo`. Passed `4a5c197` after tightening the intro and two
+  descriptions and restoring a word the Implementer had dropped from the root
+  README.
+- Ticket QA: `maple/glm-5-3-flash`. Passed `4a5c197`: all 13 commands appear
+  once, each line matches `--help` or the code, and both links resolve.
+- Linux QA (`maple/deepseek-v4-1-flash`) passed the feature tip `143b531`;
+  macOS QA was skipped for this trial. Final review
+  (`claude/claude-fable-5-2`) passed `143b531` with no findings on this ticket.
