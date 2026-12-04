@@ -1,6 +1,6 @@
 ---
 id: "004"
-status: in progress
+status: ready for review
 depends_on: ["002"]
 blockers: []
 ---
@@ -157,5 +157,114 @@ file; checked by hand with a fake token in such a file. 76 tests; ruff clean.
 
 Passed with no findings. Reviewer archived.
 
-Not yet checked: `capstan-cleanup` and a merge of a real ticket from 003's
-trial dispatch.
+Not yet checked then: `capstan-cleanup` and a merge of a real ticket. 003's
+trial later merged a dispatched ticket end to end on a stand-in origin.
+
+### Cleanup, 2026-12-04
+
+`capstan-cleanup <feature> [--repo PATH]`:
+
+- Refuses unless `gh pr view feat/<feature>` says the PR is merged.
+- Archives the feature's agents on every host except Hamster, who runs it.
+- For each ticket in the state directory, removes the workspace and the local
+  wip branch only when the worktree is clean and still at the tip
+  `capstan-merge` landed. Merge now records that tip and its commit in the
+  ticket's state.
+  - A plain worktree is removed by archiving its Paseo workspace.
+  - An MDE workspace goes through MDE's own `destroy`, then its Paseo
+    workspace is archived.
+  - The branch is deleted only while it's still at the merged tip, since
+    neither Paseo nor MDE deletes a branch Capstan made.
+- Prints a JSON report of what it archived and removed, and what it kept and
+  why: dirty or moved since the merge, never merged, host not connected, or a
+  wip branch still on origin.
+
+`capstan-paseo` gained `archive-agent`.
+
+Checks run: a scratch repo with a stand-in origin and three tickets set up by
+dispatch's placement code, committed by hand, and merged by the real
+`capstan-merge`. The merged PR check was stubbed, since there's no real PR.
+Cleanup removed the clean merged ticket's worktree, workspace, and branch; it
+kept the merged ticket with a stray file as dirty, and the unmerged ticket and
+its origin branch as never merged. The disk matched the report. 80 tests;
+ruff and `tsc` clean.
+
+Not yet checked: cleanup of an MDE workspace (the `destroy` path was used by
+hand in 003, not through cleanup), of a remote host's worktree, archiving live
+agents, and the real `gh` merged-PR check. Fresh-reviewer pass.
+
+### Cleanup review round 1, 2026-12-04
+
+A fresh Codex `gpt-6.2-sol` reviewer failed it with seven findings. Fixed:
+
+- The PR is looked up with `gh pr view --repo <host/owner/name>`, its head is
+  fetched, and each ticket's merge commit must be in it.
+- Workers carry a `capstan.repo` label, and cleanup archives only agents
+  with both this repo and feature. A workspace holding anyone else's agent is
+  kept, since archiving a workspace archives everyone in it.
+- The clean check uses `--untracked-files=all --ignore-submodules=none`, stops
+  if `git status` fails, and requires the worktree to be on the wip branch.
+- An MDE workspace is destroyed only if the config still resolves its name to
+  the recorded folder. MDE's `destroy` without `--force` already refuses dirty
+  worktrees and unmerged branches, including any repo a worker added.
+- The local branch is deleted with `update-ref -d <ref> <tip>`, so only if it
+  hasn't moved, and kept if a worktree still has it checked out.
+- An archive error from Paseo or a kept branch makes the ticket `kept` with
+  the reason, and a removed ticket's placement moves to `cleaned_placement` so
+  a rerun skips it.
+
+Declined: re-checking the worktree inside the archive call. Cleanup archives
+the feature's agents before it touches any workspace, and Paseo itself keeps a
+worktree with changes, which the scratch check below saw happen.
+
+Checks run: the scratch setup again, with four tickets and the repo set to
+`status.showUntrackedFiles=no`. A clean merged ticket was removed. A merged
+ticket switched to another branch at the same commit was kept as moved, and a
+merged ticket with an untracked file was kept as dirty. An unmerged ticket and
+its origin branch were kept. With the PR head pointed at `main`, every merged
+ticket was kept as not in the PR. 80 tests; ruff clean.
+
+### Cleanup review round 2, 2026-12-04
+
+Failed with four findings. Fixed:
+
+- Every merged ticket's commit is checked against the PR before any agent is
+  archived, and a mismatch, or no merged ticket at all, stops the whole run.
+  Otherwise a reused feature name could find an older merged PR and archive
+  the current run's workers.
+- Before a workspace is archived, its occupants are listed live and without a
+  label filter (`capstan-paseo workspace-agents`); it's kept if anyone is
+  still in it or the listing fails.
+- An MDE workspace with more than the one repo Capstan added is kept, since
+  `destroy` would remove the others unchecked.
+
+Declined again: re-checking branch and tip inside the removal itself. Workers
+are archived first, the clean, branch, and tip check runs moments before
+removal, Paseo keeps a worktree with changes, and neither Paseo nor MDE
+offers a conditional removal to build on.
+
+Checks run: a scratch run with an unlabeled agent sitting in one merged
+ticket's workspace. With the PR head pointed at `main`, cleanup refused before
+archiving anything. With the right head, it removed the empty ticket and kept
+the occupied one. On real MDE workspaces the repo count read 1 for `sigtest`
+and 2 for `nativesub`. 80 tests; ruff and `tsc` clean.
+
+### Cleanup review round 3, 2026-12-04
+
+Failed with two findings, handled by me after the three-round cap and not
+re-reviewed. A cleaned-up feature's state keeps the old run's merge records,
+so a new run under the same feature name could look covered by the old merged
+PR, and cleanup would archive its workers early. `capstan-dispatch` now
+refuses a feature name once any of its tickets has been cleaned up. Checked
+by hand on a scratch state directory: a feature in progress was allowed and a
+cleaned one refused. 80 tests; ruff clean. Reviewer archived.
+
+The other finding, raised in all three rounds, is left for Alex: a person or
+leftover terminal could commit in a worktree between cleanup's final check and
+its removal. Workers are archived first, the check runs moments before
+removal, and Paseo keeps worktrees with changes, but a clean new commit in
+that window would be removed. Paseo and MDE offer no conditional removal; the
+alternative is to never remove worktrees automatically.
+
+Still not checked: cleanup of an MDE workspace, of a remote host's worktree,
+archiving live labeled agents, and the real `gh` merged-PR lookup.

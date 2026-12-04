@@ -22,6 +22,7 @@ class Workspace:
     id: str
     directory: str  # the Paseo workspace's folder
     checkout: str  # the Git worktree the ticket's branch is checked out in
+    mde_name: str | None = None  # set when MDE made it, for `destroy`
 
 
 def server_args(host):
@@ -148,7 +149,7 @@ def mde_workspace(host, config, wip, base, name, title):
     ]))
     check_worktree(host, repo_dir, wip, output.splitlines()[-1].strip())
     created = fleet.paseo("directory", "--path", workspace_dir, "--title", title)
-    return Workspace(created["workspaceId"], created["directory"], repo_dir)
+    return Workspace(created["workspaceId"], created["directory"], repo_dir, name)
 
 
 def needs_this_node(repo_key):
@@ -166,3 +167,90 @@ def set_up(host, repo_key, feature, ticket_id, base, title):
         raise fleet.FleetError(f"unknown workspace adapter for {repo_key}: {config.get('adapter')}")
     name = mde_name(feature, ticket_id, config["name_length"])
     return mde_workspace(host, config, wip, base, name, title)
+
+
+def worktree_state(host, checkout, wip, tip):
+    """`clean` on `wip` at the merged tip, or why not: `missing`, `dirty`, or `moved`.
+
+    Untracked files and submodules count as changes whatever the repo's own
+    status settings say, and a failed `git status` stops the check.
+    """
+    q = shlex.quote
+    status = (f"git -C {q(checkout)} status --porcelain --untracked-files=all "
+              "--ignore-submodules=none")
+    output = run_on(host, posixpath.dirname(checkout), "\n".join([
+        "set -e",
+        f"if [ ! -e {q(checkout)} ]; then echo missing; exit 0; fi",
+        f"changes=$({status})",
+        'if [ -n "$changes" ]; then echo dirty; exit 0; fi',
+        f'branch=$(git -C {q(checkout)} symbolic-ref --quiet --short HEAD || true)',
+        f'if [ "$branch" != {q(wip)} ] || '
+        f'[ "$(git -C {q(checkout)} rev-parse HEAD)" != {q(tip)} ]; then echo moved; exit 0; fi',
+        "echo clean",
+    ]))
+    return output.splitlines()[-1].strip()
+
+
+def delete_branch_at(host, checkout, wip, tip):
+    """Delete the local `wip` branch if it's at `tip` and no worktree has it out.
+
+    Neither Paseo's archive nor MDE's `destroy` deletes a branch Capstan made.
+    `update-ref` with the old commit deletes it only if it hasn't moved since.
+    Returns None, or why the branch was kept.
+    """
+    q = shlex.quote
+    ref = f"refs/heads/{wip}"
+    output = run_on(host, checkout, "\n".join([
+        f"if ! git -C {q(checkout)} show-ref --verify --quiet {q(ref)}; then echo gone",
+        f"elif git -C {q(checkout)} worktree list --porcelain | grep -qxF {q('branch ' + ref)}; "
+        "then echo checked-out",
+        f"elif git -C {q(checkout)} update-ref -d {q(ref)} {q(tip)}; then echo deleted",
+        "else echo moved",
+        "fi",
+    ]))
+    result = output.splitlines()[-1].strip()
+    if result in ("gone", "deleted"):
+        return None
+    return f"local branch {wip} in {checkout} on {host.label} is {result.replace('-', ' ')}"
+
+
+def archive_workspace(host, workspace_id):
+    """Archive a Paseo workspace; None, or the error Paseo reported."""
+    result = fleet.paseo("archive-workspace", "--workspace", workspace_id, *server_args(host))
+    if result.get("error"):
+        return f"Paseo didn't archive workspace {workspace_id}: {result['error']}"
+    return None
+
+
+def tear_down(host, repo_key, placement, wip, tip):
+    """Remove a merged ticket's workspace and branch; None, or why something was kept."""
+    state = worktree_state(host, placement["checkout"], wip, tip)
+    if state in ("dirty", "moved"):
+        return f"{placement['checkout']} on {host.label} is {state} since the merge"
+
+    if placement.get("mde_name"):
+        config = fleet.load_workspace_adapters()[repo_key]
+        workspace_dir = f"{config['workspace_root']}/{placement['mde_name']}"
+        if workspace_dir != placement["directory"]:
+            return (f"MDE config now resolves {placement['mde_name']} to {workspace_dir}, "
+                    f"not the recorded {placement['directory']}")
+        command = " ".join(shlex.quote(part) for part in [
+            config["command"], "--workspace-root", config["workspace_root"],
+            "--repos-root", config["repos_root"], "--secrets-dir", config["secrets_dir"]])
+        if state == "clean":
+            # `destroy` removes every repo in the workspace, and only this one
+            # was checked, so a workspace a worker added repos to is kept.
+            manifest = shlex.quote(f"{workspace_dir}/workspace.toml")
+            repos = run_on(host, config["workspace_root"],
+                           f"grep -c '^\\[repos\\.' {manifest} || true").splitlines()[-1]
+            if repos.strip() != "1":
+                return f"MDE workspace {placement['mde_name']} holds {repos.strip()} repos, not 1"
+            run_on(host, config["workspace_root"],
+                   f"{command} destroy {shlex.quote(placement['mde_name'])}")
+        branch_checkout = config["checkout"]
+    else:
+        branch_checkout = f"{(host.tags or {})['checkout_root']}/{repo_key}"
+    # A clean Paseo worktree is removed with its workspace; a dirty one is kept.
+    problems = [archive_workspace(host, placement["workspace_id"]),
+                delete_branch_at(host, branch_checkout, wip, tip)]
+    return "; ".join(problem for problem in problems if problem) or None

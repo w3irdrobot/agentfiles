@@ -119,7 +119,7 @@ def merge_ticket(repo, feature, ticket_id, *, qa_commit, deslop_commit, guard,
                  preserve_commits=False, message=None):
     """Land the approved tip of `wip/<feature>/<ticket_id>` on `feat/<feature>`.
 
-    Returns `{"result": "merged", "commit": ...}` or
+    Returns `{"result": "merged", "commit": ..., "tip": ...}` or
     `{"result": "conflict", "paths": [...]}`; nothing is pushed on a conflict.
     `guard(checkout, rev_range)` runs before the push and raises to stop it.
     """
@@ -157,7 +157,7 @@ def merge_ticket(repo, feature, ticket_id, *, qa_commit, deslop_commit, guard,
         git(checkout, "push", "origin", f"HEAD:refs/heads/{feat}")
     # The lease keeps a worker's newer push to the wip branch from being deleted unmerged.
     git(repo, "push", f"--force-with-lease=refs/heads/{wip}:{tip}", "origin", f":refs/heads/{wip}")
-    return {"result": "merged", "ticket": ticket_id, "commit": commit}
+    return {"result": "merged", "ticket": ticket_id, "commit": commit, "tip": tip}
 
 
 def commit_squash(checkout, start, tip, message):

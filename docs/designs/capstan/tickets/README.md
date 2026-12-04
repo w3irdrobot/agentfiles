@@ -17,8 +17,8 @@ Capstan can't run itself until 005.
    — ready for review; Codex review failed three rounds, last two findings fixed
      after the cap.
 4. [004 — `capstan-merge` and `capstan-cleanup`](004-merge-and-cleanup.md)
-   — in progress; merge and guard passed Codex review in three rounds; cleanup waits
-     for 003.
+   — ready for review; merge and guard passed Codex review; cleanup failed three
+     rounds, last findings handled after the cap.
 5. [005 — Architect and Hamster skills, `capstan-sync`, and an end-to-end trial](005-architect-hamster-and-trial.md)
    — planned; depends on 001–004.
 

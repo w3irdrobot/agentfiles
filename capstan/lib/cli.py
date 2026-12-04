@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import subprocess
 import sys
 
 import dispatch
@@ -23,6 +24,7 @@ DEFAULT_HAMSTER_PROVIDER = "claude/claude-opus-5-5"
 DEFAULT_HAMSTER_THINKING = "medium"
 ROLE_LABEL = "capstan.role"
 TICKET_LABEL = "capstan.ticket"
+REPO_LABEL = "capstan.repo"
 JOB_OSES = (*hosts.KNOWN_OSES, hosts.ANY_OS)
 CLEAR_ANSWER = "-"
 GATE_FLAGS = ("deslop_passed", "qa_passed")
@@ -427,6 +429,12 @@ def merge(argv):
             repo, args.feature, args.ticket, qa_commit=state["qa_passed"],
             deslop_commit=state["deslop_passed"], guard=guard_range,
             preserve_commits=ticket.preserve_commits, message=args.message)
+    if result["result"] == "merged":
+        # capstan-cleanup removes a worktree only while it's still at the merged tip.
+        with state_lock("dispatch"):
+            state = fleet.load_ticket_state(key, args.feature, args.ticket)
+            state["merged"] = {"tip": result["tip"], "commit": result["commit"]}
+            fleet.save_ticket_state(key, args.feature, args.ticket, state)
     print(json.dumps(result, indent=2))
     return MERGE_CONFLICT_EXIT if result["result"] == "conflict" else 0
 
@@ -449,6 +457,7 @@ def place_ticket(repo, key, feature, ticket):
         "workspace_id": workspace.id,
         "directory": workspace.directory,
         "checkout": workspace.checkout,
+        "mde_name": workspace.mde_name,
         "base": base,
     }
 
@@ -480,6 +489,19 @@ def workspace_placement(label, workspace_id):
     is_self, target = found
     return {"host": target["label"], "server_id": None if is_self else target["serverId"],
             "workspace_id": workspace_id}
+
+
+def check_feature_not_cleaned(key, feature):
+    """A cleaned-up feature's name can't start a new run.
+
+    Its state still holds the old run's merge records, which the old merged PR
+    would vouch for, letting cleanup archive the new run's workers early.
+    """
+    ticket_dir = fleet.STATE_ROOT / key / feature / "tickets"
+    for path in ticket_dir.glob("*.yaml"):
+        if "cleaned_placement" in fleet.load_ticket_state(key, feature, path.stem):
+            raise fleet.FleetError(f"feature {feature} was already cleaned up; "
+                                   "give the new work its own feature name")
 
 
 def dispatch_worker(argv):
@@ -518,6 +540,7 @@ def dispatch_worker(argv):
 
     # Held through the launch, so the new agent counts before another dispatch matches.
     with state_lock("dispatch"):
+        check_feature_not_cleaned(key, args.feature)
         state = fleet.load_ticket_state(key, args.feature, ticket.id)
         agents = state.setdefault("agents", [])
         avoided = dispatch.families_to_avoid(args.role, agents, args.avoid_family)
@@ -544,6 +567,7 @@ def dispatch_worker(argv):
             f"--label={hosts.WORKLOAD_LABEL}={workload}",
             f"--label={ROLE_LABEL}={args.role}",
             f"--label={hosts.FEATURE_LABEL}={args.feature}",
+            f"--label={REPO_LABEL}={key}",
             f"--label={TICKET_LABEL}={ticket.id}",
             prompt=dispatch.worker_prompt(args.role, args.feature, ticket.id, ticket_path, branch),
         )
@@ -553,6 +577,135 @@ def dispatch_worker(argv):
         fleet.save_ticket_state(key, args.feature, ticket.id, state)
 
     print(json.dumps({**placement, "agent_id": launched["agentId"], **choice}, indent=2))
+    return 0
+
+
+def merged_pr_head(repo, key, feature):
+    """The head commit of the feature's merged PR in this repo, fetched locally.
+
+    Pinned to the repo with `--repo`, so a fork's PR from a same-named branch
+    can't stand in for it.
+    """
+    result = subprocess.run(
+        ["gh", "pr", "view", f"feat/{feature}", "--repo", key,
+         "--json", "state,number,headRefOid"],
+        cwd=repo, capture_output=True, text=True)
+    pr = json.loads(result.stdout) if result.returncode == 0 else {}
+    if pr.get("state") != "MERGED":
+        raise fleet.FleetError(f"no merged PR for feat/{feature} in {key}; nothing cleaned up")
+    gitops.git(repo, "fetch", "--quiet", "origin", f"refs/pull/{pr['number']}/head")
+    return pr["headRefOid"]
+
+
+def is_feature_agent(agent, key, feature):
+    labels = agent["labels"]
+    return (labels.get(hosts.FEATURE_LABEL) == feature and labels.get(REPO_LABEL) == key
+            and labels.get(ROLE_LABEL) != "hamster")
+
+
+def archive_feature_agents(snapshot, key, feature):
+    """Archive this repo's workers for the feature; Hamster runs cleanup, so it stays."""
+    archived = []
+    for agent in snapshot["agents"]:
+        if not is_feature_agent(agent, key, feature):
+            continue
+        is_self = agent["serverId"] == snapshot["self"]["serverId"]
+        server = [] if is_self else ["--server", agent["serverId"]]
+        fleet.paseo("archive-agent", "--agent", agent["id"], *server)
+        archived.append(agent["id"])
+    return archived
+
+
+def check_tickets_in_pr(repo, ticket_states, pr_head):
+    """Refuse the whole cleanup unless every merged ticket landed in the merged PR.
+
+    Checked before anything is archived: a reused feature name could otherwise
+    find an older merged PR and archive the current run's workers.
+    """
+    merged = {ticket_id: state["merged"]["commit"]
+              for ticket_id, state in ticket_states.items() if state.get("merged")}
+    outside = [ticket_id for ticket_id, commit in merged.items()
+               if gitops.git(repo, "merge-base", "--is-ancestor", commit, pr_head,
+                             check=False).returncode != 0]
+    if not merged or outside:
+        detail = (f"ticket(s) {', '.join(outside)} aren't in it" if outside
+                  else "no ticket was merged")
+        raise fleet.FleetError(f"the merged PR doesn't match this run: {detail}; "
+                               "nothing cleaned up")
+
+
+def workspace_is_empty(host, workspace_id):
+    """None when nobody is left in the workspace, or why it must be kept.
+
+    Asked live and without a label filter, since archiving a workspace archives
+    every agent in it.
+    """
+    server = [] if host.is_self else ["--server", host.server_id]
+    try:
+        listed = fleet.paseo("workspace-agents", "--workspace", workspace_id, *server)
+    except fleet.FleetError as error:
+        return f"couldn't list who's in workspace {workspace_id}: {error}"
+    if listed["agents"]:
+        names = ", ".join(agent["title"] or agent["id"] for agent in listed["agents"])
+        return f"workspace {workspace_id} still holds {names}"
+    return None
+
+
+def ticket_keep_reason(key, feature, ticket_id, state, host):
+    """Why a ticket's workspace can't be torn down, or None when it can."""
+    placement, merged = state["placement"], state.get("merged")
+    if merged is None:
+        return "never merged"
+    if host is None or not host.online:
+        return f"{placement['host']} isn't connected"
+    occupied = workspace_is_empty(host, placement["workspace_id"])
+    if occupied:
+        return occupied
+    wip = f"wip/{feature}/{ticket_id}"
+    return workspaces.tear_down(host, key, placement, wip, merged["tip"])
+
+
+def cleanup(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-cleanup",
+        description="Tear down a feature after its PR merges; keep and report anything unsafe.")
+    parser.add_argument("feature")
+    parser.add_argument("--repo", default=".", help="repository (default: current directory)")
+    args = parser.parse_args(argv)
+
+    gitops.check_name("feature", args.feature)
+    repo = repo_root(args.repo)
+    key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
+    pr_head = merged_pr_head(repo, key, args.feature)
+    report = {"archived_agents": [], "removed": [], "kept": []}
+
+    with state_lock("dispatch"):
+        ticket_dir = fleet.STATE_ROOT / key / args.feature / "tickets"
+        ticket_states = {path.stem: fleet.load_ticket_state(key, args.feature, path.stem)
+                         for path in sorted(ticket_dir.glob("*.yaml"))}
+        check_tickets_in_pr(repo, ticket_states, pr_head)
+        snapshot, fleet_hosts, _ = fleet_state()
+        by_label = {host.label: host for host in fleet_hosts}
+        report["archived_agents"] = archive_feature_agents(snapshot, key, args.feature)
+
+        for ticket_id, state in ticket_states.items():
+            if "placement" not in state:
+                continue
+            host = by_label.get(state["placement"]["host"])
+            reason = ticket_keep_reason(key, args.feature, ticket_id, state, host)
+            if reason:
+                report["kept"].append({"ticket": ticket_id, "reason": reason})
+            else:
+                # Its workspace is gone, so a later run has nothing left to do here.
+                state["cleaned_placement"] = state.pop("placement")
+                fleet.save_ticket_state(key, args.feature, ticket_id, state)
+                report["removed"].append(ticket_id)
+
+    leftover = gitops.output(repo, "ls-remote", "origin", f"refs/heads/wip/{args.feature}/*")
+    for line in leftover.splitlines():
+        branch = line.split()[1].removeprefix("refs/heads/")
+        report["kept"].append({"branch": branch, "reason": "still on origin, never merged"})
+    print(json.dumps(report, indent=2))
     return 0
 
 
@@ -566,6 +719,7 @@ COMMANDS = {
     "capstan-guard": guard,
     "capstan-merge": merge,
     "capstan-dispatch": dispatch_worker,
+    "capstan-cleanup": cleanup,
 }
 
 

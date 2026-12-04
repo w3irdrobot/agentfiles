@@ -35,6 +35,9 @@ commands:
                                  a Paseo worktree workspace on a new branch
   directory --path PATH --title T [--server ID]
                                  a Paseo workspace on an existing directory
+  workspace-agents --workspace ID [--server ID]
+                                 every live agent in a workspace, labeled or not
+  archive-agent --agent ID [--server ID]
   archive-workspace --workspace ID [--server ID]
                                  archive a workspace; a worktree with changes is kept
   run --cwd PATH --script S [--server ID]
@@ -139,8 +142,24 @@ function isCapstanAgent(labels: Record<string, string>): boolean {
   );
 }
 
-async function listCapstanAgents(api: PaseoApi, serverId: string) {
-  const agents = [];
+type AgentSummary = {
+  serverId: string;
+  id: string;
+  title: string | null;
+  status: string;
+  labels: Record<string, string>;
+  workspaceId: string | null;
+  provider: string;
+  model: string | null;
+};
+
+// Every live agent on a host that `keep` accepts, across all pages.
+async function listAgents(
+  api: PaseoApi,
+  serverId: string,
+  keep: (agent: AgentSummary) => boolean,
+) {
+  const agents: AgentSummary[] = [];
   let cursor: string | undefined;
   do {
     const page = await api.agents.list({
@@ -152,24 +171,27 @@ async function listCapstanAgents(api: PaseoApi, serverId: string) {
       page: { limit: AGENT_PAGE_LIMIT, cursor },
     });
     for (const { agent } of page.entries) {
-      const labels = agent.labels ?? {};
-      if (!isCapstanAgent(labels)) {
-        continue;
-      }
-      agents.push({
+      const summary = {
         serverId,
         id: agent.id,
         title: agent.title ?? null,
         status: agent.status,
-        labels,
+        labels: agent.labels ?? {},
         workspaceId: agent.workspaceId ?? null,
         provider: agent.provider,
         model: agent.model ?? null,
-      });
+      };
+      if (keep(summary)) {
+        agents.push(summary);
+      }
     }
     cursor = page.pageInfo.hasMore ? (page.pageInfo.nextCursor ?? undefined) : undefined;
   } while (cursor !== undefined);
   return agents;
+}
+
+function listCapstanAgents(api: PaseoApi, serverId: string) {
+  return listAgents(api, serverId, (agent) => isCapstanAgent(agent.labels));
 }
 
 // A host whose agents can't be listed is reported with `agentsKnown: false`, so
@@ -354,6 +376,8 @@ const COMMAND_OPTIONS = {
   directory: { server: STRING, path: STRING, title: STRING },
   run: { server: STRING, cwd: STRING, script: STRING },
   "archive-workspace": { server: STRING, workspace: STRING },
+  "archive-agent": { server: STRING, agent: STRING },
+  "workspace-agents": { server: STRING, workspace: STRING },
   detach: { server: STRING, agent: STRING },
   "set-meta": { registration: STRING, meta: REPEATED },
 } as const;
@@ -398,6 +422,24 @@ async function main(argv: string[]): Promise<unknown> {
         return await createWorkspace(client, values, command);
       case "run":
         return await runScript(client, values);
+      case "workspace-agents": {
+        if (!values.workspace) {
+          throw new UsageError("workspace-agents needs --workspace");
+        }
+        const workspaceId = values.workspace;
+        return await onServer(client, values.server, async (api) => {
+          const serverId = values.server ?? (await client.hosts.list()).self.serverId;
+          const agents = await listAgents(api, serverId, (a) => a.workspaceId === workspaceId);
+          return { workspaceId, agents };
+        });
+      }
+      case "archive-agent": {
+        if (!values.agent) {
+          throw new UsageError("archive-agent needs --agent");
+        }
+        const agentId = values.agent;
+        return await onServer(client, values.server, (api) => api.agents.ref(agentId).archive());
+      }
       case "archive-workspace": {
         if (!values.workspace) {
           throw new UsageError("archive-workspace needs --workspace");
