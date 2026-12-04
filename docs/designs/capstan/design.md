@@ -1,0 +1,281 @@
+# Capstan
+
+Capstan is the harness I use to turn an agreed design into merged, reviewed work
+across several machines. An Architect session writes the design and tickets with
+me; a coordinator called Hamster then dispatches each ticket to a worker on a
+suitable node, pushes it through implement, deslop, and QA, merges it onto one
+feature branch, and runs cross-OS QA and a cold final review before bringing the
+pull request to me.
+
+Status: agreed direction, nothing implemented. The Paseo behavior it relies on
+(host metadata, agent detach, finish notifications) is unverified until
+[ticket 001](tickets/001-fleet-spike-and-handoff.md) proves it.
+
+## The problem
+
+`design-workflow` and `program-pm` got multi-slice features built, but they
+assume one machine and a PM that babysits every slice team. In practice:
+
+- Heavy builds land wherever the PM happens to be, and `agent-node` already
+  limits itself to two heavy builds total. A Mac mini and other workers sit idle.
+- macOS failures show up late, on my machine, with no reproducer.
+- The PM and slice managers spend tokens watching each other. The Architect that
+  wrote the plan keeps tracking the PM after handoff.
+- Model choice is ad hoc, and readability cleanup happens as a whole extra pass
+  after reviewers have already passed the code.
+
+## What using it looks like
+
+1. I open an Architect session (`capstan-architect`) on `agent-node` and design
+   the feature with it. It writes `docs/designs/<feature>/` with a ticket plan,
+   wherever the target repo keeps its design docs.
+2. When I approve the plan, the Architect runs `capstan-handoff <feature>`. That
+   starts Hamster in the same Paseo workspace and detaches it, so the Architect
+   session is done and costs nothing more.
+3. Hamster creates `feat/<feature>` off the base branch and starts every
+   unblocked ticket in parallel. For each one, `capstan-match` picks a host with a
+   free heavy slot and `capstan-dispatch` sets up a worktree there and starts the
+   Implementer.
+4. Each ticket runs Implementer, then a fresh Deslop agent, then Ticket QA on a
+   different model family, all on the same node and worktree, for up to three QA
+   rounds. The worker pushes `wip/<feature>/<ticket>`.
+5. Hamster merges each accepted ticket with `capstan-merge`: one squashed commit
+   per ticket onto `feat/<feature>`, pushed, `wip/` branch deleted.
+6. When every ticket is merged, Linux and macOS QA runners pull `feat/<feature>`
+   in parallel, and a cold Final Reviewer reads the whole branch.
+7. Hamster pings me with the evidence and asks to open the PR. After the PR
+   merges, `capstan-cleanup <feature>` removes worktrees and archives agents.
+
+I can step in at any point: pause a ticket, swap a model, reorder work. Hamster
+only interrupts me for a blocker, a ticket that fails its third QA round, anything
+that needs a secret, and outward-facing steps like opening a PR or deploying.
+
+## Goals and boundaries
+
+Capstan should keep several nodes busy on one feature without me watching, and
+produce a branch I'd be glad to review: one readable commit per ticket, already
+tested on Linux and macOS, already reviewed by a model that had no part in it.
+
+It is my personal harness, built on Paseo and Tailscale, living in `agentfiles`
+next to the instructions and skills its agents load. It doesn't try to be a
+general CI system or a scheduler for other people's fleets. Tests stay lean:
+dependency resolution, host matching with the Mac reservation, cross-family model
+selection, and merge conflict abort. Those tests run on plain data with the
+system Python, so CI doesn't need Nix. Thin wrappers around `git`, `paseo`, and
+third-party tools like gitleaks don't get their own tests.
+
+## The approach
+
+### Roles
+
+```text
+Alex (laptop, phone)
+ └─ agent-node: PM node and Linux worker
+     ├─ Architect            designs with Alex, writes tickets, hands off
+     └─ Hamster              coordinates one feature until its PR is ready
+         ├─ per ticket, on the matched node and worktree:
+         │   Implementer -> Deslop (fresh, cheap) -> Ticket QA (other family)
+         ├─ Cross-OS QA      one per OS, pulls feat/<feature> from GitHub
+         ├─ Fixer            spawned inside a failing QA runner's workspace
+         └─ Final Reviewer   cold, on a family the tickets mostly didn't use
+```
+
+Role briefs live in `capstan/roles/*.md` so a worker on any provider gets the
+same instructions. The two long-lived roles are skills, `capstan-architect` and
+`capstan-hamster`, so they show up in Paseo's composer like everything else here.
+
+### Fleet
+
+Hub and spoke over Tailscale. `agent-node` is the PM node and also a Linux
+worker. My devices only ever talk to it. Other workers are registered on it as
+Paseo hosts. The Mac mini is the first one, registered in ticket 001:
+
+```bash
+# Illustrative; the real flags come out of ticket 001.
+capstan-host-add mac-mini   # probes over SSH, confirms, then runs:
+paseo host add mac-mini --meta os=macos --meta arch=arm64 \
+  --meta max_heavy=1 --meta reserve_for=macos \
+  --meta checkout_root=<confirmed path>
+```
+
+`capstan-host-add` probes OS, architecture, installed tools, and Paseo providers,
+shows me the proposed `max_heavy`, `reserve_for`, and `checkout_root`, and only
+registers after I confirm.
+
+`capstan-match` asks Paseo for live hosts and agents and counts every active
+agent tagged `workload=heavy` on each host, across all features and all Hamsters,
+against that host's `max_heavy`. It prefers general Linux nodes and keeps one slot
+on scarce hosts (the Mac) for jobs that actually need that OS. Two Hamsters can
+dispatch at once, so matching and launching happen under a file lock at
+`~/.local/state/capstan/dispatch.lock` on the PM node.
+
+### Tickets and the per-ticket pipeline
+
+Tickets use `design-workflow`'s slice metadata (`id`, `status`, `depends_on`,
+`blockers`) plus a few Capstan fields such as the OS a ticket needs and
+`preserve_commits`. [Ticket 002](tickets/002-ticket-schema-and-models.md) pins the
+schema. `capstan-plan` validates a ticket directory and lists what's available,
+using the existing rule: planned, no blockers, every dependency done.
+
+A ticket stays on one node and one worktree from start to finish so the build
+cache stays warm:
+
+1. **Implementer** builds the ticket on `wip/<feature>/<ticket>`.
+2. **Deslop**, a fresh agent on a cheap model, runs the `de-slop` skill over the
+   diff and history. It's mandatory, every ticket.
+3. **Ticket QA**, on a different model family from the Implementer, checks every
+   acceptance criterion against a file, test, or command result. Up to three
+   rounds. On round two and later the Implementer squashes as it fixes, QA judges
+   readability alongside correctness, and a large fix round gets another Deslop.
+
+The Implementer and QA agents stay alive across rounds so they keep context, and
+are archived once the ticket merges. Worktrees stay until `capstan-cleanup`.
+
+Workers run unattended inside their isolated worktrees. The gates that matter
+(merge, pre-push guard, PR, deploy) are enforced by Capstan's scripts and by
+Hamster, not by a worker's permission prompts.
+
+### Branches and merging
+
+There's one PR branch per feature, `feat/<feature>`, and Hamster is the only
+thing that writes to it. Workers push `wip/<feature>/<ticket>`. Pushing both kinds
+of branch is allowed on private and public repos without asking me; opening the PR
+and deploying are not.
+
+`capstan-merge` runs on `agent-node` under a file lock. It refuses a ticket unless
+Hamster's state shows `deslop_passed` and `qa_passed`, squashes the ticket to one
+commit (or keeps its commits when the ticket sets `preserve_commits: true`), runs
+the pre-push guard, pushes `feat/<feature>`, and deletes the remote `wip/` branch.
+It prints one JSON object: `merged` with the new commit, or `conflict` after
+`git merge --abort` has put the checkout back.
+
+Secrets never get committed. If a ticket needs one, the worker stops and Hamster
+brings it to me. Two things back that up. Every node gets a global gitignore
+from agentfiles, so `.env` files, keys, and anything else that never belongs in
+Git stay out of every repo without per-repo setup
+([D-019](decisions.md#d-019--a-global-gitignore-from-agentfiles)). And the
+pre-push guard runs gitleaks over the outgoing commits to catch a secret pasted
+into a tracked file, which no ignore rule can see.
+
+### Feature verification
+
+Once every ticket is merged, Hamster starts a Linux and a macOS QA runner in
+parallel. Each pulls `feat/<feature>` from GitHub, so they test what a reviewer
+will see rather than a worker's worktree. A failure report has to include the
+repro command, the error, a suspected root cause, and whether it looks OS-specific
+or shared.
+
+For an OS-specific failure, Hamster spawns a Fixer inside that QA runner's exact
+Paseo workspace, where the reproducer and the warm cache already are. The Fixer
+pushes its fix through the normal merge path and QA reruns. Shared failures go
+back through a regular ticket.
+
+The Final Reviewer starts cold on `feat/<feature>` and excludes whichever model
+family did most of the ticket work. That review has caught things in-team review
+passed before, so it always runs.
+
+### Handoff
+
+`capstan-handoff` starts Hamster in the Architect's Paseo workspace without
+waiting and with finish notifications off, then immediately runs
+`paseo agent detach <id>`. The Architect doesn't track Hamster afterward;
+I talk to Hamster directly.
+
+### State, reports, and the watchdog
+
+Design and ticket docs stay where the target repo keeps them. Hamster's runtime
+state, including per-ticket gate flags and saved worker reports, lives on the PM
+node under `~/.local/state/capstan/<repo>/<feature>/`. Remote workers return a
+structured Markdown report in their completion message, and Hamster saves it
+there.
+
+While any worker is active, Hamster keeps one Paseo heartbeat that runs
+`capstan-status`, so a stalled or idle worker gets noticed. It deletes the
+heartbeat when nothing is running.
+
+### Models
+
+`capstan/models.yaml` lists the pool for each role. At dispatch Capstan intersects
+the pool with the target host's installed providers, enforces family diversity
+(QA differs from the Implementer, the Final Reviewer avoids the dominant ticket
+family), and leaves `thinkingOptionId` out for models that don't support it, such
+as `maple/ergo`. `codex/gpt-6.2-astra` and `maple/kimi-k3-1-pro` are excluded
+everywhere. The full pool is in [D-012](decisions.md#d-012--model-pool-per-role).
+
+### Repositories and workspaces
+
+A repo with its own workspace setup (Maple's MDE, for example) gets it through an
+adapter hook in `capstan-dispatch`. Everything else gets a plain Paseo worktree
+(`isolation="worktree"`) under the host's `checkout_root`.
+
+### Installing it
+
+Capstan lives in `agentfiles`. `capstan-sync` extends `link.py` to also link
+`~/.local/bin/capstan-*` scripts and, optionally, export Paseo profiles; the
+skills already get linked like any other. It also runs
+`nix build .#capstan-tools --out-link ~/.local/state/capstan/tools`, which pins
+Python, PyYAML, and gitleaks to the commit in `flake.lock` on every node without
+touching the user's Nix profile. Every host needs Nix with flakes turned on;
+`agent-node` and the Mac mini have it. `--pull` fast-forwards the checkout to
+`origin/main` or a pinned `--rev <sha>` before linking, but only after confirming
+the checkout is clean, and `--all-hosts` does the same on every registered host
+over SSH. It never pulls over local changes.
+
+`design-workflow` and `program-pm` stay until Capstan completes an end-to-end
+trial on a real feature, then get retired.
+
+### Proposed layout in this repo
+
+None of this exists yet; paths are proposals for the tickets to confirm.
+
+```text
+flake.nix, flake.lock  pinned Python (with PyYAML) and gitleaks
+capstan/
+  bin/capstan-*        executables linked into ~/.local/bin
+  lib/                 shared Python modules (tickets, hosts, models, git)
+  models.yaml          model pool per role
+  roles/*.md           Implementer, Deslop, QA, Fixer, Final Reviewer briefs
+skills/capstan-architect/
+skills/capstan-hamster/
+tests/test_capstan_*.py
+```
+
+The scripts are Python 3, run with the interpreter from the agentfiles flake so
+they can use PyYAML for `models.yaml` and ticket frontmatter
+([D-018](decisions.md#d-018--an-agentfiles-flake-supplies-capstans-tools)).
+`link.py` and `scripts/` keep using the system Python. Each `capstan/bin/capstan-*`
+entry is a short shim that runs its module with the flake's Python, so editing
+the checkout is still live.
+
+## Tradeoffs
+
+- **One writer to `feat/<feature>`.** Merges serialize through Hamster on one
+  node. That's slower than workers merging themselves, but there's one place that
+  enforces the gates and handles conflicts.
+- **A ticket never moves nodes.** Warm caches and a stable reproducer beat
+  rebalancing, at the cost of a slow node holding its ticket to the end.
+- **Auto-push without asking.** Branch pushes are cheap to undo and blocking on me
+  for each one defeats the point. The cost is that the pre-push guard and the
+  no-secrets rule are the only things between a worker and a public remote.
+- **Lives in `agentfiles`.** Capstan ships with the skills and instructions its
+  agents load, so one sync updates both. It makes `agentfiles` bigger and
+  makes `link.py` responsible for more than links.
+
+Every settled choice is in [the decision log](decisions.md).
+
+## Open questions
+
+- **Paseo fleet behavior.** Whether `paseo host add --meta` exists and shows up
+  in `list_hosts`, whether `paseo agent detach` exists, and whether a no-wait
+  launch with `notifyOnFinish=false` behaves as described. Ticket 001 starts with
+  a spike to find out; if something's missing, the affected design changes before
+  the rest of 001.
+
+## Supporting documents
+
+- [Decision log](decisions.md)
+- [Ticket plan](tickets/README.md)
+- Existing workflows Capstan replaces:
+  [`design-workflow`](../../../skills/design-workflow/SKILL.md),
+  [`program-pm`](../../../skills/program-pm/SKILL.md). The readability standard
+  every Deslop and QA agent applies: [`de-slop`](../../../skills/de-slop/SKILL.md).

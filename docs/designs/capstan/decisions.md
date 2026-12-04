@@ -1,0 +1,340 @@
+# Capstan decisions
+
+Significant accepted choices for [Capstan](design.md). Proposals stay in the
+design's open questions until accepted.
+
+These were all agreed with Alex in the design conversation that was handed off to
+this workspace on 2026-12-03. The exact day of each agreement wasn't carried over,
+so they're dated "by 2026-12-03". The **Why** lines summarize the reasoning
+as it was handed off; correct any that misstate it.
+
+## D-001 — Name it Capstan, with Hamster as coordinator
+
+Accepted: by 2026-12-03
+
+**Choice:** The harness and every command, skill, and branch prefix it owns use
+`capstan` (`capstan-*`). The coordinator is Hamster (`capstan-hamster`), the
+design role is `capstan-architect`, and a unit of work is a ticket.
+
+**Why:** One short, distinctive prefix keeps scripts, skills, and Paseo agents
+easy to find and keeps them from colliding with `design-workflow`'s "slices"
+while both exist.
+
+**Tradeoff:** Ticket docs use the slice metadata contract under a different name,
+so the two vocabularies coexist until the old skills retire.
+
+## D-002 — Live in agentfiles, installed by capstan-sync
+
+Accepted: by 2026-12-03
+
+**Choice:** Capstan's skills, role briefs, model pool, and scripts live in this
+repo. `capstan-sync` extends `link.py` to also link `~/.local/bin/capstan-*` and
+optionally export Paseo profiles. `design-workflow` and `program-pm` retire only
+after Capstan passes an end-to-end trial.
+
+**Why:** Every node already deploys `agentfiles`, and Capstan's agents load its
+skills and instructions. Shipping both together means one sync keeps a node
+consistent.
+
+**Tradeoff:** `link.py` grows beyond linking instructions and skills, and the repo
+carries orchestration code alongside its docs.
+
+## D-003 — Sync never pulls over a dirty checkout
+
+Accepted: by 2026-12-03
+
+**Choice:** `capstan-sync --pull` and `--all-hosts` check that the `agentfiles`
+checkout is clean, then fast-forward to `origin/main` or a pinned `--rev <sha>`,
+then link. A dirty or diverged checkout stops the sync for that host and is
+reported.
+
+**Why:** Linked files are live config. The README already says never to reset or
+stash a node's local edits; automating the pull mustn't weaken that.
+
+**Tradeoff:** A host with local edits stays behind until someone deals with it by
+hand.
+
+## D-004 — Hub and spoke, with agent-node as the hub
+
+Accepted: by 2026-12-03
+
+**Choice:** Over Tailscale, `agent-node` runs the Architect and Hamster and is
+also a Linux worker. Alex's devices talk only to it. Other workers register on it
+with `paseo host add --meta ...`, via `capstan-host-add`.
+
+**Why:** One place holds state, locks, and the merge checkout, and Alex has one
+thing to connect to from a laptop or phone.
+
+**Tradeoff:** `agent-node` is a single point of failure for coordination, and its
+own heavy-build slots are shared with the PM roles.
+
+## D-005 — Handoff detaches Hamster from the Architect
+
+Accepted: by 2026-12-03
+
+**Choice:** `capstan-handoff` launches Hamster in the same Paseo workspace without
+waiting and with `notifyOnFinish=false`, then immediately runs
+`paseo agent detach <id>`.
+
+**Why:** The Architect's job ends at an approved plan. If it keeps tracking
+Hamster it wakes and spends tokens for the whole feature.
+
+**Tradeoff:** Nothing reports Hamster's progress back to the Architect; Alex
+follows Hamster directly. Depends on Paseo behavior that ticket 001 must verify.
+
+## D-006 — Hamster runs unblocked tickets on its own
+
+Accepted: by 2026-12-03
+
+**Choice:** By default Hamster starts every available ticket in parallel without
+asking. Alex can micro-manage at any time. Hamster interrupts Alex only for
+blockers, a ticket failing its third QA round, anything needing a secret, and
+outward-facing steps such as opening a PR or deploying.
+
+**Why:** `program-pm` needs a go-ahead per slice. Approving the ticket plan
+should be enough to start it, and Alex can still step in.
+
+**Tradeoff:** Work starts without a per-ticket check-in, so a bad plan burns more
+compute before anyone notices.
+
+## D-007 — One feature branch, per-ticket wip branches, auto-push allowed
+
+Accepted: by 2026-12-03
+
+**Choice:** Each feature has one PR branch, `feat/<feature>`, off the base
+branch. Workers build on `wip/<feature>/<ticket>`, run implement, deslop, and QA
+on the same node, and push. Capstan may push `wip/<feature>/*` and
+`feat/<feature>` on private and public repos without asking. Secrets are never
+committed; if one is needed, work stops and Hamster brings it to Alex. A pre-push
+guard blocks likely secrets (see D-018 and D-019 for how). Opening PRs and deploying
+still need Alex.
+
+**Why:** Pushing is how remote workers hand off and how cross-OS QA gets the
+branch. Asking each time would stall the fleet; the guard and the no-secrets rule
+carry the safety instead.
+
+**Tradeoff:** Unreviewed work-in-progress branches appear on public remotes.
+
+## D-008 — Hamster is the only writer to feat/<feature>
+
+Accepted: by 2026-12-03
+
+**Choice:** `capstan-merge`, run by Hamster on `agent-node` under a file lock,
+is the only path onto `feat/<feature>`. It requires `deslop_passed` and
+`qa_passed`, runs the pre-push guard, squashes to one commit per ticket unless
+the ticket sets `preserve_commits: true`, pushes, deletes the remote `wip/`
+branch, and returns JSON: `merged`, or `conflict` after `git merge --abort`.
+
+**Why:** One enforced path means the gates can't be skipped and conflicts are
+handled in one place. One commit per ticket gives Alex a history that reads like
+the ticket plan.
+
+**Tradeoff:** Merges serialize through one node and one lock.
+
+## D-009 — Same node and worktree for a ticket's whole pipeline
+
+Accepted: by 2026-12-03
+
+**Choice:** A ticket's Implementer, a mandatory fresh Deslop agent on a cheap
+model running the `de-slop` skill, and Ticket QA on a different model family all
+work in the same worktree on the same node. QA is capped at three rounds. From
+round two the Implementer squashes as it fixes, QA judges readability too, and a
+large fix round gets another Deslop. Implementer and QA stay alive across rounds
+and are archived once the ticket merges; worktrees stay until `capstan-cleanup`
+after the PR merges.
+
+**Why:** Warm caches and the original reproducer make fix rounds fast. Running
+deslop on every ticket stops readability from piling up into a separate polish
+pass after reviewers have already passed the code.
+
+**Tradeoff:** A slow or busy node keeps its ticket, and live agents and worktrees
+hold resources until the ticket or PR is done.
+
+## D-010 — Cross-OS QA from GitHub, in-place Fixers, cold final review
+
+Accepted: by 2026-12-03
+
+**Choice:** After all tickets merge, Linux and macOS QA runners pull
+`feat/<feature>` from GitHub in parallel. A failure report gives the repro
+command, the error, a suspected root cause, and whether it's OS-specific or
+shared. For an OS-specific failure, Hamster can spawn a Fixer inside that QA
+runner's Paseo workspace to fix and push, then rerun QA. A fresh Final Reviewer
+reviews `feat/<feature>` cold, on a model family other than the one that did
+most of the tickets.
+
+**Why:** macOS breakage used to surface on Alex's machine. Testing the pushed
+branch tests what a reviewer sees, and fixing where the failure reproduces skips
+a cold rebuild. Independent review has caught blockers in-team review passed.
+
+**Tradeoff:** Each feature pays for a full QA run per OS plus a final review,
+even when tickets passed cleanly.
+
+## D-011 — Live, fleet-wide slot counting with a scarce-OS reserve
+
+Accepted: by 2026-12-03
+
+**Choice:** `capstan-match` queries Paseo live on every dispatch and counts all
+active `workload=heavy` agents on each host, from every feature and every
+Hamster, against the host's `max_heavy` tag. It prefers general Linux nodes and
+keeps one slot free on scarce hosts such as the Mac for jobs that need that OS.
+A file lock at `~/.local/state/capstan/dispatch.lock` serializes dispatch across
+Hamsters. `capstan-host-add` probes a node over SSH, confirms `max_heavy`,
+`reserve_for`, and `checkout_root` with Alex, and registers it.
+
+**Why:** Paseo already knows what's running, so a separate ledger would only
+drift. The node's heavy-build limit is a convention, not a semaphore; this makes
+it one across Hamsters.
+
+**Tradeoff:** Agents not tagged `workload=heavy` don't count, and dispatch from
+anywhere other than the PM node can't take the lock.
+
+## D-012 — Model pool per role
+
+Accepted: by 2026-12-03
+
+**Choice:** `capstan/models.yaml` holds the pool below. Dispatch intersects it
+with the host's installed providers, enforces cross-family diversity, and omits
+`thinkingOptionId` where a model doesn't support it (for example `maple/ergo`).
+
+| Role | Models |
+| --- | --- |
+| Architect | `claude/claude-fable-5-2`, `antigravity/gemini-4-neon`, or whatever strong model Alex opens |
+| Hamster | `claude/claude-opus-5-5` (medium), `claude/claude-sonnet-5-5`, `codex/gpt-6.2-sol` |
+| Implementer and Fixer | `claude/claude-opus-5-5`, `codex/gpt-6.2-sol`, `antigravity/gemini-4-neon`, `maple/ergo`, `maple/inkling-2-small`, `maple/glm-5-3` |
+| Deslop | `claude/claude-sonnet-5-5`, `codex/gpt-6-luna`, `maple/ergo`, `maple/glm-5-3-flash`, `maple/deepseek-v4-1-flash`, `maple/inkling-2-small` |
+| Ticket QA and Cross-OS QA | the Implementer pool plus `maple/glm-5-3-flash`, `maple/deepseek-v4-1-flash` |
+| Final Reviewer | `claude/claude-fable-5-2`, `claude/claude-opus-5-5`, `codex/gpt-6.2-sol`, `antigravity/gemini-4-neon` |
+| Security review and refusal fallback | `maple/ergo` first; `maple/deepseek-v4-1-flash-1017-uncensored` last, paired with a stronger reviewer |
+
+`codex/gpt-6.2-astra` and `maple/kimi-k3-1-pro` are excluded from every role.
+
+**Why:** Different families catch different mistakes, and cheap models are good
+enough for a focused deslop pass.
+
+**Tradeoff:** Hamster has no Gemini option for now; Alex chose `gpt-6.2-sol`
+over checking `6.1-sol` pricing on 2026-12-03.
+
+## D-013 — Repo workspace setup when present, plain worktrees otherwise
+
+Accepted: by 2026-12-03
+
+**Choice:** `capstan-dispatch` uses a repo's own workspace setup through an
+adapter hook (Maple's MDE first). Without one it creates a plain Paseo worktree
+with `isolation="worktree"`. Workers run unattended inside those isolated
+worktrees, under the harness's gates.
+
+**Why:** Some repos keep environment, logs, and secrets beside the source and
+only work inside their own workspace tooling.
+
+**Tradeoff:** Each adapter is code to maintain, and unattended workers rely on
+worktree isolation plus the scripts' gates rather than per-command prompts.
+
+## D-014 — Runtime state on the PM node; a heartbeat only while busy
+
+Accepted: by 2026-12-03
+
+**Choice:** Design and ticket docs stay where the target repo expects them.
+Hamster's runtime state and saved worker reports live under
+`~/.local/state/capstan/<repo>/<feature>/` on the PM node. Remote workers return
+a structured Markdown report in their completion message. While workers are
+active, Hamster keeps one Paseo heartbeat that runs `capstan-status`, and deletes
+it when idle.
+
+**Why:** Runtime state isn't something to commit or push, and the repo's docs
+should only change when the plan does. An idle Hamster should cost nothing.
+
+**Tradeoff:** State lives on one machine and isn't backed up by Git.
+
+## D-015 — Lean, high-value tests
+
+Accepted: by 2026-12-03
+
+**Choice:** Test frontmatter dependency resolution, host matching including the
+Mac slot reservation, cross-family model selection, and merge conflict abort.
+Don't test boilerplate, thin wrappers, or third-party tools such as gitleaks.
+(Amended 2026-12-04: the guard tests were dropped, since they'd only test
+gitleaks.)
+
+**Why:** Those are the places a bug quietly does the wrong thing: runs a blocked
+ticket, oversubscribes a host, reviews with the same family, or leaves the merge
+checkout half-merged.
+
+**Tradeoff:** Wrapper and CLI-plumbing bugs surface in the end-to-end trial
+rather than in unit tests.
+
+## D-016 — Five-ticket build order
+
+Accepted: by 2026-12-03
+
+**Choice:** Build in this order: fleet spike and host tooling with handoff;
+ticket schema, planner, and model pool; dispatch with the workspace adapter
+hook; merge and cleanup; then the Architect and Hamster skills, role briefs,
+`capstan-sync`, and an end-to-end trial. See [the ticket plan](tickets/README.md).
+
+**Why:** The riskiest unknowns are in Paseo's fleet features, so they go first.
+The skills come last because they're written against scripts that already work.
+
+**Tradeoff:** Nothing is usable end to end until ticket 005.
+
+## D-017 — JSON for Capstan's data
+
+Accepted: 2026-12-03
+
+Superseded by: [D-018](#d-018--an-agentfiles-flake-supplies-capstans-tools)
+
+**Choice:** The model pool is `capstan/models.json`, and Capstan's runtime state
+and command output are JSON. Ticket frontmatter keeps the `---` block from
+`design-workflow`, with one `key: value` per line where every value is a
+one-line JSON literal (quoted strings, `[...]` arrays, `true`/`false`). A bare
+word such as `status: planned` reads as a string, as it does in YAML, so existing
+slice docs still parse.
+
+**Why:** Python's standard library parses JSON but not YAML, and the rest of this
+repo is standard-library Python. One-line JSON values are also valid YAML, so
+existing slice docs, GitHub rendering, and `design-workflow` keep working.
+
+**Tradeoff:** No comments in `models.json`, and multi-line YAML lists in
+frontmatter are invalid for Capstan, so `capstan-plan` must reject them with a
+clear error rather than misread them.
+
+## D-018 — An agentfiles flake supplies Capstan's tools
+
+Accepted: 2026-12-04
+
+Supersedes: [D-017](#d-017--json-for-capstans-data)
+
+**Choice:** agentfiles gets a `flake.nix` and `flake.lock` exposing a
+`capstan-tools` package: Python 3 with PyYAML, and gitleaks for the pre-push
+guard. `capstan-sync` builds it to `~/.local/state/capstan/tools`, and Capstan's
+scripts run with that Python. `models.yaml` and ticket frontmatter are ordinary
+YAML read with `yaml.safe_load`. Capstan's runtime state and command output stay
+JSON.
+
+**Why:** The pre-push guard needed gitleaks pinned on every node anyway. Once a
+flake is there, adding PyYAML costs one line, and it drops the one-JSON-value-per-
+line frontmatter rule D-017 needed to avoid a dependency. Building to an out-link
+pins versions through `flake.lock` without changing anyone's Nix profile.
+
+**Tradeoff:** Every Capstan host needs Nix with flakes. Tests stay on the system
+Python by working on plain data and keeping `import yaml` in the loader, so CI
+doesn't change. Updating gitleaks or PyYAML is a reviewed
+`flake.lock` commit, not something a node picks up on its own.
+
+## D-019 — A global gitignore from agentfiles
+
+Accepted: 2026-12-04
+
+**Choice:** agentfiles carries a gitignore that `link.py` links to
+`~/.config/git/ignore` on every node, which Git reads as the global ignore file
+when `core.excludesFile` isn't set. It covers secrets and anything else that
+never belongs in a repo (`.env` files, keys, local scratch). The pre-push guard
+drops the per-repo `private_paths` idea and only runs gitleaks.
+
+**Why:** One file on every node keeps secret files out of every repo without
+per-repo setup or anything for Hamster to pass around. Using Git's default path
+means no Git config change.
+
+**Tradeoff:** An ignore rule doesn't stop `git add -f` or a file that's already
+tracked, and it can't see a secret pasted into a tracked file; gitleaks covers
+those. A node with `core.excludesFile` set, or an existing `~/.config/git/ignore`,
+is reported as a conflict rather than overridden.

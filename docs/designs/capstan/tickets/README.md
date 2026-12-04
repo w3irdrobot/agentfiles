@@ -1,0 +1,29 @@
+# Capstan tickets
+
+The build plan for [Capstan](../design.md), in the order agreed in
+[D-016](../decisions.md#d-016--five-ticket-build-order). Tickets use
+`design-workflow`'s slice metadata contract; each file's frontmatter is canonical
+over this list. This is the agreed plan, but planning doesn't authorize
+implementation: each ticket starts on Alex's go-ahead.
+
+These tickets are built the old way, with `design-workflow`/`program-pm`, since
+Capstan can't run itself until 005.
+
+1. [001 — Paseo fleet spike, host tooling, and handoff](001-fleet-spike-and-handoff.md)
+   — planned; no dependencies.
+2. [002 — Ticket schema, `capstan-plan`, and the model pool](002-ticket-schema-and-models.md)
+   — planned; depends on 001 for the flake.
+3. [003 — `capstan-dispatch` with the workspace adapter hook](003-dispatch.md)
+   — planned; depends on 001 and 002.
+4. [004 — `capstan-merge` and `capstan-cleanup`](004-merge-and-cleanup.md)
+   — planned; depends on 002.
+5. [005 — Architect and Hamster skills, `capstan-sync`, and an end-to-end trial](005-architect-hamster-and-trial.md)
+   — planned; depends on 001–004.
+
+003 and 004 can run in parallel once 002 is done.
+
+## Current state
+
+Docs only, on `feat/capstan` in
+`/home/w3irdrobot/projects/.paseo-worktrees/1cwu26to/capstan`, uncommitted and
+waiting on Alex's review. No ticket has started.
