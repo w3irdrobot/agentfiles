@@ -1,6 +1,6 @@
 ---
 id: "005"
-status: planned
+status: in progress
 depends_on: ["001", "002", "003", "004"]
 blockers: []
 ---
@@ -86,4 +86,136 @@ Paths are proposed.
 
 ## Results
 
-Not started.
+### Build, 2026-12-04
+
+What's built, before review and the trial:
+
+- `capstan/roles/`: a shared `common.md` (gates, scratch, the report header
+  `Role:`/`Result:`/`Commit:`) and briefs for Implementer, Deslop, Ticket QA,
+  Cross-OS QA, Fixer, and Final Reviewer. Workers may not edit ticket files or
+  statuses, after the 003 trial's QA marked its own ticket done.
+  `capstan-dispatch` puts the shared brief, the role's brief, and optional
+  `--notes` (QA findings for a Fixer or a fix round) in the worker's prompt,
+  since a worker's checkout is the target repo, not agentfiles.
+- Feature checks as stand-in tickets
+  ([D-022](../decisions.md#d-022--feature-checks-run-as-stand-in-tickets)):
+  `qa-linux`, `qa-macos`, and `final-review` get placements, gates, and merges
+  like tickets; a Fixer dispatched on a check lands in the QA runner's
+  workspace, which replaces 003's `--workspace`/`--host` options. The Final
+  Reviewer avoids the families that implemented the most tickets. Placements
+  now record their start commit, and cleanup removes an unmerged worktree that's
+  still there.
+- `capstan-gate <feature> <id> deslop|qa --commit <sha>` records a pass after
+  checking the commit is what's on origin; every fix round gets a fresh Deslop
+  ([D-024](../decisions.md#d-024--every-fix-round-gets-a-fresh-deslop)).
+- `skills/capstan-hamster` and `skills/capstan-architect`, the latter with its
+  own copy of `design-workflow`'s writing guide and Capstan templates. Hamster
+  creates `feat/<feature>` and makes one closing doc commit itself
+  ([D-023](../decisions.md#d-023--hamsters-own-commits-on-featfeature)).
+- `link.py`: always links `git/ignore` to `~/.config/git/ignore`, refusing an
+  existing file, a custom `XDG_CONFIG_HOME`, or `core.excludesFile`; with
+  `--capstan`, links every `capstan-*` command and `capstan-sync` into
+  `~/.local/bin`. Run as `capstan-sync`, it pulls (`--pull`, `--rev`) a clean
+  `main` fast-forward only and reruns the pulled code, builds the tools and the
+  helper's packages, relinks the tools already linked here, and with
+  `--all-hosts` runs `capstan-sync --pull` on other hosts through Paseo
+  terminals rather than SSH. Exporting Paseo profiles is left out; nothing
+  needs one yet.
+- README, SETUP, `capstan/tickets.md`, and CI's rehearsal updated.
+
+Checks run: 97 tests, including new ones for feature checks, the Final
+Reviewer's families, the links, the gitignore conflicts, and the pull rule
+against a real origin and clone; ruff clean on the changed Python. CI's
+rehearsal script was run locally against a scratch home and its second run
+changed nothing; scratch removed. A worker prompt was rendered with the real
+briefs.
+
+### Review round 1, 2026-12-04
+
+Codex `gpt-6.2-sol` failed it with twelve findings. Fixed:
+
+- `capstan-sync --pull` merges with `--no-overwrite-ignore`, so an ignored
+  local file a new commit would track stops the pull instead of being
+  replaced; it rechecks the checkout right before merging, resolves
+  `refs/remotes/origin/main` in full, and fails unless `HEAD` ends at the
+  target, so an older `--rev` no longer "succeeds". `--all-hosts` sends other
+  hosts the exact commit this one reached, and only pulls them when this one
+  pulled.
+- The gitignore check reads `core.excludesFile` through `--includes` and
+  stops on an unreadable config.
+- Workers run `capstan-guard` before every push and don't push without it
+  (D-007), and leave nothing uncommitted. Ticket QA, Cross-OS QA, and the Final
+  Reviewer stop if the worktree isn't clean, since a matching `HEAD` doesn't
+  prove the files on disk are the commit's.
+- Hamster counts an OS's pass only if its tree matches `origin/feat/<feature>`'s
+  current tree, and reruns any OS whose pass predates another OS's fix.
+- `capstan-gate` matches the exact ref in `ls-remote`'s output.
+- Feature checks need a valid plan with every ticket `done`, take only their
+  own roles, and a Fixer or Deslop needs the QA runner's placement first.
+- A first placement only considers hosts offering a model for the role, so
+  a Final Reviewer isn't stranded on a host with only the avoided family.
+- The skill archives with `capstan-paseo archive-agent --server`, keeps the
+  heartbeat while a ticket waits for a slot, and sends a Fixer's `shared` to
+  Alex. The Architect's templates now carry the ticket field rules, and a
+  stale comment about carrying Deslop passes is gone.
+
+Declined: treating ignored files as work when cleanup removes an unmerged
+check's worktree. Cleanup already treats ignored files as build output for
+merged tickets (004), and the briefs keep scratch and evidence outside the
+repository. Also declined: splitting the commit, since one commit per ticket
+is how this build runs. Left as a known limit: a repo with a workspace adapter
+can only be placed on this node, so its `qa-macos` can't run until MDE works
+remotely; dispatch fails and says so.
+
+Checks: 102 tests, with new ones for the ignored-file and stale-pin pulls, the
+included `excludesFile`, and check roles; ruff clean.
+
+### Review round 2, 2026-12-04
+
+Failed with seven findings, all fixed:
+
+- QA, Cross-OS QA, and the Final Reviewer also list ignored files, and stop
+  (or rerun their deciding checks in a fresh clone) when a worker-written
+  config or env file could change behavior.
+- Cleanup keeps a worktree holding files the global gitignore names, such as
+  `.env` and keys, as `local files`, merged or not; other ignored files still
+  count as build output. My round-1 decline was wrong for those.
+- Hamster needs each OS's pass at the exact `origin/feat/<feature>` tip, not an
+  equal tree, since builds can read Git metadata.
+- A ticket's first placement only takes a host that also offers a Deslop model
+  and Ticket QA from another family than the Implementer it picks; the model
+  picked while placing is the one launched, with no second lookup.
+- A check's Fixer or Deslop needs a recorded QA runner agent, not just a
+  placement a failed launch could leave.
+- `--all-hosts` goes with `--pull` only; the pull fetches `main` by name, so a
+  `main` gone from origin fails rather than using a stale ref; the gitignore
+  check covers the system config too.
+
+Checks: 107 tests, ruff clean.
+
+### Review round 3, 2026-12-04
+
+Failed with five findings. Handled by me after the three-round cap and not
+re-reviewed:
+
+- The QA briefs list ignored files with `--untracked-files=all`, so a config
+  inside an ignored directory shows up.
+- The Hamster skill names `capstan-sync --pull --all-hosts`, which the parser
+  accepts.
+- A Cross-OS QA runner is only placed on a host that also offers Fixer and
+  Deslop models, as the Implementer already was for Deslop.
+- `capstan-sync --rev` only takes a commit on `origin/main`, so every host can
+  reach a pin from the same fetch.
+
+Left for Alex: cleanup still removes a worktree whose only extra files are
+ignored ones outside the global gitignore's patterns, such as a repo's own
+ignored `config.local.toml`. Telling those from build output needs per-repo
+knowledge; the alternative is never removing a worktree with any ignored file,
+which would keep every built worktree.
+
+Checks: 109 tests, ruff clean on the changed Python. Reviewer archived.
+
+Not yet checked: any of it live. `capstan-sync` can't run for real on
+`agent-node` until this is on `main`, since the node's links point at the main
+checkout; `--all-hosts` needs `capstan-sync` linked on the Mac first. Review
+and the trial are next.

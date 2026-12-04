@@ -24,3 +24,9 @@ duplicate IDs, missing or self dependencies, cycles, and `blocked` tickets with
 no stated reason are plan errors. A ticket is available when its status is
 `planned`, it has no blockers, and every dependency is `done`. A plan with any
 error has nothing available, so fix the plan before Hamster starts work.
+
+Hamster also dispatches feature checks under reserved IDs: `qa-linux` and
+`qa-macos` for cross-OS QA, `final-review` for the Final Reviewer, with a `-2`
+and so on for a rerun in a fresh workspace. They aren't files, and since ticket
+IDs are all digits, they can't collide with one
+([D-022](../docs/designs/capstan/decisions.md#d-022--feature-checks-run-as-stand-in-tickets)).

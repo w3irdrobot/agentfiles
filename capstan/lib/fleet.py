@@ -12,11 +12,13 @@ import yaml
 CAPSTAN_ROOT = Path(__file__).resolve().parents[1]
 PASEO_HELPER = CAPSTAN_ROOT / "bin/capstan-paseo"
 MODEL_POOL_PATH = CAPSTAN_ROOT / "models.yaml"
+ROLES_DIR = CAPSTAN_ROOT / "roles"
 SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
 WORKSPACE_ADAPTERS_PATH = Path.home() / ".config/capstan/workspaces.yaml"
 STATE_ROOT = Path.home() / ".local/state/capstan"
 TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
 GITLEAKS_CONFIG = CAPSTAN_ROOT / "gitleaks.toml"
+GLOBAL_GITIGNORE = CAPSTAN_ROOT.parent / "git/ignore"
 TAG_KEYS = ("os", "arch", "max_heavy", "reserve_for", "checkout_root")
 
 
@@ -41,6 +43,13 @@ def paseo(*args, prompt=None):
     if result.returncode != 0:
         raise FleetError(result.stderr.strip() or f"capstan-paseo {args[0]} failed")
     return json.loads(result.stdout)
+
+
+def local_file_patterns():
+    """The global gitignore's patterns: files like `.env` and keys that hold local
+    secrets or config, which cleanup mustn't delete with a worktree."""
+    lines = GLOBAL_GITIGNORE.read_text().splitlines()
+    return [line for line in lines if line.strip() and not line.startswith("#")]
 
 
 def load_self_tags():

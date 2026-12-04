@@ -131,6 +131,8 @@ the ticket plan.
 
 **Tradeoff:** Merges serialize through one node and one lock.
 
+Amended by: [D-023](#d-023--hamsters-own-commits-on-featfeature)
+
 ## D-009 — Same node and worktree for a ticket's whole pipeline
 
 Accepted: by 2026-12-03
@@ -149,6 +151,8 @@ pass after reviewers have already passed the code.
 
 **Tradeoff:** A slow or busy node keeps its ticket, and live agents and worktrees
 hold resources until the ticket or PR is done.
+
+Amended by: [D-024](#d-024--every-fix-round-gets-a-fresh-deslop)
 
 ## D-010 — Cross-OS QA from GitHub, in-place Fixers, cold final review
 
@@ -374,3 +378,61 @@ agents, and local agents with labels, with no Mac password.
 
 **Tradeoff:** Capstan now has two languages and a pnpm lockfile to keep current
 with the daemon's version. The TypeScript stays limited to Paseo I/O.
+
+## D-022 — Feature checks run as stand-in tickets
+
+Accepted: 2026-12-04, by the Capstan lead under the standing go-ahead for the
+build; Alex to confirm in review.
+
+**Choice:** Cross-OS QA and the final review are dispatched under reserved IDs
+(`qa-linux`, `qa-macos`, `final-review`, with `-2` and so on for reruns) that
+behave like tickets: each gets one placement on a matching host, a
+`wip/<feature>/<id>` branch off `feat/<feature>`, gates, and the merge path. A
+Fixer is dispatched on the same ID, so it lands in the QA runner's workspace.
+Dispatch keeps the Final Reviewer off the families that implemented the most
+tickets. Cleanup removes a check's worktree that never merged while it's still
+at the commit it started from.
+
+**Why:** It reuses placement, the slot count, gates, merge, and cleanup instead
+of adding a second path for feature-wide work, and a Fixer's change reaches
+`feat/<feature>` through the same checks as any ticket's.
+
+**Tradeoff:** Ticket IDs must stay numeric so they never collide with a check,
+and a QA run that passes still leaves a `wip/` branch in its workspace until
+cleanup.
+
+## D-023 — Hamster's own commits on feat/<feature>
+
+Accepted: 2026-12-04, by the Capstan lead; Alex to confirm in review.
+
+Amends: [D-008](#d-008--hamster-is-the-only-writer-to-featfeature)
+
+**Choice:** Besides `capstan-merge`, Hamster pushes `feat/<feature>` itself
+twice: to create it from the base branch plus the Architect's design commits,
+and for one closing commit that sets the tickets' statuses and Results. Both
+run `capstan-guard` first. Until then Hamster keeps ticket statuses as
+uncommitted edits in its checkout, which `capstan-plan` reads.
+
+**Why:** Workers read their ticket from the branch they start on, so the docs
+must be on `feat/<feature>` before the first dispatch. Committing every status
+change would put a commit between every ticket merge.
+
+**Tradeoff:** Two writes skip the deslop and QA gates; they only touch the
+design docs, which Alex reviews with the PR.
+
+## D-024 — Every fix round gets a fresh Deslop
+
+Accepted: 2026-12-04, by the Capstan lead; Alex to confirm in review.
+
+Amends: [D-009](#d-009--same-node-and-worktree-for-a-tickets-whole-pipeline)
+
+**Choice:** `capstan-gate` records the exact commit a Deslop or QA pass
+approved, and `capstan-merge` needs both to equal the branch tip. So every new
+commit, including a small fix round, gets a fresh Deslop pass before QA looks
+at it again, not only large rounds.
+
+**Why:** Ticket 004 bound the gates to commits so a push after QA can't slip
+through. Letting Hamster carry a Deslop pass across commits by judgment would
+reopen that.
+
+**Tradeoff:** One more cheap-model run per fix round.

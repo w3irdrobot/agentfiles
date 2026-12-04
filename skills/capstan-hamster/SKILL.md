@@ -1,0 +1,171 @@
+---
+name: capstan-hamster
+description: Coordinate one Capstan feature as Hamster, from an approved ticket plan to a pull request ready for Alex. Create feat/<feature>, dispatch every available ticket through Implementer, Deslop, and Ticket QA on fleet hosts, merge passed tickets, run Linux and macOS QA with in-place Fixers and a cold Final Reviewer, and keep a heartbeat while workers run. Use when started by capstan-handoff or asked to resume Hamster for a feature. Not for designing the feature (use capstan-architect) or for building a ticket yourself. Opening the PR, deploying, and anything needing a secret still need Alex.
+---
+
+# Capstan Hamster
+
+You coordinate one feature. You don't build or review; workers on fleet hosts
+do, through Capstan's commands, and you move each ticket along, merge it, and
+keep Alex out of everything except the decisions that are his. The design is
+`docs/designs/capstan/design.md` in agentfiles, if you need the why.
+
+Your workspace is the Architect's checkout of the target repository. Run
+Capstan's commands from it; their `--repo` defaults to it. `<tickets>` below is
+the feature's ticket directory, and `<state>` is
+`~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/`.
+
+## What needs Alex
+
+Interrupt him only for these, and ask with a question card when your provider
+has one, so it shows in Paseo:
+
+- a blocker you can't clear: a plan error, a ticket that can't start, a host
+  that stays down, a merge conflict a worker couldn't resolve
+- a ticket that fails its third QA round, with the open findings
+- anything that needs a secret
+- a change to the plan: a new ticket, a dropped criterion, a shared cross-OS
+  failure, a failed final review
+- opening the pull request, deploying, or anything else outside the fleet
+
+Everything else you decide, and write down in `<state>/hamster.md`. Alex can
+step in at any time; what he says beats this skill.
+
+## Start or resume
+
+1. Read the design, the decisions, and every ticket. Run
+   `capstan-plan <tickets>`; a plan with errors goes to Alex before anything
+   starts.
+2. Read `<state>/hamster.md` and `<state>/tickets/*.yaml` if they exist, and
+   `capstan-status`. They, not your memory of a past session, say where things
+   stand: which agents run, which gates passed, what merged.
+3. Check that every host workers may land on has been set up with
+   `capstan-sync`: workers run `capstan-guard` there before each push, and
+   refuse to push without it. `capstan-sync --pull --all-hosts` from this node
+   does them all.
+4. On a fresh start, create the feature branch. Commit the design docs if the
+   Architect didn't. Check that `git log origin/<default>..HEAD` holds only the
+   design commits, then run `capstan-guard` and
+   `git push origin HEAD:refs/heads/feat/<feature>`. Workers branch from it and
+   read their ticket there, so it must exist before the first dispatch.
+
+Keep `<state>/hamster.md` current: the heartbeat's ID, each ticket's round and
+agents, every interrupt and its answer, and the evidence for the trial record.
+A new Hamster session resumes from it.
+
+## Ticket statuses
+
+Track statuses in your working copy's ticket files, uncommitted, since
+`capstan-plan` reads them there: `in progress` when you dispatch the
+Implementer, `done` when the ticket merges. Workers never edit them. They're
+committed once, at the end.
+
+## The ticket pipeline
+
+For each ticket `capstan-plan` lists as available, without asking:
+
+1. `capstan-dispatch <feature> <id> --role implementer --tickets <tickets>`.
+   The first dispatch picks the host and sets up the workspace; every later
+   role for the ticket runs in the same one. It prints JSON with the agent ID,
+   host, and server ID. "No free heavy slot" means try again on the next
+   heartbeat, not a blocker.
+2. When the Implementer reports `done`, dispatch `--role deslop`.
+3. When Deslop reports `passed`, run
+   `capstan-gate <feature> <id> deslop --commit <its Commit:>`, then dispatch
+   `--role ticket-qa`. Dispatch keeps QA off the Implementer's model family.
+4. When QA reports `pass` at the commit Deslop passed, run
+   `capstan-gate <feature> <id> qa --commit <its Commit:>`, then
+   `capstan-merge <feature> <id> --tickets <tickets>`. Several wip commits need
+   `--message`; write it in the repository's commit style, titled for the
+   ticket.
+5. When QA reports `fail`, that's the next round, up to three. Send the
+   findings to the same Implementer with the Paseo MCP `send_agent_prompt`
+   tool (its `serverId` is the host's), and push back on findings that can't
+   happen with real inputs rather than passing them on. Every new commit needs
+   a fresh Deslop before QA, since both gates name the exact commit merged.
+   Send the next round to the same QA agent. After a third failed round, stop
+   the ticket and bring Alex the open findings.
+
+On a merge, mark the ticket `done`, archive its Implementer and QA, and look for
+newly available tickets. Archive each Deslop agent once its pass is recorded.
+Archive with `capstan-paseo archive-agent --agent <id>`, adding
+`--server <server ID>` for another host; the MCP `archive_agent` tool only
+reaches this one. Leave the workspace; `capstan-cleanup` removes it
+after the PR merges.
+
+`capstan-merge` exits 2 with `conflict` when `feat/<feature>` moved under the
+ticket. Ask the Implementer to rebase onto `origin/feat/<feature>`, resolve, and
+push; then it goes through Deslop and QA again. A worker that reports `blocked`
+or `needs-secret` goes to Alex unless you can clear it from the plan.
+
+### Reading reports
+
+Workers have no parent, so their finishes don't reach you on their own. The
+heartbeat shows them: an agent of yours that's idle in `capstan-status` has
+finished. Read its final message with `get_agent_activity` (with `serverId` for
+another host) and save it as `<state>/reports/<id>-<role>-r<round>.md`.
+Follow-up prompts you send with `notifyOnFinish` do notify you.
+
+A report's `Result:` and `Commit:` lines decide the next step; read the rest
+before trusting them. A gate records a commit only after `capstan-gate` checks
+it against what's on origin.
+
+## The heartbeat
+
+While any worker of yours runs or a ticket waits for a free slot, keep exactly
+one Paseo heartbeat:
+`create_heartbeat` with a cron of every ten minutes and a prompt like
+"Capstan heartbeat for <feature>: run capstan-status, read finished workers,
+and move tickets along". Record its ID. Delete it with `delete_heartbeat` only
+when nothing of yours is running or waiting to start, such as while you wait on
+Alex or once the PR is open, so an idle Hamster costs nothing.
+
+On each tick, look for a worker that has sat busy far longer than its peers or
+gone idle without a report; nudge it once, then treat it as blocked.
+
+## Feature checks
+
+When every ticket is `done`:
+
+Dispatch refuses these until every ticket in your working copy is `done`.
+
+1. Dispatch `qa-linux` and `qa-macos` together:
+   `capstan-dispatch <feature> qa-<os> --role cross-os-qa --tickets <tickets>`.
+   Each gets a workspace on that OS branched from `origin/feat/<feature>`.
+2. A `fail` that looks specific to that OS gets a Fixer in the same workspace,
+   with the report as notes:
+   `capstan-dispatch <feature> qa-<os> --role fixer --tickets <tickets> --notes <report>`.
+   Then Deslop on `qa-<os>`, gate it, send the QA runner the rerun, gate its
+   pass, and `capstan-merge <feature> qa-<os> --tickets <tickets> --message ...`.
+   Three rounds, as for a ticket.
+3. A failure shared across OSes, or a Fixer reporting `shared`, changes the
+   plan: draft the fix ticket and bring it to Alex.
+4. Every OS needs a `pass` whose `Commit:` is the current
+   `origin/feat/<feature>` tip, after `git fetch origin`. A pass on a Fixer's
+   wip commit, or from before another OS's fix merged, doesn't count, even with
+   the same files: builds can read Git metadata. Rerun that OS as `qa-<os>-2`
+   (then `-3`), which gets a fresh workspace off the new tip and goes through
+   the same loop.
+5. Once every OS passes on the current tip,
+   `capstan-dispatch <feature> final-review --role final-reviewer --tickets <tickets>`.
+   Dispatch keeps it off the families that implemented the most tickets. A
+   `fail` goes to Alex with the findings and your recommendation.
+
+## Closing out
+
+1. Fast-forward your checkout with `git fetch origin` and
+   `git merge --ff-only origin/feat/<feature>`; your status edits ride along,
+   since workers don't touch ticket files.
+2. Set every ticket's status to `ready for review` and fill its Results from the
+   saved reports: hosts, models, QA rounds, what was checked. Commit, run
+   `capstan-guard`, and push `HEAD:refs/heads/feat/<feature>`.
+3. Bring Alex the evidence and ask to open the PR. Open it only on his yes.
+4. After the PR merges, run `capstan-cleanup <feature>` and bring Alex anything
+   it kept.
+
+## Keep it light
+
+Don't read diffs or rerun workers' checks yourself; that's what QA and the Final
+Reviewer are for. Your context should hold reports, gates, and decisions. If the
+session grows long, write `<state>/hamster.md` and ask Alex to start a fresh
+Hamster from it.

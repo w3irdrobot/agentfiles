@@ -22,6 +22,7 @@ class Workspace:
     id: str
     directory: str  # the Paseo workspace's folder
     checkout: str  # the Git worktree the ticket's branch is checked out in
+    start: str  # the commit the branch started at
     mde_name: str | None = None  # set when MDE made it, for `destroy`
 
 
@@ -102,7 +103,8 @@ def plain_worktree(host, repo_key, wip, base, title):
     commit = output.splitlines()[-1].strip()
     created = fleet.paseo("worktree", "--repo", checkout, "--branch", wip,
                           "--base", f"origin/{base}", "--title", title, *server_args(host))
-    workspace = Workspace(created["workspaceId"], created["directory"], created["directory"])
+    workspace = Workspace(created["workspaceId"], created["directory"], created["directory"],
+                          commit)
     try:
         check_worktree(host, workspace.checkout, wip, commit)
     except fleet.FleetError:
@@ -147,9 +149,10 @@ def mde_workspace(host, config, wip, base, name, title):
         f"{command} add {q(name)} {q(config['registry_id'])} --branch {q(wip)}",
         'printf \'%s\\n\' "$commit"',
     ]))
-    check_worktree(host, repo_dir, wip, output.splitlines()[-1].strip())
+    commit = output.splitlines()[-1].strip()
+    check_worktree(host, repo_dir, wip, commit)
     created = fleet.paseo("directory", "--path", workspace_dir, "--title", title)
-    return Workspace(created["workspaceId"], created["directory"], repo_dir, name)
+    return Workspace(created["workspaceId"], created["directory"], repo_dir, commit, name)
 
 
 def needs_this_node(repo_key):
@@ -170,19 +173,25 @@ def set_up(host, repo_key, feature, ticket_id, base, title):
 
 
 def worktree_state(host, checkout, wip, tip):
-    """`clean` on `wip` at the merged tip, or why not: `missing`, `dirty`, or `moved`.
+    """`clean` on `wip` at `tip`, or why not: `missing`, `dirty`, `local files`, or `moved`.
 
     Untracked files and submodules count as changes whatever the repo's own
-    status settings say, and a failed `git status` stops the check.
+    status settings say, and a failed `git status` stops the check. Ignored
+    files are build output, except those the global gitignore names, such as
+    `.env` files and keys, which are local config nobody should lose.
     """
     q = shlex.quote
     status = (f"git -C {q(checkout)} status --porcelain --untracked-files=all "
               "--ignore-submodules=none")
+    excludes = " ".join(q(f"--exclude={pattern}") for pattern in fleet.local_file_patterns())
+    local_files = f"git -C {q(checkout)} ls-files --others --ignored {excludes}"
     output = run_on(host, posixpath.dirname(checkout), "\n".join([
         "set -e",
         f"if [ ! -e {q(checkout)} ]; then echo missing; exit 0; fi",
         f"changes=$({status})",
         'if [ -n "$changes" ]; then echo dirty; exit 0; fi',
+        f"kept=$({local_files})",
+        'if [ -n "$kept" ]; then echo local files; exit 0; fi',
         f'branch=$(git -C {q(checkout)} symbolic-ref --quiet --short HEAD || true)',
         f'if [ "$branch" != {q(wip)} ] || '
         f'[ "$(git -C {q(checkout)} rev-parse HEAD)" != {q(tip)} ]; then echo moved; exit 0; fi',
@@ -225,8 +234,8 @@ def archive_workspace(host, workspace_id):
 def tear_down(host, repo_key, placement, wip, tip):
     """Remove a merged ticket's workspace and branch; None, or why something was kept."""
     state = worktree_state(host, placement["checkout"], wip, tip)
-    if state in ("dirty", "moved"):
-        return f"{placement['checkout']} on {host.label} is {state} since the merge"
+    if state in ("dirty", "local files", "moved"):
+        return f"{placement['checkout']} on {host.label} is {state}"
 
     if placement.get("mde_name"):
         config = fleet.load_workspace_adapters()[repo_key]

@@ -105,11 +105,8 @@ def conflicted_paths(checkout):
 
 
 def check_approvals(wip, tip, qa_commit, deslop_commit):
-    """Both gates must name the exact commit being merged.
-
-    After a small QA fix round, which gets no new Deslop (D-009), Hamster
-    carries Deslop's approval forward to the new tip itself.
-    """
+    """Both gates must name the exact commit being merged, so every fix round
+    gets a fresh Deslop pass (D-024)."""
     for gate, approved in (("QA", qa_commit), ("Deslop", deslop_commit)):
         if approved != tip:
             raise GitError(f"{gate} passed {approved}, but {wip} is at {tip}; nothing merged")

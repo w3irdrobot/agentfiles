@@ -19,18 +19,28 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       # Provider home overrides for the runner don't apply to the scratch home.
-      - name: Rehearse provider links for Paseo and standalone tools
+      - name: Rehearse provider, gitignore, and Capstan links
         run: |
           link_home="$(mktemp -d)"
           link() {
             env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME \
-              ./link.py --home "$link_home" --tools maple,codex,claude,opencode
+              ./link.py --home "$link_home" --tools maple,codex,claude,opencode --capstan
           }
           link
           test "$link_home/.agents/AGENTS.md" -ef instructions/AGENTS.md
           test "$link_home/.codex/AGENTS.md" -ef instructions/AGENTS.md
           test "$link_home/.claude/CLAUDE.md" -ef instructions/AGENTS.md
           test "$link_home/.config/opencode/AGENTS.md" -ef instructions/AGENTS.md
+          test "$link_home/.config/git/ignore" -ef git/ignore
+          test "$link_home/.local/bin/capstan-sync" -ef link.py
+          for command in capstan/bin/capstan-*; do
+            name="$(basename "$command")"
+            if [[ "$name" == capstan-command ]]; then
+              test ! -e "$link_home/.local/bin/$name"
+            else
+              test "$link_home/.local/bin/$name" -ef "$command"
+            fi
+          done
           for skill in skills/*/SKILL.md; do
             name="$(basename "$(dirname "$skill")")"
             test "$link_home/.agents/skills/$name/SKILL.md" -ef "$skill"

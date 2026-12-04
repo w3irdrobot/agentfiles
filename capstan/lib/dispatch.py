@@ -3,7 +3,11 @@
 Pure, so they test without Paseo or PyYAML; cli.py does the I/O.
 """
 
+from collections import Counter
 import json
+import re
+
+import tickets
 
 # Roles that build or test, and so use a build slot when the ticket is heavy.
 SLOT_ROLES = {"implementer", "fixer", "ticket-qa", "cross-os-qa"}
@@ -11,6 +15,10 @@ SLOT_ROLES = {"implementer", "fixer", "ticket-qa", "cross-os-qa"}
 DIFFERENT_FAMILY_FROM = {"ticket-qa": "implementer", "implementer": "ticket-qa"}
 # Roles that can't launch until the role they must differ from is recorded.
 NEEDS_OTHER_ROLE = {"ticket-qa"}
+# Runs over the whole feature branch after every ticket merges (D-010). Ticket
+# IDs are all digits, so these names can't collide with one. A `-2` and so on
+# names a rerun that needs its own workspace.
+FEATURE_CHECK = re.compile(r"^(?:qa-(?P<os>linux|macos)|final-review)(?:-[0-9]+)?$")
 
 
 def workload(role, ticket_workload):
@@ -38,6 +46,90 @@ def families_to_avoid(role, agents, requested=()):
     return sorted(avoided)
 
 
+def feature_check(check_id):
+    """A ticket standing in for a feature check, or None if `check_id` isn't one.
+
+    It gives a check the same placement, gates, and merge path as a ticket, so a
+    Fixer's change in a QA runner's workspace lands like any other.
+    """
+    found = FEATURE_CHECK.match(check_id)
+    if not found:
+        return None
+    job_os = found["os"] or "any"
+    return tickets.Ticket(
+        id=check_id, file=None, title=check_id, status="in progress",
+        depends_on=[], blockers=[], os=job_os,
+        workload="heavy" if found["os"] else "light")
+
+
+# The roles each kind of feature check accepts. A QA check starts with its QA
+# runner; a Fixer and Deslop only work where it found something.
+CHECK_ROLES = {"qa": ("cross-os-qa", "fixer", "deslop"), "final-review": ("final-reviewer",)}
+CHECK_FIRST_ROLE = {"qa": "cross-os-qa", "final-review": "final-reviewer"}
+
+
+def check_role_problem(ticket_id, role, state):
+    """Why `role` can't run on this feature check now, or None (also for tickets)."""
+    found = FEATURE_CHECK.match(ticket_id)
+    if not found:
+        return None
+    kind = "qa" if found["os"] else "final-review"
+    if role not in CHECK_ROLES[kind]:
+        return f"{role} doesn't run on {ticket_id}; it takes {', '.join(CHECK_ROLES[kind])}"
+    first = CHECK_FIRST_ROLE[kind]
+    started = any(agent["role"] == first for agent in state.get("agents", []))
+    if role != first and not started:
+        return f"{ticket_id} has no {first} run yet for {role} to work in"
+    return None
+
+
+def offered_families(pool, role, offered):
+    excluded = set(pool["excluded"])
+    return {pool["models"][model]["family"] for model in pool["roles"][role]
+            if model in offered and model not in excluded}
+
+
+# The roles that may have to follow the first one on the same host (D-009).
+FOLLOWING_ROLES = {"implementer": ("deslop",), "cross-os-qa": ("fixer", "deslop")}
+
+
+def pipeline_problem(pool, first_role, offered):
+    """Why a host can't run the roles that may follow `first_role` there, or None.
+
+    A ticket or check stays on its first host, so a fix round needs its Fixer
+    and Deslop models there too. Ticket QA's family is handled by
+    `unpartnered_families`.
+    """
+    missing = [role for role in FOLLOWING_ROLES.get(first_role, ())
+               if not offered_families(pool, role, offered)]
+    if missing:
+        return f"offers no {' or '.join(missing)} model"
+    return None
+
+
+def unpartnered_families(pool, offered):
+    """Implementer families this host has no Ticket QA model from another family for."""
+    qa = offered_families(pool, "ticket-qa", offered)
+    return sorted(family for family in offered_families(pool, "implementer", offered)
+                  if not qa - {family})
+
+
+def dominant_families(ticket_states):
+    """The families that implemented the most tickets, for the Final Reviewer to avoid.
+
+    Each ticket counts once per family that implemented it, so a replaced
+    Implementer counts for both families. Ties all count as dominant.
+    """
+    counts = Counter()
+    for state in ticket_states:
+        counts.update({agent["family"] for agent in state.get("agents", [])
+                       if agent["role"] == "implementer"})
+    if not counts:
+        return []
+    top = max(counts.values())
+    return sorted(family for family, count in counts.items() if count == top)
+
+
 def unattended_args(provider_settings):
     """capstan-paseo launch flags that let a provider work without asking (D-013)."""
     args = []
@@ -48,12 +140,17 @@ def unattended_args(provider_settings):
     return args
 
 
-def worker_prompt(role, feature, ticket_id, ticket_path, branch):
-    # A placeholder until 005 writes the role briefs.
-    where = f"on the branch `{branch}`" if branch else "on its current branch"
+def worker_prompt(brief, feature, subject, document, branch):
+    """The role's brief from capstan/roles, then where this particular job is.
+
+    The brief goes in the prompt since a worker's checkout is the target repo,
+    not agentfiles.
+    """
+    where = f"the branch `{branch}`" if branch else "the branch already checked out"
     return (
-        f"You are the {role} for ticket {ticket_id} of the feature `{feature}`, "
-        f"working {where} in this workspace. The ticket is {ticket_path}. "
-        "Do your role's part of it, push the branch, and finish with a short Markdown "
-        "report: what you did, what you checked, and anything left open."
+        f"{brief.rstrip()}\n\n## This job\n\n"
+        f"- Feature: `{feature}`\n"
+        f"- Ticket or check: `{subject}`\n"
+        f"- Read: `{document}` (relative to the repository root)\n"
+        f"- Work on {where}, in this workspace.\n"
     )

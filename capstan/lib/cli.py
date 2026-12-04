@@ -391,10 +391,21 @@ def state_lock(name):
 
 
 def find_ticket(directory, ticket_id):
+    """The ticket from the plan in `directory`, or the stand-in for a feature check.
+
+    A feature check covers the whole feature, so every ticket must be done first.
+    """
     documents, read_errors = ticket_files.read_documents(directory)
     ticket_plan = tickets.build_plan(documents)
-    if read_errors or ticket_plan.errors:
-        raise fleet.FleetError(f"{directory} has plan errors; run capstan-plan")
+    if read_errors or ticket_plan.errors or not ticket_plan.tickets:
+        raise fleet.FleetError(f"{directory} has plan errors or no tickets; run capstan-plan")
+    check = dispatch.feature_check(ticket_id)
+    if check:
+        unfinished = [ticket.id for ticket in ticket_plan.tickets if ticket.status != "done"]
+        if unfinished:
+            raise fleet.FleetError(f"{ticket_id} checks the whole feature, but ticket(s) "
+                                   f"{', '.join(unfinished)} aren't done")
+        return check
     found = [ticket for ticket in ticket_plan.tickets if ticket.id == ticket_id]
     if not found:
         raise fleet.FleetError(f"no ticket {ticket_id} in {directory}")
@@ -439,14 +450,27 @@ def merge(argv):
     return MERGE_CONFLICT_EXIT if result["result"] == "conflict" else 0
 
 
-def place_ticket(repo, key, feature, ticket):
-    """Match a host and set up the ticket's workspace, for its first dispatch."""
+def place_ticket(repo, key, feature, ticket, pick):
+    """Match a host and set up the ticket's workspace, for its first dispatch.
+
+    `pick(label)` picks the worker's model on a host or raises; hosts it refuses
+    aren't considered, so a placement is never saved on a host that can't run
+    the job. Returns the placement and the model picked there.
+    """
     _, fleet_hosts, counts = fleet_state()
     if workspaces.needs_this_node(key):
         fleet_hosts = [host for host in fleet_hosts if host.is_self]
+    picks, refused = {}, []
+    for host in fleet_hosts:
+        if host.online and ticket.os in (hosts.ANY_OS, host.os):
+            try:
+                picks[host.label] = pick(host.label)
+            except (fleet.FleetError, models.ModelPoolError) as error:
+                refused.append(f"; {host.label}: {error}")
+    fleet_hosts = [host for host in fleet_hosts if not host.online or host.label in picks]
     choice = hosts.choose_host(fleet_hosts, counts, ticket.os)
     if choice.host is None:
-        raise fleet.FleetError(choice.reason)
+        raise fleet.FleetError(choice.reason + "".join(refused))
     host = choice.host
     base = gitops.feature_base(repo, feature)
     title = f"{feature} {ticket.id}"
@@ -459,7 +483,9 @@ def place_ticket(repo, key, feature, ticket):
         "checkout": workspace.checkout,
         "mde_name": workspace.mde_name,
         "base": base,
-    }
+        # Where the worktree started; cleanup removes an unmerged one still there.
+        "start": workspace.start,
+    }, picks[host.label]
 
 
 def check_placed_host(placement, job_os, heavy, branch):
@@ -480,15 +506,11 @@ def check_placed_host(placement, job_os, heavy, branch):
         workspaces.check_worktree(host, placement["checkout"], branch)
 
 
-def workspace_placement(label, workspace_id):
-    """An existing workspace on the labeled host (default: this node)."""
-    snapshot = fleet.paseo("snapshot")
-    found = find_target(snapshot, label or snapshot["self"]["label"])
-    if found is None:
-        raise fleet.FleetError(f"no connected host labeled {label}")
-    is_self, target = found
-    return {"host": target["label"], "server_id": None if is_self else target["serverId"],
-            "workspace_id": workspace_id}
+def feature_states(key, feature):
+    """Every ticket and check state of a feature, by ID."""
+    ticket_dir = fleet.STATE_ROOT / key / feature / "tickets"
+    return {path.stem: fleet.load_ticket_state(key, feature, path.stem)
+            for path in sorted(ticket_dir.glob("*.yaml"))}
 
 
 def check_feature_not_cleaned(key, feature):
@@ -497,11 +519,9 @@ def check_feature_not_cleaned(key, feature):
     Its state still holds the old run's merge records, which the old merged PR
     would vouch for, letting cleanup archive the new run's workers early.
     """
-    ticket_dir = fleet.STATE_ROOT / key / feature / "tickets"
-    for path in ticket_dir.glob("*.yaml"):
-        if "cleaned_placement" in fleet.load_ticket_state(key, feature, path.stem):
-            raise fleet.FleetError(f"feature {feature} was already cleaned up; "
-                                   "give the new work its own feature name")
+    if any("cleaned_placement" in state for state in feature_states(key, feature).values()):
+        raise fleet.FleetError(f"feature {feature} was already cleaned up; "
+                               "give the new work its own feature name")
 
 
 def dispatch_worker(argv):
@@ -515,28 +535,30 @@ def dispatch_worker(argv):
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     parser.add_argument("--avoid-family", action="append", default=[],
                         help="model family to rule out; repeatable")
-    parser.add_argument("--workspace",
-                        help="a Fixer only: run in this existing workspace, such as a QA runner's")
-    parser.add_argument("--host", help="the host holding --workspace (default: this node)")
+    parser.add_argument("--notes", help="a file of notes for the worker, such as QA findings")
     args = parser.parse_args(argv)
-    if args.host and not args.workspace:
-        parser.error("--host only goes with --workspace")
-    if args.workspace and args.role != "fixer":
-        parser.error("--workspace is only for a Fixer")
 
     gitops.check_name("feature", args.feature)
     pool = fleet.load_model_pool()
     if args.role not in pool["roles"]:
         parser.error(f"unknown role {args.role}; known: {', '.join(sorted(pool['roles']))}")
+    brief_path = fleet.ROLES_DIR / f"{args.role}.md"
+    if not brief_path.is_file():
+        parser.error(f"{args.role} isn't a worker role; there's no {brief_path}")
+    brief = (fleet.ROLES_DIR / "common.md").read_text() + "\n" + brief_path.read_text()
+    if args.notes:
+        brief += "\n## From Hamster\n\n" + Path(args.notes).read_text()
     repo = repo_root(args.repo)
     key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
     ticket = find_ticket(args.tickets, args.ticket)
     gitops.check_name("ticket id", ticket.id)
     # Relative to the repo, so it names the same file in the worker's checkout.
-    ticket_path = (Path(args.tickets).resolve() / ticket.file).relative_to(repo)
+    # A feature check reads the whole ticket directory and the design beside it.
+    document = Path(args.tickets).resolve().relative_to(repo)
+    if ticket.file:
+        document /= ticket.file
     workload = dispatch.workload(args.role, ticket.workload)
-    # A Fixer in someone else's workspace works on whatever branch that has.
-    branch = None if args.workspace else f"wip/{args.feature}/{ticket.id}"
+    branch = f"wip/{args.feature}/{ticket.id}"
 
     # Held through the launch, so the new agent counts before another dispatch matches.
     with state_lock("dispatch"):
@@ -544,16 +566,34 @@ def dispatch_worker(argv):
         state = fleet.load_ticket_state(key, args.feature, ticket.id)
         agents = state.setdefault("agents", [])
         avoided = dispatch.families_to_avoid(args.role, agents, args.avoid_family)
-        if args.workspace or "placement" in state:
-            # Every role for a ticket runs in the same workspace (D-009).
-            placement = (workspace_placement(args.host, args.workspace) if args.workspace
-                         else state["placement"])
+        if args.role == "final-reviewer":
+            states = feature_states(key, args.feature).values()
+            avoided = sorted({*avoided, *dispatch.dominant_families(states)})
+        problem = dispatch.check_role_problem(ticket.id, args.role, state)
+        if problem:
+            raise fleet.FleetError(problem)
+        def pick(label):
+            offered = host_models(label)
+            # The roles that may follow this one must be able to run on the same host.
+            problem = dispatch.pipeline_problem(pool, args.role, offered)
+            if problem:
+                raise fleet.FleetError(problem)
+            role_avoids = avoided
+            if args.role == "implementer":
+                role_avoids = [*avoided, *dispatch.unpartnered_families(pool, offered)]
+            return models.pick_model(pool, args.role, offered, role_avoids)
+
+        if "placement" in state:
+            # Every role for a ticket or check runs in the same workspace (D-009),
+            # so a Fixer lands in the QA runner's.
+            placement = state["placement"]
             check_placed_host(placement, ticket.os, workload == hosts.HEAVY_WORKLOAD, branch)
+            choice = pick(placement["host"])
         else:
-            placement = state["placement"] = place_ticket(repo, key, args.feature, ticket)
+            placement, choice = place_ticket(repo, key, args.feature, ticket, pick)
+            state["placement"] = placement
             fleet.save_ticket_state(key, args.feature, ticket.id, state)
 
-        choice = models.pick_model(pool, args.role, host_models(placement["host"]), avoided)
         provider = choice["provider"].split("/", 1)[0]
         server = ["--server", placement["server_id"]] if placement["server_id"] else []
         thinking = []
@@ -569,14 +609,50 @@ def dispatch_worker(argv):
             f"--label={hosts.FEATURE_LABEL}={args.feature}",
             f"--label={REPO_LABEL}={key}",
             f"--label={TICKET_LABEL}={ticket.id}",
-            prompt=dispatch.worker_prompt(args.role, args.feature, ticket.id, ticket_path, branch),
+            prompt=dispatch.worker_prompt(brief, args.feature, ticket.id, document, branch),
         )
         agents.append({"role": args.role, "agent_id": launched["agentId"],
                        "model": choice["provider"], "family": choice["family"],
                        "host": placement["host"], "workspace_id": placement["workspace_id"]})
         fleet.save_ticket_state(key, args.feature, ticket.id, state)
 
-    print(json.dumps({**placement, "agent_id": launched["agentId"], **choice}, indent=2))
+    print(json.dumps({**placement, "agent_id": launched["agentId"], **choice,
+                      "avoided": avoided}, indent=2))
+    return 0
+
+
+def gate(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-gate",
+        description="Record the commit a Deslop or QA pass approved, for capstan-merge.")
+    parser.add_argument("feature")
+    parser.add_argument("ticket")
+    parser.add_argument("gate", choices=("deslop", "qa"))
+    parser.add_argument("--commit", required=True, help="the commit the worker reported passing")
+    parser.add_argument("--repo", default=".", help="repository (default: current directory)")
+    args = parser.parse_args(argv)
+
+    gitops.check_name("feature", args.feature)
+    gitops.check_name("ticket id", args.ticket)
+    repo = repo_root(args.repo)
+    key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
+    wip = f"refs/heads/wip/{args.feature}/{args.ticket}"
+    # ls-remote matches ref tails, so keep only the exact ref.
+    listed = [line.split("\t") for line in
+              gitops.output(repo, "ls-remote", "origin", wip).splitlines()]
+    tips = [commit for commit, ref in listed if ref == wip]
+    if not tips:
+        raise fleet.FleetError(f"{wip} isn't on origin; the worker hasn't pushed it")
+    if tips[0] != args.commit:
+        raise fleet.FleetError(f"origin's {wip} is at {tips[0]}, not the passed "
+                               f"{args.commit}; the pass doesn't cover what was pushed")
+
+    with state_lock("dispatch"):
+        state = fleet.load_ticket_state(key, args.feature, args.ticket)
+        state[f"{args.gate}_passed"] = args.commit
+        fleet.save_ticket_state(key, args.feature, args.ticket, state)
+    print(f"capstan-gate: {args.gate} passed at {args.commit} for "
+          f"{args.feature} {args.ticket}")
     return 0
 
 
@@ -654,7 +730,10 @@ def workspace_is_empty(host, workspace_id):
 def ticket_keep_reason(key, feature, ticket_id, state, host):
     """Why a ticket's workspace can't be torn down, or None when it can."""
     placement, merged = state["placement"], state.get("merged")
-    if merged is None:
+    # A worktree that never merged, such as a QA run that passed with no fix,
+    # goes only while it's still where it started.
+    tip = merged["tip"] if merged else placement.get("start")
+    if tip is None:
         return "never merged"
     if host is None or not host.online:
         return f"{placement['host']} isn't connected"
@@ -662,7 +741,7 @@ def ticket_keep_reason(key, feature, ticket_id, state, host):
     if occupied:
         return occupied
     wip = f"wip/{feature}/{ticket_id}"
-    return workspaces.tear_down(host, key, placement, wip, merged["tip"])
+    return workspaces.tear_down(host, key, placement, wip, tip)
 
 
 def cleanup(argv):
@@ -680,9 +759,7 @@ def cleanup(argv):
     report = {"archived_agents": [], "removed": [], "kept": []}
 
     with state_lock("dispatch"):
-        ticket_dir = fleet.STATE_ROOT / key / args.feature / "tickets"
-        ticket_states = {path.stem: fleet.load_ticket_state(key, args.feature, path.stem)
-                         for path in sorted(ticket_dir.glob("*.yaml"))}
+        ticket_states = feature_states(key, args.feature)
         check_tickets_in_pr(repo, ticket_states, pr_head)
         snapshot, fleet_hosts, _ = fleet_state()
         by_label = {host.label: host for host in fleet_hosts}
@@ -720,6 +797,7 @@ COMMANDS = {
     "capstan-merge": merge,
     "capstan-dispatch": dispatch_worker,
     "capstan-cleanup": cleanup,
+    "capstan-gate": gate,
 }
 
 

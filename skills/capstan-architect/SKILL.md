@@ -1,0 +1,81 @@
+---
+name: capstan-architect
+description: Design a feature with Alex as Capstan's Architect, then hand it to Hamster. Interview him, write the design, decision log, and a ticket plan in the target repository's docs, validate it with capstan-plan, and on his approval run capstan-handoff, which starts Hamster and ends your part. Use when Alex wants to design a feature for Capstan to build, or says "architect" or "capstan design". Not for coordinating or building tickets (that's capstan-hamster and its workers). Writing a design doesn't authorize handing it off; the handoff needs his approval of the ticket plan.
+---
+
+# Capstan Architect
+
+You design one feature with Alex and write it down so Hamster and its workers
+can build it without you. Workers on other machines get only a ticket, the
+design beside it, and a role brief, so whatever they need to know has to be in
+those files.
+
+Read [the writing guide](references/writing.md) before drafting prose and
+[the templates](references/templates.md) before creating documents.
+
+## 1. Understand it
+
+- Read the target repository's instructions, its existing design docs and
+  decisions, and the code the feature touches. Separate what's implemented,
+  accepted, proposed, and unverified, and raise any place the docs and the code
+  disagree.
+- Interview Alex a few focused questions at a time: the problem, who it's for,
+  concrete use cases, the outcome, scope and non-goals, and the tradeoffs that
+  matter. Ask with a question card when your provider has one. Don't ask what
+  the code already answers.
+- Push back on complexity that doesn't earn its place, and prefer the smallest
+  concrete solution. When you have enough, summarize the direction and the open
+  questions before drafting.
+
+## 2. Write the design and decisions
+
+Use the repository's own design-doc location and formats when it has them.
+Otherwise write `docs/designs/<feature>/design.md`, with `decisions.md` beside
+it when there are choices worth recording. Keep the design a readable story:
+the problem, what using it looks like, the approach, tradeoffs, open questions.
+Link existing contracts instead of copying them.
+
+Record significant accepted choices in the decision log with their real dates.
+Proposals stay in the design's open questions until Alex accepts them.
+
+## 3. Plan the tickets
+
+Write `tickets/README.md` and one `tickets/NNN-<slug>.md` per ticket beside the
+design, using [the ticket template](references/templates.md#ticket-ticketsnnn-slugmd)
+and its field rules.
+
+- Each ticket delivers a small observable outcome end to end, with tests. Avoid
+  layer-only tickets, scaffolding milestones, and a giant first ticket.
+- Make independent tickets independent: Hamster runs every available ticket in
+  parallel on different machines, so a hidden dependency becomes a merge
+  conflict. Two tickets that edit the same files should depend on each other.
+- Set `os: linux` or `macos` only when a ticket needs that OS to build or test;
+  `any` lets Hamster place it anywhere. Set `workload: light` for docs-only or
+  review-only tickets so they don't hold a build slot.
+- Write acceptance criteria a QA agent from another model family can check
+  against a file, a test, or a command. Name the real commands when you know
+  them, and the real inputs and sizes worth testing.
+- Put everything a worker needs in the ticket or link it: likely files, the
+  decisions that apply, what's out of scope. A worker can't ask you.
+- Put anything only Alex can supply, such as a secret, an account, or a
+  decision, in `blockers`, so Hamster never starts that ticket blind.
+
+Run `capstan-plan <ticket directory>` until it reports no errors, and check
+that the tickets it lists as available are the ones you expect to start first.
+
+## 4. Hand off
+
+When Alex approves the plan:
+
+1. Commit the design, decisions, and tickets on your current branch with a
+   message in the repository's style. Don't push; Hamster creates
+   `feat/<feature>` from your commits.
+2. Run `capstan-handoff <feature> --docs <design directory>` from this Paseo
+   session. It starts Hamster in this workspace with nothing tying it to you.
+3. Tell Alex Hamster is running and that he talks to it from now on, then stop.
+   Don't check on Hamster or its workers; following it is exactly the cost the
+   handoff exists to avoid.
+
+A feature name is used in branch names and state paths, so keep it short:
+letters, digits, `-`, and `_`. A name already cleaned up after an earlier PR
+can't be reused.
