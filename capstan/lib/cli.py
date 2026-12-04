@@ -248,11 +248,16 @@ def handoff(argv):
     else:
         prompt = hamster_prompt(args.feature, args.docs or f"docs/designs/{args.feature}")
 
+    # Hamster runs unattended like its workers; Capstan's scripts and the
+    # skill's rules are its gates, and the PR and deploys still go to Alex.
+    provider = args.provider.split("/", 1)[0]
+    unattended = fleet.load_model_pool().get("unattended", {}).get(provider, {})
     # The helper's SDK client isn't an agent, so Hamster starts with no parent:
     # nothing tracks it or notifies the Architect, and there's nothing to detach.
     launched = fleet.paseo(
         "launch", "--workspace", workspace, "--provider", args.provider,
-        "--thinking", args.thinking, "--title", f"Hamster: {args.feature}",
+        "--thinking", args.thinking, *dispatch.unattended_args(unattended),
+        "--title", f"Hamster: {args.feature}",
         f"--label={ROLE_LABEL}=hamster", f"--label={hosts.FEATURE_LABEL}={args.feature}",
         f"--label={hosts.WORKLOAD_LABEL}=light",
         prompt=prompt,
