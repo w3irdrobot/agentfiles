@@ -14,7 +14,8 @@ Capstan can't run itself until 005.
 2. [002 — Ticket schema, `capstan-plan`, and the model pool](002-ticket-schema-and-models.md)
    — ready for review; Codex review passed after three rounds.
 3. [003 — `capstan-dispatch` with the workspace adapter hook](003-dispatch.md)
-   — planned; depends on 001 and 002.
+   — ready for review; Codex review failed three rounds, last two findings fixed
+     after the cap.
 4. [004 — `capstan-merge` and `capstan-cleanup`](004-merge-and-cleanup.md)
    — in progress; merge and guard passed Codex review in three rounds; cleanup waits
      for 003.

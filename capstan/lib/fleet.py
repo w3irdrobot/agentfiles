@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import tempfile
 
 import yaml
 
@@ -12,6 +13,7 @@ CAPSTAN_ROOT = Path(__file__).resolve().parents[1]
 PASEO_HELPER = CAPSTAN_ROOT / "bin/capstan-paseo"
 MODEL_POOL_PATH = CAPSTAN_ROOT / "models.yaml"
 SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
+WORKSPACE_ADAPTERS_PATH = Path.home() / ".config/capstan/workspaces.yaml"
 STATE_ROOT = Path.home() / ".local/state/capstan"
 TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
 GITLEAKS_CONFIG = CAPSTAN_ROOT / "gitleaks.toml"
@@ -22,10 +24,20 @@ class FleetError(RuntimeError):
     pass
 
 
+# Long enough for a clone or MDE setup through `run`, whose own limit is 10 minutes;
+# short enough that a stalled daemon can't hold Capstan's locks for good.
+PASEO_TIMEOUT_SECONDS = 15 * 60
+
+
 def paseo(*args, prompt=None):
     """Run a capstan-paseo command and return its JSON output."""
     command = [str(PASEO_HELPER), *args]
-    result = subprocess.run(command, input=prompt, capture_output=True, text=True)
+    try:
+        result = subprocess.run(command, input=prompt, capture_output=True, text=True,
+                                timeout=PASEO_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise FleetError(f"capstan-paseo {args[0]} gave no answer in "
+                         f"{PASEO_TIMEOUT_SECONDS // 60} minutes") from None
     if result.returncode != 0:
         raise FleetError(result.stderr.strip() or f"capstan-paseo {args[0]} failed")
     return json.loads(result.stdout)
@@ -58,3 +70,19 @@ def load_ticket_state(repo, feature, ticket_id):
     if not path.exists():
         return {}
     return yaml.safe_load(path.read_text()) or {}
+
+
+def save_ticket_state(repo, feature, ticket_id, state):
+    """Replace the state file in one step; it's the only copy of the ticket's records."""
+    path = ticket_state_path(repo, feature, ticket_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as staged:
+        staged.write(yaml.safe_dump(state, sort_keys=False))
+    os.replace(staged.name, path)
+
+
+def load_workspace_adapters():
+    """Repos on this node with their own workspace setup, keyed by host/owner/name."""
+    if not WORKSPACE_ADAPTERS_PATH.exists():
+        return {}
+    return yaml.safe_load(WORKSPACE_ADAPTERS_PATH.read_text()) or {}

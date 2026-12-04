@@ -6,6 +6,7 @@ never touched and a conflict can't leave anything half-merged.
 
 from contextlib import contextmanager
 import json
+import os
 import re
 import shlex
 import subprocess
@@ -16,8 +17,19 @@ class GitError(RuntimeError):
     pass
 
 
+# Long enough for a big fetch; short enough that a stalled remote can't hold a lock.
+GIT_TIMEOUT_SECONDS = 10 * 60
+# Fail instead of waiting on a credential prompt nobody will answer.
+NONINTERACTIVE = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+
 def git(repo, *args, check=True):
-    result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    try:
+        result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
+                                text=True, env=NONINTERACTIVE, timeout=GIT_TIMEOUT_SECONDS)
+    except subprocess.TimeoutExpired:
+        raise GitError(f"git {' '.join(args)}: no answer in "
+                       f"{GIT_TIMEOUT_SECONDS // 60} minutes") from None
     if check and result.returncode != 0:
         raise GitError(f"git {' '.join(args)}: {result.stderr.strip()}")
     return result
@@ -29,6 +41,15 @@ def output(repo, *args):
 
 def ref_exists(repo, ref):
     return git(repo, "rev-parse", "--verify", "--quiet", ref, check=False).returncode == 0
+
+
+NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
+
+
+def check_name(kind, value):
+    """Feature names and ticket IDs go into branch names, paths, and shell scripts."""
+    if not NAME.match(value):
+        raise GitError(f"{kind} {value!r} may use only letters, digits, `-`, and `_`")
 
 
 GITHUB_REMOTE = re.compile(r"^(?:git@|ssh://git@|https://)([^/:]+)[/:](.+?)(?:\.git)?/?$")
@@ -47,6 +68,25 @@ def default_branch(repo):
     if head.returncode != 0:
         raise GitError("origin/HEAD isn't set; run `git remote set-head origin --auto`")
     return head.stdout.strip()
+
+
+def feature_base(repo, feature):
+    """The origin branch a ticket starts from: `feat/<feature>`, or the default branch.
+
+    Asks origin directly, so a single-branch clone or a stale fetch can't hide
+    the feature branch.
+    """
+    feat = f"feat/{feature}"
+    lookup = git(repo, "ls-remote", "--exit-code", "origin", f"refs/heads/{feat}", check=False)
+    if lookup.returncode == 0:
+        return feat
+    # 2 means origin answered and has no such branch; anything else is a failed lookup.
+    if lookup.returncode != 2:
+        raise GitError(f"couldn't ask origin for {feat}: {lookup.stderr.strip()}")
+    symref = output(repo, "ls-remote", "--symref", "origin", "HEAD").splitlines()[0]
+    if not symref.startswith("ref: refs/heads/"):
+        raise GitError(f"can't tell origin's default branch from: {symref}")
+    return symref.removeprefix("ref: refs/heads/").split("\t", 1)[0]
 
 
 @contextmanager

@@ -7,6 +7,14 @@
 # `thinking` is the thinking option Capstan launches with. It's null for models
 # that have no thinking options, and the launch leaves thinkingOptionId out.
 
+# Workers run unattended in their own workspaces (D-013): the mode or provider
+# options each provider needs so it doesn't stop to ask permission.
+unattended:
+  claude: {mode: bypassPermissions}
+  codex: {mode: full-access}
+  antigravity: {mode: full-access}
+  maple: {options: {auto_accept: true}}
+
 excluded:
   - codex/gpt-6.2-astra
   - maple/kimi-k3-1-pro

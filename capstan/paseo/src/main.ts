@@ -17,7 +17,12 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { createPaseoClient } from "@getpaseo/client";
-import type { PaseoApi, PaseoClient, PaseoClientConfig } from "@getpaseo/client";
+import type {
+  PaseoApi,
+  PaseoClient,
+  PaseoClientConfig,
+  PaseoWorkspaceHandle,
+} from "@getpaseo/client";
 
 const USAGE = `usage: capstan-paseo <command> [options]
 
@@ -26,8 +31,16 @@ commands:
   providers [--server ID]        providers available on a host
   models --provider P [--server ID]
                                  models a provider offers on a host
+  worktree --repo PATH --branch B --base REF --title T [--server ID]
+                                 a Paseo worktree workspace on a new branch
+  directory --path PATH --title T [--server ID]
+                                 a Paseo workspace on an existing directory
+  archive-workspace --workspace ID [--server ID]
+                                 archive a workspace; a worktree with changes is kept
+  run --cwd PATH --script S [--server ID]
+                                 run a bash script on a host through a Paseo terminal
   launch --provider P/M --title T (--workspace ID | --cwd PATH) [--server ID]
-         [--label K=V ...] [--thinking ID] [--mode ID] < prompt
+         [--label K=V ...] [--thinking ID] [--mode ID] [--options JSON] < prompt
   detach --agent ID [--server ID]
   set-meta --registration ID --meta K=V [--meta K=V ...]   replace a host's metadata
 
@@ -51,6 +64,12 @@ type Options = {
   mode?: string;
   label?: string[];
   meta?: string[];
+  repo?: string;
+  branch?: string;
+  base?: string;
+  path?: string;
+  script?: string;
+  options?: string;
 };
 
 // The CLI authenticates to its own daemon with the local credential file rather
@@ -197,6 +216,88 @@ async function readStdin(): Promise<string> {
   return Buffer.concat(chunks).toString("utf8").trim();
 }
 
+async function createWorkspace(client: PaseoClient, options: Options, command: string) {
+  const { repo, branch, base, path, title, server } = options;
+  let source;
+  if (command === "worktree") {
+    if (!repo || !branch || !base || !title) {
+      throw new UsageError("worktree needs --repo, --branch, --base, and --title");
+    }
+    source = { kind: "worktree", cwd: repo, action: "branch-off", baseBranch: base, branchName: branch } as const;
+  } else {
+    if (!path || !title) {
+      throw new UsageError("directory needs --path and --title");
+    }
+    source = { kind: "directory", path } as const;
+  }
+  const workspace = await onServer(client, server, (api) => api.workspaces.create({ title, source }));
+  return {
+    serverId: server ?? null,
+    workspaceId: workspace.id,
+    directory: workspace.directory,
+    name: workspace.name,
+  };
+}
+
+const RUN_DONE = "__capstan_exit=";
+const RUN_POLL_MS = 500;
+const RUN_TIMEOUT_MS = 10 * 60 * 1000;
+
+// Paseo has no "run a command on that host" call, so this drives a terminal: the
+// script prints a marker with its exit code, then waits on stdin so the terminal
+// stays up until its output is captured. A terminal needs a workspace, so each run
+// makes a hidden one on `cwd` and archives it after; archiving leaves files alone.
+async function runScript(client: PaseoClient, options: Options) {
+  const { cwd, script, server } = options;
+  if (!cwd || !script) {
+    throw new UsageError("run needs --cwd and --script");
+  }
+  // The subshell keeps the script's own `exit` from skipping the marker.
+  const wrapped = `(\n${script}\n)\nprintf '\\n${RUN_DONE}%s\\n' "$?"\nread -r _`;
+  return onServer(client, server, async (api) => {
+    const workspace = await api.workspaces.create({
+      title: "capstan run",
+      background: true,
+      source: { kind: "directory", path: cwd },
+    });
+    try {
+      return await captureRun(workspace, cwd, wrapped, server);
+    } finally {
+      await api.workspaces.archive(workspace);
+    }
+  });
+}
+
+async function captureRun(
+  workspace: PaseoWorkspaceHandle,
+  cwd: string,
+  wrapped: string,
+  server: string | undefined,
+) {
+  const terminal = await workspace.terminals.create({
+    cwd,
+    name: "capstan run",
+    command: "bash",
+    args: ["-c", wrapped],
+  });
+  try {
+    const deadline = Date.now() + RUN_TIMEOUT_MS;
+    while (Date.now() < deadline) {
+      const { lines } = await terminal.capture({ start: 0, stripAnsi: true });
+      const done = lines.findLastIndex((line) => line.startsWith(RUN_DONE));
+      if (done >= 0) {
+        const exitCode = Number(lines[done].slice(RUN_DONE.length));
+        const output = lines.slice(0, done).join("\n").trim();
+        return { serverId: server ?? null, exitCode, output };
+      }
+      await new Promise((resolve) => setTimeout(resolve, RUN_POLL_MS));
+    }
+    throw new Error(`run timed out after ${RUN_TIMEOUT_MS / 1000}s`);
+  } finally {
+    await terminal.kill();
+  }
+}
+
 async function launch(client: PaseoClient, options: Options) {
   const { provider, title, workspace, cwd, server } = options;
   if (!provider || !title) {
@@ -216,6 +317,7 @@ async function launch(client: PaseoClient, options: Options) {
     provider,
     ...(options.thinking ? { thinkingOptionId: options.thinking } : {}),
     ...(options.mode ? { modeId: options.mode } : {}),
+    ...(options.options ? { options: JSON.parse(options.options) } : {}),
   };
   const request = { config, title, prompt, labels: parseLabels(options.label) };
 
@@ -245,8 +347,13 @@ const COMMAND_OPTIONS = {
     cwd: STRING,
     thinking: STRING,
     mode: STRING,
+    options: STRING,
     label: REPEATED,
   },
+  worktree: { server: STRING, repo: STRING, branch: STRING, base: STRING, title: STRING },
+  directory: { server: STRING, path: STRING, title: STRING },
+  run: { server: STRING, cwd: STRING, script: STRING },
+  "archive-workspace": { server: STRING, workspace: STRING },
   detach: { server: STRING, agent: STRING },
   "set-meta": { registration: STRING, meta: REPEATED },
 } as const;
@@ -285,6 +392,18 @@ async function main(argv: string[]): Promise<unknown> {
         }
         const provider = values.provider;
         return await onServer(client, values.server, (api) => api.providers.listModels(provider));
+      }
+      case "worktree":
+      case "directory":
+        return await createWorkspace(client, values, command);
+      case "run":
+        return await runScript(client, values);
+      case "archive-workspace": {
+        if (!values.workspace) {
+          throw new UsageError("archive-workspace needs --workspace");
+        }
+        const workspaceId = values.workspace;
+        return await onServer(client, values.server, (api) => api.workspaces.archive(workspaceId));
       }
       case "launch":
         return await launch(client, values);
