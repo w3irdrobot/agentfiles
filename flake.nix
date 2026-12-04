@@ -13,8 +13,9 @@
       ];
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # Capstan's scripts run with this Python, Node, and pnpm, so every node
-      # gets the versions in flake.lock without touching its Nix profile.
+      # Capstan's scripts run with this Python, Node, and pnpm, and capstan-guard
+      # with this gitleaks, so every node gets the versions in flake.lock without
+      # touching its Nix profile.
       capstanTools =
         pkgs:
         pkgs.buildEnv {
@@ -23,6 +24,7 @@
             (pkgs.python3.withPackages (python: [ python.pyyaml ]))
             pkgs.nodejs_22
             pkgs.pnpm
+            pkgs.gitleaks
           ];
         };
     in

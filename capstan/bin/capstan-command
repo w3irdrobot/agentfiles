@@ -9,6 +9,7 @@ if [[ "${DEBUG:-0}" == "1" ]]; then
 fi
 
 TOOLS="${CAPSTAN_TOOLS:-$HOME/.local/state/capstan/tools}"
+export CAPSTAN_TOOLS="$TOOLS"
 
 # ~/.local/bin/capstan-match links to capstan/bin/capstan-match, which links to
 # this file. Following every link finds the checkout's capstan/ directory.

@@ -1,6 +1,6 @@
 ---
 id: "004"
-status: planned
+status: in progress
 depends_on: ["002"]
 blockers: []
 ---
@@ -79,4 +79,83 @@ Paths are proposed.
 
 ## Results
 
-Not started.
+### Merge and guard, 2026-12-04
+
+`capstan-cleanup` waits for 003: it has to undo what dispatch creates, and the
+MDE workspace design is still with Alex. This part covers `capstan-merge` and
+`capstan-guard`.
+
+Choices settled while building:
+
+- The merge runs in a throwaway detached worktree started at `origin/feat/<feature>`,
+  or at `origin/HEAD` for the feature's first ticket, and pushes `HEAD` to the
+  branch. No checkout of the repo is ever touched, so a conflict just discards
+  the scratch worktree; there is no `git merge --abort` to get wrong.
+- Gate flags live in
+  `~/.local/state/capstan/<host>/<owner>/<name>/<feature>/tickets/<id>.yaml`,
+  keyed by origin's configured URL. 003's dispatch records go in the same file.
+- The gate flags hold the commit each gate passed, not `true`, so a push after
+  QA can't ride in on the earlier approval. Both must be the wip tip at merge
+  time; after a small QA fix round, which gets no new Deslop (D-009), Hamster
+  carries Deslop's approval forward to the new tip itself. The merge uses that
+  exact commit and deletes the wip branch with a lease on it.
+- `capstan-merge <feature> <ticket> --tickets DIR [--repo PATH] [--message M]`
+  reads `preserve_commits` from the ticket. A squash of one wip commit keeps its
+  message and author; more than one needs `--message`. `preserve_commits`
+  merges as is, fast-forwarding when it can. Exit 0 for `merged`, 2 for
+  `conflict`, 1 for errors. One lock, `~/.local/state/capstan/merge.lock`.
+- `capstan-guard [RANGE] [--repo PATH]` scans `HEAD --not --remotes=origin` by
+  default; merge scans everything the push adds. The range is checked with
+  `git rev-list` first, because gitleaks reports nothing when Git can't read
+  it, and merge commits are diffed against each parent so a secret added while
+  resolving a conflict is caught. It always uses
+  `capstan/gitleaks.toml` (gitleaks' defaults) and ignores the repo's
+  `.gitleaks.toml`, `.gitleaksignore`, and `gitleaks:allow` comments, which a
+  worker could otherwise use to allow its own secret. Findings print as file,
+  line, rule, and commit, redacted. gitleaks 8.30.1 is in `capstan-tools`.
+
+Checks run:
+
+- Three tests with real Git and a local bare origin: a conflict returns
+  `conflict` with the path and leaves `HEAD`, status, the worktree list, the
+  remote feature branch, and the wip branch as they were; a squash of two
+  commits lands as one with the given message on a new feature branch and the
+  remote wip branch is gone; `preserve_commits` keeps both commits.
+- By hand in a scratch repo through the real command: no gate file was refused
+  before any Git change; a commit with a fake GitHub token was refused and
+  `origin` was unchanged; a clean ticket merged and its wip branch was deleted.
+- `capstan-guard` by hand: it caught the fake token with the default and an
+  explicit range, and still caught it after adding `.gitleaksignore` and a
+  `gitleaks:allow` comment.
+- 75 tests under `umask 022`; ruff, ShellCheck, shfmt, and nixfmt clean.
+
+### Review round 1, 2026-12-04
+
+A fresh Codex `gpt-6.2-sol` reviewer failed it with seven findings, all fixed:
+an unreadable range passed the guard; conflict resolutions in merge commits
+weren't scanned; the default range trusted every remote, not origin; approvals
+named the ticket, not a commit; the wip branch could be deleted after a newer
+push; `find_ticket` ignored plan errors such as duplicate IDs; and the guard
+was optional in `merge_ticket` and skipped by every test.
+
+Checks run: a fourth test refuses a wip branch that moved after QA, and the
+squash test asserts the guard ran on the right range before the push. By hand,
+`capstan-guard` failed on `nonsense..HEAD` and caught a fake token added while
+resolving a merge conflict, reported once. 76 tests under `umask 022`; ruff
+clean. The lease on the wip deletion was read, not raced.
+
+### Review round 2, 2026-12-04
+
+Failed with three findings, all fixed. Deslop's approval had to be an ancestor
+of the tip, which a squash breaks and a branch name like `origin/master` would
+satisfy; now it must name the tip, as QA's does. Remote refs are read by full
+name, so a local branch or tag called `origin/feat/...` can't stand in. The scan
+forces text patches, so a `-diff` attribute in `.gitattributes` can't hide a
+file; checked by hand with a fake token in such a file. 76 tests; ruff clean.
+
+### Review round 3, 2026-12-04
+
+Passed with no findings. Reviewer archived.
+
+Not yet checked: `capstan-cleanup` and a merge of a real ticket from 003's
+trial dispatch.

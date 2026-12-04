@@ -1,6 +1,7 @@
 """Paseo I/O for Capstan's Python commands, through the capstan-paseo helper."""
 
 import json
+import os
 from pathlib import Path
 import subprocess
 
@@ -11,6 +12,9 @@ CAPSTAN_ROOT = Path(__file__).resolve().parents[1]
 PASEO_HELPER = CAPSTAN_ROOT / "bin/capstan-paseo"
 MODEL_POOL_PATH = CAPSTAN_ROOT / "models.yaml"
 SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
+STATE_ROOT = Path.home() / ".local/state/capstan"
+TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
+GITLEAKS_CONFIG = CAPSTAN_ROOT / "gitleaks.toml"
 TAG_KEYS = ("os", "arch", "max_heavy", "reserve_for", "checkout_root")
 
 
@@ -42,3 +46,15 @@ def save_self_tags(tags):
 
 def load_model_pool():
     return yaml.safe_load(MODEL_POOL_PATH.read_text())
+
+
+def ticket_state_path(repo, feature, ticket_id):
+    """Hamster's runtime state for one ticket on this node (D-014)."""
+    return STATE_ROOT / repo / feature / "tickets" / f"{ticket_id}.yaml"
+
+
+def load_ticket_state(repo, feature, ticket_id):
+    path = ticket_state_path(repo, feature, ticket_id)
+    if not path.exists():
+        return {}
+    return yaml.safe_load(path.read_text()) or {}

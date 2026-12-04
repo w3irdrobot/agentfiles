@@ -1,6 +1,8 @@
 """Entry point for Capstan's Python commands; capstan/bin/capstan-* dispatch here."""
 
 import argparse
+from contextlib import contextmanager
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import platform
 import sys
 
 import fleet
+import gitops
 import hosts
 import models
 import ticket_files
@@ -20,6 +23,8 @@ ROLE_LABEL = "capstan.role"
 TICKET_LABEL = "capstan.ticket"
 JOB_OSES = (*hosts.KNOWN_OSES, hosts.ANY_OS)
 CLEAR_ANSWER = "-"
+GATE_FLAGS = ("deslop_passed", "qa_passed")
+MERGE_CONFLICT_EXIT = 2
 
 
 def fleet_state():
@@ -344,6 +349,84 @@ def model(argv):
     return 0
 
 
+def repo_root(path):
+    return Path(gitops.output(path, "rev-parse", "--show-toplevel"))
+
+
+def guard_range(checkout, rev_range):
+    """Raise if gitleaks finds anything in `rev_range`, or isn't installed."""
+    gitleaks = fleet.TOOLS / "bin/gitleaks"
+    if not gitleaks.is_file():
+        raise fleet.FleetError(f"gitleaks missing at {gitleaks}; rebuild capstan-tools")
+    findings = gitops.gitleaks_findings(gitleaks, fleet.GITLEAKS_CONFIG, checkout, rev_range)
+    if findings:
+        lines = [f"  {f['File']}:{f['StartLine']} {f['RuleID']} in {f['Commit'][:12]}"
+                 for f in findings]
+        raise fleet.FleetError("possible secrets; refusing the push:\n" + "\n".join(lines))
+
+
+def guard(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-guard", description="Refuse a push if gitleaks finds a likely secret.")
+    parser.add_argument("range", nargs="?", default="HEAD --not --remotes=origin",
+                        help="git log range to scan (default: commits origin doesn't have)")
+    parser.add_argument("--repo", default=".", help="repository (default: current directory)")
+    args = parser.parse_args(argv)
+
+    guard_range(repo_root(args.repo), args.range)
+    print("capstan-guard: no likely secrets")
+    return 0
+
+
+@contextmanager
+def merge_lock():
+    fleet.STATE_ROOT.mkdir(parents=True, exist_ok=True)
+    with open(fleet.STATE_ROOT / "merge.lock", "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+
+
+def find_ticket(directory, ticket_id):
+    documents, read_errors = ticket_files.read_documents(directory)
+    ticket_plan = tickets.build_plan(documents)
+    if read_errors or ticket_plan.errors:
+        raise fleet.FleetError(f"{directory} has plan errors; run capstan-plan")
+    found = [ticket for ticket in ticket_plan.tickets if ticket.id == ticket_id]
+    if not found:
+        raise fleet.FleetError(f"no ticket {ticket_id} in {directory}")
+    return found[0]
+
+
+def merge(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-merge", description="Land a passed ticket on its feature branch.")
+    parser.add_argument("feature")
+    parser.add_argument("ticket")
+    parser.add_argument("--tickets", required=True, help="the feature's ticket directory")
+    parser.add_argument("--repo", default=".", help="repository (default: current directory)")
+    parser.add_argument("--message", help="squash commit message; needed for several wip commits")
+    args = parser.parse_args(argv)
+
+    repo = repo_root(args.repo)
+    key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
+    ticket = find_ticket(args.tickets, args.ticket)
+
+    with merge_lock():
+        # Read under the lock, so the approvals checked are the ones merged.
+        state = fleet.load_ticket_state(key, args.feature, args.ticket)
+        missing = [flag for flag in GATE_FLAGS if not isinstance(state.get(flag), str)]
+        if missing:
+            path = fleet.ticket_state_path(key, args.feature, args.ticket)
+            raise fleet.FleetError(
+                f"{', '.join(missing)} missing in {path}; each names the commit that passed")
+        result = gitops.merge_ticket(
+            repo, args.feature, args.ticket, qa_commit=state["qa_passed"],
+            deslop_commit=state["deslop_passed"], guard=guard_range,
+            preserve_commits=ticket.preserve_commits, message=args.message)
+    print(json.dumps(result, indent=2))
+    return MERGE_CONFLICT_EXIT if result["result"] == "conflict" else 0
+
+
 COMMANDS = {
     "capstan-match": match,
     "capstan-status": status,
@@ -351,6 +434,8 @@ COMMANDS = {
     "capstan-handoff": handoff,
     "capstan-plan": plan,
     "capstan-model": model,
+    "capstan-guard": guard,
+    "capstan-merge": merge,
 }
 
 
@@ -358,7 +443,7 @@ def main():
     command, *argv = sys.argv[1:]
     try:
         return COMMANDS[command](argv)
-    except fleet.FleetError as error:
+    except (fleet.FleetError, gitops.GitError) as error:
         print(f"{command}: {error}", file=sys.stderr)
         return 1
 

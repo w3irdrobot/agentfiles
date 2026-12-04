@@ -16,7 +16,8 @@ Capstan can't run itself until 005.
 3. [003 — `capstan-dispatch` with the workspace adapter hook](003-dispatch.md)
    — planned; depends on 001 and 002.
 4. [004 — `capstan-merge` and `capstan-cleanup`](004-merge-and-cleanup.md)
-   — planned; depends on 002.
+   — in progress; merge and guard passed Codex review in three rounds; cleanup waits
+     for 003.
 5. [005 — Architect and Hamster skills, `capstan-sync`, and an end-to-end trial](005-architect-hamster-and-trial.md)
    — planned; depends on 001–004.
 
