@@ -62,6 +62,18 @@ def feature_check(check_id):
         workload="heavy" if found["os"] else "light")
 
 
+# Roles that push their branch, so their host's credentials must allow it.
+PUSHING_ROLES = {"implementer", "deslop", "fixer"}
+
+
+def push_need(first_role):
+    """How placing for `first_role` treats push access: `required` excludes hosts
+    that can't push, `recorded` notes it for a later Fixer, `none` skips asking."""
+    if first_role in PUSHING_ROLES:
+        return "required"
+    return "recorded" if first_role == "cross-os-qa" else "none"
+
+
 # The roles each kind of feature check accepts. A QA check starts with its QA
 # runner; a Fixer and Deslop only work where it found something.
 CHECK_ROLES = {"qa": ("cross-os-qa", "fixer", "deslop"), "final-review": ("final-reviewer",)}

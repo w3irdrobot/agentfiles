@@ -143,7 +143,9 @@ Dispatch refuses these until every ticket in your working copy is `done`.
    pass, and `capstan-merge <feature> qa-<os> --tickets <tickets> --message ...`.
    Three rounds, as for a ticket.
 3. A failure shared across OSes, or a Fixer reporting `shared`, changes the
-   plan: draft the fix ticket and bring it to Alex.
+   plan: draft the fix ticket and bring it to Alex. So does an OS-specific
+   failure on a host whose Git credentials can't push to this repo: dispatch
+   refuses a Fixer there and says so.
 4. Every OS needs a `pass` whose `Commit:` is the current
    `origin/feat/<feature>` tip, after `git fetch origin`. A pass on a Fixer's
    wip commit, or from before another OS's fix merged, doesn't count, even with

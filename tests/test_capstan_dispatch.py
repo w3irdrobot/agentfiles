@@ -96,6 +96,15 @@ class PipelineTests(unittest.TestCase):
         self.assertIsNone(dispatch.pipeline_problem(pool, "final-reviewer", set()))
 
 
+class PushNeedTests(unittest.TestCase):
+    def test_a_ticket_needs_a_host_that_can_push(self):
+        self.assertEqual(dispatch.push_need("implementer"), "required")
+
+    def test_a_qa_runner_records_push_access_for_a_later_fixer(self):
+        self.assertEqual(dispatch.push_need("cross-os-qa"), "recorded")
+        self.assertEqual(dispatch.push_need("final-reviewer"), "none")
+
+
 class FeatureCheckTests(unittest.TestCase):
     def test_os_checks_hold_a_build_slot_on_their_os(self):
         check = dispatch.feature_check("qa-macos-2")

@@ -455,7 +455,7 @@ def merge(argv):
     return MERGE_CONFLICT_EXIT if result["result"] == "conflict" else 0
 
 
-def place_ticket(repo, key, feature, ticket, pick):
+def place_ticket(repo, key, feature, ticket, role, pick):
     """Match a host and set up the ticket's workspace, for its first dispatch.
 
     `pick(label)` picks the worker's model on a host or raises; hosts it refuses
@@ -473,10 +473,18 @@ def place_ticket(repo, key, feature, ticket, pick):
             except (fleet.FleetError, models.ModelPoolError) as error:
                 refused.append(f"; {host.label}: {error}")
     fleet_hosts = [host for host in fleet_hosts if not host.online or host.label in picks]
-    choice = hosts.choose_host(fleet_hosts, counts, ticket.os)
-    if choice.host is None:
-        raise fleet.FleetError(choice.reason + "".join(refused))
-    host = choice.host
+    need = dispatch.push_need(role)
+    while True:
+        choice = hosts.choose_host(fleet_hosts, counts, ticket.os)
+        if choice.host is None:
+            raise fleet.FleetError(choice.reason + "".join(refused))
+        host = choice.host
+        pushes = None if need == "none" else workspaces.can_push(host, key)
+        if pushes is not False or need != "required":
+            break
+        # Asked only of the host matching picks, so others aren't probed for nothing.
+        refused.append(f"; {host.label}: its Git credentials can't push to {key}")
+        fleet_hosts = [other for other in fleet_hosts if other is not host]
     base = gitops.feature_base(repo, feature)
     title = f"{feature} {ticket.id}"
     workspace = workspaces.set_up(host, key, feature, ticket.id, base, title)
@@ -490,6 +498,7 @@ def place_ticket(repo, key, feature, ticket, pick):
         "base": base,
         # Where the worktree started; cleanup removes an unmerged one still there.
         "start": workspace.start,
+        "can_push": pushes,
     }, picks[host.label]
 
 
@@ -592,10 +601,14 @@ def dispatch_worker(argv):
             # Every role for a ticket or check runs in the same workspace (D-009),
             # so a Fixer lands in the QA runner's.
             placement = state["placement"]
+            if args.role in dispatch.PUSHING_ROLES and placement.get("can_push") is False:
+                raise fleet.FleetError(
+                    f"{placement['host']} can't push to {key}, so a {args.role} there "
+                    f"couldn't hand its work back; bring {ticket.id}'s failure to Alex")
             check_placed_host(placement, ticket.os, workload == hosts.HEAVY_WORKLOAD, branch)
             choice = pick(placement["host"])
         else:
-            placement, choice = place_ticket(repo, key, args.feature, ticket, pick)
+            placement, choice = place_ticket(repo, key, args.feature, ticket, args.role, pick)
             state["placement"] = placement
             fleet.save_ticket_state(key, args.feature, ticket.id, state)
 

@@ -81,6 +81,43 @@ def check_worktree(host, checkout, wip, commit=None):
     run_on(host, posixpath.dirname(checkout), "\n".join(lines))
 
 
+def clone_lines(checkout, repo_key):
+    q = shlex.quote
+    return "\n".join([
+        f"if [ ! -d {q(checkout)}/.git ]; then",
+        f"  gh repo clone {q('https://' + repo_key)} {q(checkout)}",
+        "fi",
+    ])
+
+
+def repo_checkout(host, repo_key):
+    """The host's own clone of the repo: the adapter's, or one under `checkout_root`."""
+    config = fleet.load_workspace_adapters().get(repo_key)
+    if config:
+        return config["checkout"]
+    checkout_root = (host.tags or {}).get("checkout_root")
+    if not checkout_root:
+        raise fleet.FleetError(f"{host.label} has no checkout_root tag")
+    return f"{checkout_root}/{repo_key}"
+
+
+def can_push(host, repo_key):
+    """Whether the host's Git credentials may push to the repo's origin.
+
+    A host's token can be scoped to some owners only, as the Mac's is, so it's
+    asked with a dry-run push of a ref nobody uses; nothing is created.
+    """
+    checkout = repo_checkout(host, repo_key)
+    q = shlex.quote
+    output = run_on(host, posixpath.dirname(checkout), "\n".join([
+        "set -e",
+        "" if repo_key in fleet.load_workspace_adapters() else clone_lines(checkout, repo_key),
+        f"if GIT_TERMINAL_PROMPT=0 git -C {q(checkout)} push --dry-run --quiet origin "
+        "HEAD:refs/heads/capstan-push-probe 2>/dev/null; then echo yes; else echo no; fi",
+    ]))
+    return output.splitlines()[-1].strip() == "yes"
+
+
 def plain_worktree(host, repo_key, wip, base, title):
     """A Paseo worktree on `wip`, branched from origin's `base`, in the host's checkout.
 
@@ -91,12 +128,9 @@ def plain_worktree(host, repo_key, wip, base, title):
     if not checkout_root:
         raise fleet.FleetError(f"{host.label} has no checkout_root tag")
     checkout = f"{checkout_root}/{repo_key}"
-    q = shlex.quote
     output = run_on(host, checkout_root, "\n".join([
         "set -e",
-        f"if [ ! -d {q(checkout)}/.git ]; then",
-        f"  gh repo clone {q('https://' + repo_key)} {q(checkout)}",
-        "fi",
+        clone_lines(checkout, repo_key),
         refuse_existing_branch(checkout, wip),
         fetch_base_command(checkout, base),
     ]))

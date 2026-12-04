@@ -443,3 +443,23 @@ cheaper carry.
 
 **Tradeoff:** Whether a round is small is Hamster's judgment, and a carried
 round's lines get QA's readability check but not Deslop's.
+
+## D-025 — Push access is asked per host and repo
+
+Accepted: 2026-12-04, by Alex.
+
+**Choice:** When `capstan-dispatch` first places a ticket, it asks the
+chosen host whether its Git credentials can push to the repo, with a dry-run
+push of an unused ref. A host that can't push doesn't get tickets. A
+Cross-OS QA runner can still run there, since it never pushes. Its placement
+records the answer, and dispatch then refuses a Fixer or Deslop on that check,
+so Hamster brings an OS-specific failure there to Alex.
+
+**Why:** The Mac mini's token is scoped to MaplePrivacyLabs by design, so it
+can push Maple branches but not `w3irdrobot/agentfiles` ones. Asking Git
+follows whatever each host's credentials actually allow; a host tag listing
+owners would drift from the real token.
+
+**Tradeoff:** One extra Paseo terminal per placement, and a cloned checkout on
+the host before the check. A macOS-only failure in a repo the Mac can't push
+to needs Alex instead of an in-place Fixer.
