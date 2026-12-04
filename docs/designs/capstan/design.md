@@ -7,9 +7,9 @@ suitable node, pushes it through implement, deslop, and QA, merges it onto one
 feature branch, and runs cross-OS QA and a cold final review before bringing the
 pull request to me.
 
-Status: agreed direction, nothing implemented. The Paseo behavior it relies on
-(host metadata, agent detach, finish notifications) is unverified until
-[ticket 001](tickets/001-fleet-spike-and-handoff.md) proves it.
+Status: built, and merged to `main` on 2026-12-04 after its first feature
+trial, `cli-polish`, ran end to end on `agent-node` with macOS QA on the Mac
+mini. What hasn't been exercised yet is under [open questions](#open-questions).
 
 ## The problem
 
@@ -30,8 +30,8 @@ assume one machine and a PM that babysits every slice team. In practice:
    the feature with it. It writes `docs/designs/<feature>/` with a ticket plan,
    wherever the target repo keeps its design docs.
 2. When I approve the plan, the Architect runs `capstan-handoff <feature>`. That
-   starts Hamster in the same Paseo workspace and detaches it, so the Architect
-   session is done and costs nothing more.
+   starts Hamster in the same Paseo workspace with nothing tying it to the
+   Architect, so the Architect session is done and costs nothing more.
 3. Hamster creates `feat/<feature>` off the base branch and starts every
    unblocked ticket in parallel. For each one, `capstan-match` picks a host with a
    free heavy slot and `capstan-dispatch` sets up a worktree there and starts the
@@ -88,7 +88,7 @@ same instructions. The two long-lived roles are skills, `capstan-architect` and
 
 Hub and spoke over Tailscale. `agent-node` is the PM node and also a Linux
 worker. My devices only ever talk to it. Other workers are registered on it as
-Paseo hosts. The Mac mini is the first one, registered in ticket 001:
+Paseo hosts. The Mac mini was the first:
 
 ```bash
 paseo host add <connection> --label mac-mini   # I run this; it may prompt for a password
@@ -113,9 +113,12 @@ dispatch at once, so matching and launching happen under a file lock at
 
 Tickets use `design-workflow`'s slice metadata (`id`, `status`, `depends_on`,
 `blockers`) plus a few Capstan fields such as the OS a ticket needs and
-`preserve_commits`. [Ticket 002](tickets/002-ticket-schema-and-models.md) pins the
+`preserve_commits`; [`capstan/tickets.md`](../../../capstan/tickets.md) pins the
 schema. `capstan-plan` validates a ticket directory and lists what's available,
-using the existing rule: planned, no blockers, every dependency done.
+using the existing rule: planned, no blockers, every dependency done. Tickets
+only live as long as the feature is being built; once its PR merges, open gaps
+move into the design and the tickets are deleted
+([D-028](decisions.md#d-028--tickets-are-deleted-once-their-feature-merges)).
 
 A ticket stays on one node and one worktree from start to finish so the build
 cache stays warm:
@@ -176,10 +179,11 @@ passed before, so it always runs.
 
 ### Handoff
 
-`capstan-handoff` starts Hamster in the Architect's Paseo workspace without
-waiting and with finish notifications off, then immediately runs
-`paseo agent detach <id>`. The Architect doesn't track Hamster afterward;
-I talk to Hamster directly.
+`capstan-handoff` starts Hamster in the Architect's Paseo workspace through
+`capstan-paseo`, in the provider's unattended mode
+([D-027](decisions.md#d-027--hamster-runs-unattended)). The helper's SDK client
+isn't an agent, so Hamster starts with no parent: nothing notifies the
+Architect, and there's nothing to detach. I talk to Hamster directly.
 
 ### State, reports, and the watchdog
 
@@ -204,15 +208,14 @@ everywhere. The full pool is in [D-012](decisions.md#d-012--model-pool-per-role)
 
 ### Repositories and workspaces
 
-A repo with its own workspace setup (Maple's MDE, for example) gets it through an
+A repo with its own workspace setup gets it through an
 adapter hook in `capstan-dispatch`. Everything else gets a plain Paseo worktree
 (`isolation="worktree"`) under the host's `checkout_root`.
 
 ### Installing it
 
 Capstan lives in `agentfiles`. `capstan-sync` extends `link.py` to also link
-`~/.local/bin/capstan-*` scripts and, optionally, export Paseo profiles; the
-skills already get linked like any other. It also runs
+`~/.local/bin/capstan-*` scripts; the skills already get linked like any other. It also runs
 `nix build .#capstan-tools --out-link ~/.local/state/capstan/tools`, which pins
 Python, PyYAML, and gitleaks to the commit in `flake.lock` on every node without
 touching the user's Nix profile. Every host needs Nix with flakes turned on;
@@ -226,9 +229,7 @@ never pulls over local changes.
 Capstan's first trial, `cli-polish`, but stay, marked as retiring soon, until
 the long-running designs on `agent-node` that use them finish.
 
-### Proposed layout in this repo
-
-None of this exists yet; paths are proposals for the tickets to confirm.
+### Layout in this repo
 
 ```text
 flake.nix, flake.lock  pinned Python (with PyYAML), Node, pnpm, and gitleaks
@@ -278,11 +279,23 @@ Every settled choice is in [the decision log](decisions.md).
 - **A CLI route to connected hosts.** Asked upstream in
   [getpaseo/paseo#11976](https://github.com/getpaseo/paseo/discussions/11976).
   If Paseo adds it, `capstan-paseo` could shrink or go away. Nothing waits on it.
+- **Tickets spread across hosts.** The trial's tickets all ran on `agent-node`:
+  the Mac's token only reaches MaplePrivacyLabs
+  ([D-025](decisions.md#d-025--push-access-is-asked-per-host-and-repo)), so it
+  ran QA only. A feature in a repo two hosts can push to would exercise it.
+- **A Fixer away from its QA runner.** When the QA host can't push, dispatch
+  refuses a Fixer there, and there's no way to run that check's Fixer on
+  another host. In the trial Hamster added a ticket instead.
+- **Cleanup's last-moment race.** Cleanup checks a worktree just before
+  removing it, but a commit made in between would be removed with it. Workers
+  are archived first and Paseo keeps worktrees with changes, but Paseo has no
+  conditional removal.
 
 ## Supporting documents
 
 - [Decision log](decisions.md)
-- [Ticket plan](tickets/README.md)
+- [Ticket schema](../../../capstan/tickets.md). The build's own tickets are in
+  Git history, before [D-028](decisions.md#d-028--tickets-are-deleted-once-their-feature-merges).
 - Existing workflows Capstan replaces:
   [`design-workflow`](../../../skills/design-workflow/SKILL.md),
   [`program-pm`](../../../skills/program-pm/SKILL.md). The readability standard

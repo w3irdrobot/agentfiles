@@ -41,7 +41,8 @@ fits. Topic subsections as needed.>
 
 ## Supporting documents
 
-<Decision log, ticket plan, and existing specs.>
+<Decision log and existing specs. Not the tickets, which are deleted once the
+feature merges.>
 ```
 
 ## Decision log: `decisions.md`
