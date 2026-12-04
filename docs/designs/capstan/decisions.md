@@ -338,3 +338,39 @@ means no Git config change.
 tracked, and it can't see a secret pasted into a tracked file; gitleaks covers
 those. A node with `core.excludesFile` set, or an existing `~/.config/git/ignore`,
 is reported as a conflict rather than overridden.
+
+## D-020 — The PM node's own tags live in a Capstan file
+
+Accepted: 2026-12-04
+
+**Choice:** `agent-node` keeps its host tags (`os`, `arch`, `max_heavy`, and so
+on) in `~/.config/capstan/self.yaml`. `capstan-match` and `capstan-status` merge
+it into the `self` entry from `list_hosts`.
+
+**Why:** Paseo stores `--meta` only on registrations of other daemons, and the
+daemon doing the listing appears as a bare `self` with no metadata. Registering
+`agent-node` with itself would list it twice and invite double-counting.
+
+**Tradeoff:** One node's tags live outside Paseo. If Paseo ever supports metadata
+on `self`, move them there and delete the file.
+
+## D-021 — A TypeScript helper talks to Paseo through its SDK
+
+Accepted: 2026-12-04
+
+**Choice:** `capstan/paseo/` holds `capstan-paseo`, a small TypeScript command on
+`@getpaseo/client`, managed with pnpm and pinned by its lockfile and the flake's
+Node. It is Capstan's only Paseo client: it reads hosts and their metadata, lists
+agents with labels on every host, creates agents on a host by server ID, detaches
+them, and updates host metadata. It connects to the local daemon with the
+daemon's local credential, as the CLI does, and prints JSON for the Python
+scripts. The source opens with a comment explaining why it's TypeScript.
+
+**Why:** The CLI can only reach another daemon by its endpoint and credentials,
+and doing these calls through Hamster's MCP tools would spend tokens on what are
+plain API calls. The SDK's `hosts.client(serverId)` routes through `agent-node`'s
+daemon. Checked on 2026-12-04 with SDK 0.19.1: it listed the Mac's metadata and
+agents, and local agents with labels, with no Mac password.
+
+**Tradeoff:** Capstan now has two languages and a pnpm lockfile to keep current
+with the daemon's version. The TypeScript stays limited to Paseo I/O.

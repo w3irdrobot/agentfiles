@@ -46,7 +46,8 @@ interface if it isn't obvious.
 
 Paths are proposed.
 
-1. `capstan/lib/dispatch.py`: lock, match, pick, set up, launch, record.
+1. `capstan/lib/dispatch.py`: lock, match, pick, set up, record; launching
+   and workspace creation on a host go through `capstan-paseo` (001).
 2. `capstan/lib/workspaces.py`: the adapter interface, the plain-worktree
    default, and the MDE adapter.
 3. `capstan/bin/capstan-dispatch`.

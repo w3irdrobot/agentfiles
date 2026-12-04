@@ -10,7 +10,7 @@ These tickets are built the old way, with `design-workflow`/`program-pm`, since
 Capstan can't run itself until 005.
 
 1. [001 — Paseo fleet spike, host tooling, and handoff](001-fleet-spike-and-handoff.md)
-   — planned; no dependencies.
+   — in progress; spike done, scripts next.
 2. [002 — Ticket schema, `capstan-plan`, and the model pool](002-ticket-schema-and-models.md)
    — planned; depends on 001 for the flake.
 3. [003 — `capstan-dispatch` with the workspace adapter hook](003-dispatch.md)
@@ -24,6 +24,6 @@ Capstan can't run itself until 005.
 
 ## Current state
 
-Docs only, on `feat/capstan` in
-`/home/w3irdrobot/projects/.paseo-worktrees/1cwu26to/capstan`, uncommitted and
-waiting on Alex's review. No ticket has started.
+Docs committed on `feat/capstan` in
+`/home/w3irdrobot/projects/.paseo-worktrees/1cwu26to/capstan` (local, not
+pushed). 001's spike is done; see its Results.

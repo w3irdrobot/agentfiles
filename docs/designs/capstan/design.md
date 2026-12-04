@@ -91,16 +91,16 @@ worker. My devices only ever talk to it. Other workers are registered on it as
 Paseo hosts. The Mac mini is the first one, registered in ticket 001:
 
 ```bash
-# Illustrative; the real flags come out of ticket 001.
-capstan-host-add mac-mini   # probes over SSH, confirms, then runs:
-paseo host add mac-mini --meta os=macos --meta arch=arm64 \
-  --meta max_heavy=1 --meta reserve_for=macos \
-  --meta checkout_root=<confirmed path>
+paseo host add <connection> --label mac-mini   # I run this; it may prompt for a password
+capstan-host-add mac-mini                      # proposes tags, asks, then saves them
 ```
 
-`capstan-host-add` probes OS, architecture, installed tools, and Paseo providers,
-shows me the proposed `max_heavy`, `reserve_for`, and `checkout_root`, and only
-registers after I confirm.
+I connect a host myself so its credentials never pass through an agent. Then
+`capstan-host-add` reads the host's available providers through Paseo, proposes
+`os`, `arch`, `max_heavy`, `reserve_for`, and `checkout_root`, and saves them as
+the host's metadata only after I confirm. `agent-node` can't carry Paseo
+metadata, so its tags live in `~/.config/capstan/self.yaml`
+([D-020](decisions.md#d-020--the-pm-nodes-own-tags-live-in-a-capstan-file)).
 
 `capstan-match` asks Paseo for live hosts and agents and counts every active
 agent tagged `workload=heavy` on each host, across all features and all Hamsters,
@@ -229,10 +229,11 @@ trial on a real feature, then get retired.
 None of this exists yet; paths are proposals for the tickets to confirm.
 
 ```text
-flake.nix, flake.lock  pinned Python (with PyYAML) and gitleaks
+flake.nix, flake.lock  pinned Python (with PyYAML), Node, pnpm, and gitleaks
 capstan/
   bin/capstan-*        executables linked into ~/.local/bin
   lib/                 shared Python modules (tickets, hosts, models, git)
+  paseo/               capstan-paseo, the TypeScript helper that talks to Paseo
   models.yaml          model pool per role
   roles/*.md           Implementer, Deslop, QA, Fixer, Final Reviewer briefs
 skills/capstan-architect/
@@ -246,6 +247,13 @@ they can use PyYAML for `models.yaml` and ticket frontmatter
 `link.py` and `scripts/` keep using the system Python. Each `capstan/bin/capstan-*`
 entry is a short shim that runs its module with the flake's Python, so editing
 the checkout is still live.
+
+Everything that talks to Paseo goes through one small TypeScript command,
+`capstan-paseo`, built on Paseo's SDK (`@getpaseo/client`) with pnpm
+([D-021](decisions.md#d-021--a-typescript-helper-talks-to-paseo-through-its-sdk)).
+The SDK can reach a connected host through `agent-node`'s daemon by server ID;
+the CLI can't, and Python has no client. The helper prints and accepts JSON, so
+the Python scripts stay plain data in, decision out.
 
 ## Tradeoffs
 
@@ -265,11 +273,9 @@ Every settled choice is in [the decision log](decisions.md).
 
 ## Open questions
 
-- **Paseo fleet behavior.** Whether `paseo host add --meta` exists and shows up
-  in `list_hosts`, whether `paseo agent detach` exists, and whether a no-wait
-  launch with `notifyOnFinish=false` behaves as described. Ticket 001 starts with
-  a spike to find out; if something's missing, the affected design changes before
-  the rest of 001.
+- **A CLI route to connected hosts.** Asked upstream in
+  [getpaseo/paseo#11976](https://github.com/getpaseo/paseo/discussions/11976).
+  If Paseo adds it, `capstan-paseo` could shrink or go away. Nothing waits on it.
 
 ## Supporting documents
 
