@@ -218,8 +218,9 @@ Python, PyYAML, and gitleaks to the commit in `flake.lock` on every node without
 touching the user's Nix profile. Every host needs Nix with flakes turned on;
 `agent-node` and the Mac mini have it. `--pull` fast-forwards the checkout to
 `origin/main` or a pinned `--rev <sha>` before linking, but only after confirming
-the checkout is clean, and `--all-hosts` does the same on every registered host
-over SSH. It never pulls over local changes.
+the checkout is clean, and `--all-hosts` brings every other connected host to
+the same commit through Paseo terminals, the way Capstan reaches any host. It
+never pulls over local changes.
 
 `design-workflow` and `program-pm` stay until Capstan completes an end-to-end
 trial on a real feature, then get retired.
