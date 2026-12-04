@@ -10,7 +10,7 @@ These tickets are built the old way, with `design-workflow`/`program-pm`, since
 Capstan can't run itself until 005.
 
 1. [001 — Paseo fleet spike, host tooling, and handoff](001-fleet-spike-and-handoff.md)
-   — in progress; spike done, scripts next.
+   — ready for review; Codex review passed after three rounds.
 2. [002 — Ticket schema, `capstan-plan`, and the model pool](002-ticket-schema-and-models.md)
    — planned; depends on 001 for the flake.
 3. [003 — `capstan-dispatch` with the workspace adapter hook](003-dispatch.md)

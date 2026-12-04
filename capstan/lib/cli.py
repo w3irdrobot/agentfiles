@@ -1,0 +1,270 @@
+"""Entry point for Capstan's Python commands; capstan/bin/capstan-* dispatch here."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import sys
+
+import fleet
+import hosts
+
+
+DEFAULT_HAMSTER_PROVIDER = "claude/claude-opus-5-5"
+DEFAULT_HAMSTER_THINKING = "medium"
+ROLE_LABEL = "capstan.role"
+TICKET_LABEL = "capstan.ticket"
+JOB_OSES = (*hosts.KNOWN_OSES, hosts.ANY_OS)
+CLEAR_ANSWER = "-"
+
+
+def fleet_state():
+    snapshot = fleet.paseo("snapshot")
+    fleet_hosts = hosts.hosts_from_snapshot(snapshot, fleet.load_self_tags())
+    return snapshot, fleet_hosts, hosts.heavy_counts(snapshot["agents"])
+
+
+def match(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-match", description="Pick a host for one heavy job.")
+    parser.add_argument("--os", choices=JOB_OSES, default=hosts.ANY_OS,
+                        help="OS the job needs (default: any)")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    _, fleet_hosts, counts = fleet_state()
+    choice = hosts.choose_host(fleet_hosts, counts, args.os)
+    if choice.host is None:
+        print(f"capstan-match: {choice.reason}", file=sys.stderr)
+        return 1
+    if args.json:
+        result = {"serverId": choice.host.server_id, "label": choice.host.label,
+                  "isSelf": choice.host.is_self, "reason": choice.reason}
+        print(json.dumps(result, indent=2))
+    else:
+        print(choice.host.label)
+    return 0
+
+
+def describe_slots(host, counts):
+    if host.max_heavy is None:
+        return "untagged"
+    if not host.agents_known:
+        return f"?/{host.max_heavy}"
+    return f"{counts.get(host.server_id, 0)}/{host.max_heavy}"
+
+
+def host_summary(host, counts):
+    return {
+        "label": host.label,
+        "serverId": host.server_id,
+        "isSelf": host.is_self,
+        "online": host.online,
+        "os": host.os,
+        "maxHeavy": host.max_heavy,
+        "heavyUsed": counts.get(host.server_id, 0) if host.agents_known else None,
+        "reserveFor": host.reserve_for,
+        "tags": host.tags or {},
+    }
+
+
+def status(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-status", description="Show hosts, heavy slots, and Capstan agents.")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    snapshot, fleet_hosts, counts = fleet_state()
+    agents = sorted(snapshot["agents"],
+                    key=lambda agent: agent["labels"].get(hosts.FEATURE_LABEL, ""))
+    if args.json:
+        summaries = [host_summary(host, counts) for host in fleet_hosts]
+        print(json.dumps({"hosts": summaries, "agents": agents}, indent=2))
+        return 0
+
+    # Only hosts whose agents were listed own them; a stale duplicate registration
+    # of the same machine shares its server ID but contributed no agents.
+    labels_by_server = {host.server_id: host.label for host in fleet_hosts if host.agents_known}
+    print(f"{'HOST':<16} {'OS':<8} {'ONLINE':<7} {'HEAVY':<9} RESERVED FOR")
+    for host in fleet_hosts:
+        online = "yes" if host.online else "no"
+        print(f"{host.label:<16} {host.os or '-':<8} {online:<7} "
+              f"{describe_slots(host, counts):<9} {host.reserve_for or '-'}")
+
+    if not agents:
+        print("\nNo Capstan agents.")
+        return 0
+    print(f"\n{'FEATURE':<16} {'TICKET':<7} {'ROLE':<12} {'STATUS':<12} {'HOST':<16} TITLE")
+    for agent in agents:
+        labels = agent["labels"]
+        host_label = labels_by_server.get(agent["serverId"], agent["serverId"])
+        print(f"{labels.get(hosts.FEATURE_LABEL, '-'):<16} {labels.get(TICKET_LABEL, '-'):<7} "
+              f"{labels.get(ROLE_LABEL, '-'):<12} {agent['status']:<12} {host_label:<16} "
+              f"{agent['title'] or ''}")
+    return 0
+
+
+def ask(question, default):
+    """Prompt with a default; Enter keeps it and CLEAR_ANSWER empties it."""
+    shown = f" [{default}]" if default else ""
+    answer = input(f"{question}{shown}: ").strip()
+    if answer == CLEAR_ANSWER:
+        return ""
+    return answer or default
+
+
+def guess_self_tags():
+    machine = platform.machine()
+    return {
+        "os": "macos" if sys.platform == "darwin" else "linux",
+        "arch": "arm64" if machine in ("arm64", "aarch64") else machine,
+        "max_heavy": "2",
+        "reserve_for": "",
+        "checkout_root": str(Path.home() / "projects"),
+    }
+
+
+def describe_match(is_self, entry):
+    if is_self:
+        return "this node"
+    return f"registration {entry['registrationId']}"
+
+
+def find_target(snapshot, label):
+    """The one host with this label, as (is_self, registration); None when absent."""
+    self_entry = snapshot["self"]
+    matches = [(False, entry) for entry in snapshot["hosts"] if entry["label"] == label]
+    if self_entry["label"] == label:
+        matches.append((True, self_entry))
+    if len(matches) > 1:
+        candidates = ", ".join(describe_match(is_self, entry) for is_self, entry in matches)
+        raise fleet.FleetError(f"several hosts are labeled {label} ({candidates}); "
+                               "relabel them with `paseo host update` first")
+    return matches[0] if matches else None
+
+
+def current_tags(is_self, target):
+    if is_self:
+        print(f"{target['label']} is this node; its tags go in {fleet.SELF_TAGS_PATH}.")
+        return fleet.load_self_tags() or guess_self_tags()
+    is_connected = target["serverId"] is not None and target["status"] == "online"
+    if not is_connected:
+        raise fleet.FleetError(f"{target['label']} is {target['status']}; wait for it to "
+                               "connect, then rerun")
+    available = fleet.paseo("providers", "--server", target["serverId"])["providers"]
+    names = [entry["provider"] for entry in available if entry["available"]]
+    print(f"{target['label']} ({target['status']}) has providers: {', '.join(names) or 'none'}")
+    return target["metadata"]
+
+
+def edit_tags(current):
+    print(f"Enter keeps the value in brackets; {CLEAR_ANSWER} clears it.")
+    answers = {key: ask(key, current.get(key, "")) for key in fleet.TAG_KEYS}
+    return {key: value for key, value in answers.items() if value}
+
+
+def save_tags(is_self, target, current, tags):
+    if is_self:
+        fleet.save_self_tags(tags)
+        return
+    # Paseo replaces the whole metadata map, so keep keys Capstan doesn't own.
+    untouched = {key: value for key, value in current.items() if key not in fleet.TAG_KEYS}
+    meta_args = [f"--meta={key}={value}" for key, value in {**untouched, **tags}.items()]
+    fleet.paseo("set-meta", "--registration", target["registrationId"], *meta_args)
+
+
+def host_add(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-host-add",
+        description="Tag a host for Capstan. Connect remote hosts with `paseo host add` first.")
+    parser.add_argument("label", help="host label from `paseo host ls`, or this node's label")
+    args = parser.parse_args(argv)
+
+    found = find_target(fleet.paseo("snapshot"), args.label)
+    if found is None:
+        print(f"capstan-host-add: no connected host labeled {args.label}; "
+              "connect it with `paseo host add` first", file=sys.stderr)
+        return 1
+    is_self, target = found
+
+    current = current_tags(is_self, target)
+    tags = edit_tags(current)
+    problems = hosts.tag_problems(tags)
+    if problems:
+        print("capstan-host-add: " + "; ".join(problems), file=sys.stderr)
+        return 1
+
+    print(json.dumps(tags, indent=2))
+    if input("Save these tags? [y/N]: ").strip().lower() != "y":
+        print("Nothing saved.")
+        return 1
+    save_tags(is_self, target, current, tags)
+    print("Saved.")
+    return 0
+
+
+def hamster_prompt(feature, docs):
+    return (
+        f"You are Hamster, Capstan's coordinator for the feature `{feature}`. "
+        f"Its design and tickets are in {docs}. Load the capstan-hamster skill and "
+        "follow it. Alex talks to you directly from here on."
+    )
+
+
+def handoff(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-handoff",
+        description="Start Hamster in this Paseo workspace, untracked by the caller.")
+    parser.add_argument("feature")
+    parser.add_argument("--docs",
+                        help="design and ticket directory (default: docs/designs/<feature>)")
+    parser.add_argument("--provider", default=DEFAULT_HAMSTER_PROVIDER)
+    parser.add_argument("--thinking", default=DEFAULT_HAMSTER_THINKING)
+    parser.add_argument("--prompt-file", help="use this prompt instead of the default")
+    args = parser.parse_args(argv)
+
+    workspace = os.environ.get("PASEO_WORKSPACE_ID")
+    if not workspace:
+        print("capstan-handoff: run this from the Architect's Paseo session "
+              "(PASEO_WORKSPACE_ID is unset)", file=sys.stderr)
+        return 1
+
+    if args.prompt_file:
+        with open(args.prompt_file) as prompt_file:
+            prompt = prompt_file.read()
+    else:
+        prompt = hamster_prompt(args.feature, args.docs or f"docs/designs/{args.feature}")
+
+    # The helper's SDK client isn't an agent, so Hamster starts with no parent:
+    # nothing tracks it or notifies the Architect, and there's nothing to detach.
+    launched = fleet.paseo(
+        "launch", "--workspace", workspace, "--provider", args.provider,
+        "--thinking", args.thinking, "--title", f"Hamster: {args.feature}",
+        f"--label={ROLE_LABEL}=hamster", f"--label={hosts.FEATURE_LABEL}={args.feature}",
+        f"--label={hosts.WORKLOAD_LABEL}=light",
+        prompt=prompt,
+    )
+    print(json.dumps(launched, indent=2))
+    return 0
+
+
+COMMANDS = {
+    "capstan-match": match,
+    "capstan-status": status,
+    "capstan-host-add": host_add,
+    "capstan-handoff": handoff,
+}
+
+
+def main():
+    command, *argv = sys.argv[1:]
+    try:
+        return COMMANDS[command](argv)
+    except fleet.FleetError as error:
+        print(f"{command}: {error}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
