@@ -207,11 +207,11 @@ re-reviewed:
 - `capstan-sync --rev` only takes a commit on `origin/main`, so every host can
   reach a pin from the same fetch.
 
-Left for Alex: cleanup still removes a worktree whose only extra files are
-ignored ones outside the global gitignore's patterns, such as a repo's own
-ignored `config.local.toml`. Telling those from build output needs per-repo
-knowledge; the alternative is never removing a worktree with any ignored file,
-which would keep every built worktree.
+Cleanup still removes a worktree whose only extra files are ignored ones
+outside the global gitignore's patterns, such as a repo's own ignored
+`config.local.toml`. Telling those from build output needs per-repo knowledge.
+Alex chose to keep this rule on 2026-12-04 over keeping every worktree with
+ignored files or only reporting them.
 
 Checks: 109 tests, ruff clean on the changed Python. Reviewer archived.
 
