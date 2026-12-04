@@ -78,9 +78,10 @@ check in a fresh session that the agent actually read it.
 
 [Capstan](docs/designs/capstan/design.md) runs a designed feature across several
 machines: `capstan-architect` writes the plan with me and `capstan-hamster`
-coordinates the workers. Every Capstan host needs Nix with flakes. Set one up
-once with `--capstan`, which also links the `capstan-*` commands and
-`capstan-sync` into `~/.local/bin`, then build its tools:
+coordinates the workers. The [command reference](capstan/README.md) lists
+every `capstan-*` command and what it does. Every Capstan host needs Nix
+with flakes. Set one up once with `--capstan`, which also links the `capstan-*`
+commands and `capstan-sync` into `~/.local/bin`, then build its tools:
 
 ```bash
 ./link.py --tools codex,claude --capstan

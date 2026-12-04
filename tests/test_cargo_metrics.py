@@ -8,6 +8,7 @@ import select
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -57,6 +58,10 @@ print(json.dumps(args))
 '''
 
 
+@unittest.skipUnless(
+    sys.platform.startswith("linux"),
+    "cargo-metrics is Linux-only node tooling",
+)
 class CargoMetricsTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -81,7 +86,10 @@ class CargoMetricsTests(unittest.TestCase):
             os.environ, PATH=f"{self.bin}:{self.real}:/usr/bin:/bin",
             CARGO_METRICS_DIR=str(self.metrics), REAL_BIN=str(self.real),
         )
-        for key in ("CARGO_METRICS_DISABLE", "CARGO_METRICS_PARENT_ID", "FIXTURE_MODE", "FIXTURE_EXIT"):
+        for key in (
+            "CARGO_METRICS_DISABLE", "CARGO_METRICS_PARENT_ID",
+            "FIXTURE_MODE", "FIXTURE_EXIT",
+        ):
             self.env.pop(key, None)
 
     def run_tool(self, args, **kwargs):
@@ -91,7 +99,11 @@ class CargoMetricsTests(unittest.TestCase):
         )
 
     def records(self):
-        return [json.loads(line) for p in sorted(self.metrics.glob("*/*.jsonl")) for line in p.read_text().splitlines()]
+        return [
+            json.loads(line)
+            for p in sorted(self.metrics.glob("*/*.jsonl"))
+            for line in p.read_text().splitlines()
+        ]
 
     def test_argument_and_exit_passthrough(self):
         self.env["FIXTURE_EXIT"] = "37"
@@ -117,7 +129,10 @@ class CargoMetricsTests(unittest.TestCase):
         self.env["FIXTURE_MODE"] = "tty"
         master, slave = pty.openpty()
         try:
-            process = subprocess.Popen(["cargo", "run"], env=self.env, cwd=self.root, stdin=slave, stdout=slave, stderr=slave)
+            process = subprocess.Popen(
+                ["cargo", "run"], env=self.env, cwd=self.root,
+                stdin=slave, stdout=slave, stderr=slave,
+            )
             self.assertTrue(select.select([master], [], [], 5)[0])
             self.assertEqual(json.loads(os.read(master, 4096).strip()), [True, True, True])
             self.assertEqual(process.wait(timeout=5), 0)
@@ -178,7 +193,12 @@ class CargoMetricsTests(unittest.TestCase):
         self.assertEqual(child["parent_invocation_id"], parent["invocation_id"])
 
     def test_parallel_invocations_do_not_interleave_records(self):
-        processes = [subprocess.Popen(["cargo", "check"], env=self.env, cwd=self.root, stdout=subprocess.DEVNULL) for _ in range(6)]
+        processes = [
+            subprocess.Popen(
+                ["cargo", "check"], env=self.env, cwd=self.root, stdout=subprocess.DEVNULL,
+            )
+            for _ in range(6)
+        ]
         for process in processes:
             self.assertEqual(process.wait(timeout=10), 0)
         self.assertEqual(len(self.records()), 12)
@@ -214,7 +234,8 @@ class CargoMetricsTests(unittest.TestCase):
 
     def test_nix_commands_keep_selected_cargo_and_record_metrics(self):
         for command in (["develop", "-c"], ["shell", "--command"], ["develop", "--command=cargo"]):
-            args = command + (["cargo"] if not command[-1].startswith("--command=") else []) + ["check"]
+            extra = [] if command[-1].startswith("--command=") else ["cargo"]
+            args = command + extra + ["check"]
             result = self.run_tool(["nix", *args])
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(json.loads(result.stdout), ["check"])
@@ -231,7 +252,10 @@ class CargoMetricsTests(unittest.TestCase):
     def test_terminal_ctrl_c_is_not_forwarded_twice(self):
         ready = self.root / "ready"
         signals = self.root / "signals"
-        env = dict(self.env, FIXTURE_MODE="interrupt", READY_FILE=str(ready), SIGNAL_FILE=str(signals))
+        env = dict(
+            self.env, FIXTURE_MODE="interrupt",
+            READY_FILE=str(ready), SIGNAL_FILE=str(signals),
+        )
         pid, master = pty.fork()
         if pid == 0:
             os.chdir(self.root)
@@ -263,7 +287,8 @@ class CargoMetricsTests(unittest.TestCase):
         driver = self.root / "driver.py"
         driver.write_text(
             "import importlib.util, sys\n"
-            f"spec = importlib.util.spec_from_file_location('metrics', {str(self.install / 'cargo_metrics.py')!r})\n"
+            "spec = importlib.util.spec_from_file_location("
+            f"'metrics', {str(self.install / 'cargo_metrics.py')!r})\n"
             "m = importlib.util.module_from_spec(spec)\n"
             "spec.loader.exec_module(m)\n"
             "write = m.write_record\n"
