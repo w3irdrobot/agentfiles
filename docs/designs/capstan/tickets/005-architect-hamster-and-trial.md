@@ -281,3 +281,10 @@ this repo, so it only ran QA. `capstan-sync --pull` and `--all-hosts` haven't
 run live, since both checkouts sit detached on the feature branch until PR #3
 merges. And the review never passed: the last round's findings were fixed
 after the cap.
+
+### Retiring the old workflows, 2026-12-04
+
+With Alex's go-ahead after the trial, `skills/design-workflow` and
+`skills/program-pm` are removed in their own change; `capstan-architect`
+carries the writing guide and templates. `link.py` doesn't prune, so each node
+keeps dangling links to them until they're removed by hand.

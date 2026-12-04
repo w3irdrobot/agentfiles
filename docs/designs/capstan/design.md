@@ -221,8 +221,8 @@ touching the user's Nix profile. Every host needs Nix with flakes turned on;
 the checkout is clean, and `--all-hosts` does the same on every registered host
 over SSH. It never pulls over local changes.
 
-`design-workflow` and `program-pm` stay until Capstan completes an end-to-end
-trial on a real feature, then get retired.
+`design-workflow` and `program-pm` were retired once Capstan's first trial,
+`cli-polish`, passed (see [ticket 005](tickets/005-architect-hamster-and-trial.md)).
 
 ### Proposed layout in this repo
 
@@ -281,7 +281,8 @@ Every settled choice is in [the decision log](decisions.md).
 
 - [Decision log](decisions.md)
 - [Ticket plan](tickets/README.md)
-- Existing workflows Capstan replaces:
-  [`design-workflow`](../../../skills/design-workflow/SKILL.md),
-  [`program-pm`](../../../skills/program-pm/SKILL.md). The readability standard
-  every Deslop and QA agent applies: [`de-slop`](../../../skills/de-slop/SKILL.md).
+- The skills that replace `design-workflow` and `program-pm`, now retired:
+  [`capstan-architect`](../../../skills/capstan-architect/SKILL.md) and
+  [`capstan-hamster`](../../../skills/capstan-hamster/SKILL.md). The readability
+  standard every Deslop and QA agent applies:
+  [`de-slop`](../../../skills/de-slop/SKILL.md).

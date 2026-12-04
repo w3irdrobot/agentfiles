@@ -1,8 +1,9 @@
 # Capstan tickets
 
 A ticket is one Markdown file named `NNN-<slug>.md` in a feature's ticket
-directory, with YAML frontmatter. The first four fields are `design-workflow`'s
-slice metadata, unchanged; the rest are optional Capstan fields.
+directory, with YAML frontmatter. The first four fields are the slice metadata
+from the retired `design-workflow` skill, unchanged; the rest are optional
+Capstan fields.
 
 ```yaml
 ---
