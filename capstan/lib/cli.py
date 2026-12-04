@@ -81,15 +81,26 @@ def host_summary(host, counts):
     }
 
 
+def agents_for_feature(agents, feature):
+    """Only the agents working on one feature; `None` keeps every agent."""
+    if feature is None:
+        return agents
+    return [agent for agent in agents
+            if agent["labels"].get(hosts.FEATURE_LABEL) == feature]
+
+
 def status(argv):
     parser = argparse.ArgumentParser(
         prog="capstan-status", description="Show hosts, heavy slots, and Capstan agents.")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--feature",
+                        help="only list this feature's agents (hosts stay fleet-wide)")
     args = parser.parse_args(argv)
 
     snapshot, fleet_hosts, counts = fleet_state()
-    agents = sorted(snapshot["agents"],
-                    key=lambda agent: agent["labels"].get(hosts.FEATURE_LABEL, ""))
+    # Only the agent list is filtered: heavy slots are shared across features.
+    agents = agents_for_feature(snapshot["agents"], args.feature)
+    agents = sorted(agents, key=lambda agent: agent["labels"].get(hosts.FEATURE_LABEL, ""))
     if args.json:
         summaries = [host_summary(host, counts) for host in fleet_hosts]
         print(json.dumps({"hosts": summaries, "agents": agents}, indent=2))
