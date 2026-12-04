@@ -63,6 +63,10 @@ and its field rules.
 Run `capstan-plan <ticket directory>` until it reports no errors, and check
 that the tickets it lists as available are the ones you expect to start first.
 
+Tickets are deleted once the feature merges, so anything that should outlast
+the build goes in the design or the decision log, and the design must not link
+into `tickets/`.
+
 ## 4. Hand off
 
 When Alex approves the plan:

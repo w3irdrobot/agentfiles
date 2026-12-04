@@ -1,5 +1,10 @@
 # Capstan tickets
 
+Tickets live in the repo while their feature is being built. After the
+feature's PR merges, open gaps move into the design and the tickets are
+deleted
+([D-028](../docs/designs/capstan/decisions.md#d-028--tickets-are-deleted-once-their-feature-merges)).
+
 A ticket is one Markdown file named `NNN-<slug>.md` in a feature's ticket
 directory, with YAML frontmatter. The first four fields are `design-workflow`'s
 slice metadata, unchanged; the rest are optional Capstan fields.

@@ -273,7 +273,8 @@ Accepted: by 2026-12-03
 **Choice:** Build in this order: fleet spike and host tooling with handoff;
 ticket schema, planner, and model pool; dispatch with the workspace adapter
 hook; merge and cleanup; then the Architect and Hamster skills, role briefs,
-`capstan-sync`, and an end-to-end trial. See [the ticket plan](tickets/README.md).
+`capstan-sync`, and an end-to-end trial. The tickets were deleted after the
+build merged ([D-028](#d-028--tickets-are-deleted-once-their-feature-merges)).
 
 **Why:** The riskiest unknowns are in Paseo's fleet features, so they go first.
 The skills come last because they're written against scripts that already work.
@@ -463,3 +464,55 @@ owners would drift from the real token.
 **Tradeoff:** One extra Paseo terminal per placement, and a cloned checkout on
 the host before the check. A macOS-only failure in a repo the Mac can't push
 to needs Alex instead of an in-place Fixer.
+
+## D-026 — Cleanup treats ignored files as build output, except secrets
+
+Accepted: 2026-12-04, by Alex.
+
+**Choice:** `capstan-cleanup` removes a worktree whose only extra files are
+ignored ones, unless they match the global gitignore's patterns, such as
+`.env` files and keys. Those keep the worktree, as do tracked changes and
+untracked files.
+
+**Why:** Build output is ignored, so treating every ignored file as work would
+keep every built worktree. The global gitignore already names the local files
+nobody should lose.
+
+**Considered:** Keeping any worktree with ignored files outside a list of
+build directories, or having cleanup only report worktrees.
+
+**Tradeoff:** A repo's own ignored local config, such as a
+`config.local.toml`, is removed with its worktree.
+
+## D-027 — Hamster runs unattended
+
+Accepted: 2026-12-04, by Alex.
+
+**Choice:** `capstan-handoff` starts Hamster in the model pool's unattended
+mode for its provider, as dispatch does for workers.
+
+**Why:** Hamster runs `capstan-dispatch`, `capstan-gate`, `capstan-merge`, and
+Git commands all day. Approving each would put Alex back to babysitting.
+
+**Tradeoff:** Capstan's scripts and the skill's rules are Hamster's only
+gates. Opening a PR and deploying still go to Alex by the skill, not by a
+permission prompt.
+
+## D-028 — Tickets are deleted once their feature merges
+
+Accepted: 2026-12-04, by Alex.
+
+**Choice:** Tickets live in the repo only while their feature is being built,
+since workers read them from the branch and `capstan-plan` reads their
+statuses. After the feature's PR merges, a follow-up change moves any open
+gaps from the tickets' Results into the design's open questions, records
+anything decided in the decision log, and deletes the `tickets/` directory.
+The design and decision log stay.
+
+**Why:** Once merged, a ticket's plan is done and its Results are a build log
+that Git history and the PR already keep. The design says what the thing is
+and the decision log says why; those are what a later reader needs.
+
+**Tradeoff:** Reading how a feature was built means going to Git history or
+the PR, and the follow-up change is one more PR per feature.
+

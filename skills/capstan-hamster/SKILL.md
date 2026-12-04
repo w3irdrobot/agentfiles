@@ -169,6 +169,11 @@ Dispatch refuses these until every ticket in your working copy is `done` (or
 3. Bring Alex the evidence and ask to open the PR. Open it only on his yes.
 4. After the PR merges, run `capstan-cleanup <feature>` and bring Alex anything
    it kept.
+5. Then retire the tickets (D-028). On a branch off the merged base, move
+   every gap the tickets' Results left open into the design's open questions,
+   add anything decided during the build to the decision log, and delete the
+   `tickets/` directory. Fix any links into it. Commit, run `capstan-guard`,
+   and ask Alex before pushing the branch and opening its PR.
 
 ## Keep it light
 
