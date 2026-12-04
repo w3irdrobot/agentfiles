@@ -24,6 +24,8 @@ const USAGE = `usage: capstan-paseo <command> [options]
 commands:
   snapshot                       hosts, their metadata, and Capstan agents on each
   providers [--server ID]        providers available on a host
+  models --provider P [--server ID]
+                                 models a provider offers on a host
   launch --provider P/M --title T (--workspace ID | --cwd PATH) [--server ID]
          [--label K=V ...] [--thinking ID] [--mode ID] < prompt
   detach --agent ID [--server ID]
@@ -234,6 +236,7 @@ const REPEATED = { type: "string", multiple: true } as const;
 const COMMAND_OPTIONS = {
   snapshot: {},
   providers: { server: STRING },
+  models: { server: STRING, provider: STRING },
   launch: {
     server: STRING,
     provider: STRING,
@@ -276,6 +279,13 @@ async function main(argv: string[]): Promise<unknown> {
         return await snapshot(client);
       case "providers":
         return await onServer(client, values.server, (api) => api.providers.listAvailable());
+      case "models": {
+        if (!values.provider) {
+          throw new UsageError("models needs --provider");
+        }
+        const provider = values.provider;
+        return await onServer(client, values.server, (api) => api.providers.listModels(provider));
+      }
       case "launch":
         return await launch(client, values);
       case "detach": {

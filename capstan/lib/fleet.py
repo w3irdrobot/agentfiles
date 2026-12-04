@@ -9,6 +9,7 @@ import yaml
 
 CAPSTAN_ROOT = Path(__file__).resolve().parents[1]
 PASEO_HELPER = CAPSTAN_ROOT / "bin/capstan-paseo"
+MODEL_POOL_PATH = CAPSTAN_ROOT / "models.yaml"
 SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
 TAG_KEYS = ("os", "arch", "max_heavy", "reserve_for", "checkout_root")
 
@@ -37,3 +38,7 @@ def load_self_tags():
 def save_self_tags(tags):
     SELF_TAGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SELF_TAGS_PATH.write_text(yaml.safe_dump(tags, sort_keys=False))
+
+
+def load_model_pool():
+    return yaml.safe_load(MODEL_POOL_PATH.read_text())

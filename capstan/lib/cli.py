@@ -9,6 +9,9 @@ import sys
 
 import fleet
 import hosts
+import models
+import ticket_files
+import tickets
 
 
 DEFAULT_HAMSTER_PROVIDER = "claude/claude-opus-5-5"
@@ -249,11 +252,105 @@ def handoff(argv):
     return 0
 
 
+def ticket_summary(ticket, ready_ids):
+    return {
+        "id": ticket.id,
+        "file": ticket.file,
+        "title": ticket.title,
+        "status": ticket.status,
+        "depends_on": ticket.depends_on,
+        "blockers": ticket.blockers,
+        "os": ticket.os,
+        "workload": ticket.workload,
+        "preserve_commits": ticket.preserve_commits,
+        "available": ticket.id in ready_ids,
+    }
+
+
+def plan(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-plan", description="Validate a ticket plan and list available tickets.")
+    parser.add_argument("directory", help="directory holding NNN-*.md tickets")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+
+    documents, read_errors = ticket_files.read_documents(args.directory)
+    ticket_plan = tickets.build_plan(documents)
+    ticket_plan.errors[:0] = read_errors
+    ready = tickets.available(ticket_plan)
+    ready_ids = {ticket.id for ticket in ready}
+
+    if args.json:
+        result = {
+            "errors": ticket_plan.errors,
+            "available": [ticket.id for ticket in ready],
+            "tickets": [ticket_summary(ticket, ready_ids) for ticket in ticket_plan.tickets],
+        }
+        print(json.dumps(result, indent=2))
+    elif ticket_plan.errors:
+        print("Plan errors; nothing is available until they're fixed:")
+        for error in ticket_plan.errors:
+            print(f"  {error}")
+    elif ready:
+        print("Available:")
+        for ticket in ready:
+            print(f"  {ticket.title or ticket.id} ({ticket.os}, {ticket.workload})")
+    else:
+        print("Nothing available.")
+    return 1 if ticket_plan.errors else 0
+
+
+def host_models(label):
+    """`provider/model` IDs offered on the host with this label, or on this node."""
+    snapshot = fleet.paseo("snapshot")
+    found = find_target(snapshot, label or snapshot["self"]["label"])
+    if found is None:
+        raise fleet.FleetError(f"no connected host labeled {label}")
+    is_self, target = found
+    server_args = [] if is_self else ["--server", target["serverId"]]
+    available = fleet.paseo("providers", *server_args)["providers"]
+    offered = set()
+    for entry in available:
+        if entry["available"]:
+            provider = entry["provider"]
+            listed = fleet.paseo("models", "--provider", provider, *server_args)
+            if listed.get("models") is None:
+                reason = listed.get("error") or "no models returned"
+                raise fleet.FleetError(f"couldn't list {provider} models: {reason}")
+            offered.update(f"{provider}/{model['id']}" for model in listed["models"])
+    return offered
+
+
+def model(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-model", description="Pick a model for a Capstan role on a host.")
+    parser.add_argument("role")
+    parser.add_argument("--host", help="host label (default: this node)")
+    parser.add_argument("--avoid-family", action="append", default=[],
+                        help="model family to rule out, e.g. the implementer's; repeatable")
+    args = parser.parse_args(argv)
+
+    pool = fleet.load_model_pool()
+    problems = models.pool_problems(pool)
+    if problems:
+        print("capstan-model: " + "; ".join(problems), file=sys.stderr)
+        return 1
+    try:
+        choice = models.pick_model(pool, args.role, host_models(args.host), args.avoid_family)
+    except models.ModelPoolError as error:
+        print(f"capstan-model: {error}", file=sys.stderr)
+        return 1
+    print(json.dumps(choice, indent=2))
+    return 0
+
+
 COMMANDS = {
     "capstan-match": match,
     "capstan-status": status,
     "capstan-host-add": host_add,
     "capstan-handoff": handoff,
+    "capstan-plan": plan,
+    "capstan-model": model,
 }
 
 

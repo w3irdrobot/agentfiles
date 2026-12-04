@@ -12,7 +12,7 @@ Capstan can't run itself until 005.
 1. [001 — Paseo fleet spike, host tooling, and handoff](001-fleet-spike-and-handoff.md)
    — ready for review; Codex review passed after three rounds.
 2. [002 — Ticket schema, `capstan-plan`, and the model pool](002-ticket-schema-and-models.md)
-   — planned; depends on 001 for the flake.
+   — ready for review; Codex review passed after three rounds.
 3. [003 — `capstan-dispatch` with the workspace adapter hook](003-dispatch.md)
    — planned; depends on 001 and 002.
 4. [004 — `capstan-merge` and `capstan-cleanup`](004-merge-and-cleanup.md)
