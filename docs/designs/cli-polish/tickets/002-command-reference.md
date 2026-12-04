@@ -64,6 +64,11 @@ Merged as `143b531` on `feat/cli-polish` after one QA round, all on agent-node.
   README.
 - Ticket QA: `maple/glm-5-3-flash`. Passed `4a5c197`: all 13 commands appear
   once, each line matches `--help` or the code, and both links resolve.
-- Linux QA (`maple/deepseek-v4-1-flash`) passed the feature tip `143b531`;
-  macOS QA was skipped for this trial. Final review
-  (`claude/claude-fable-5-2`) passed `143b531` with no findings on this ticket.
+- Linux QA (`maple/deepseek-v4-1-flash`) and the final review
+  (`claude/claude-fable-5-2`) passed the feature tip `143b531`, with no findings
+  on this ticket. macOS QA failed `bf42975` only on the Linux-only tests that
+  ticket 003 handled.
+- After ticket 003 merged, the feature tip `033de4c` passed Linux QA
+  (`maple/deepseek-v4-1-flash`: 113 tests, none skipped), macOS QA on the Mac
+  mini (`codex/gpt-6.2-sol`: 65 passed, 48 Linux-only tests skipped), and a
+  second final review (`claude/claude-fable-5-2`) with no blocking findings.

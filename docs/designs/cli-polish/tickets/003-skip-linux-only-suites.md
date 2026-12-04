@@ -1,6 +1,6 @@
 ---
 id: "003"
-status: planned
+status: ready for review
 depends_on: []
 blockers: []
 os: linux
@@ -53,4 +53,20 @@ reading the decorator), and leave the real macOS run to `qa-macos`.
 
 ## Results
 
-Not started.
+### Build, 2026-12-04
+
+Merged as `033de4c` on `feat/cli-polish` after one QA round, all on agent-node.
+
+- Implementer: `antigravity/gemini-4-neon`. Marked `CargoMetricsTests` and
+  `NodeCleanupTests` with `skipUnless(sys.platform.startswith("linux"), ...)`
+  and wrapped the nine lines in those files that ruff flagged as too long, so
+  the lint criterion holds.
+- Deslop: `codex/gpt-6-luna`. Passed `7b5b9ec` with no edits.
+- Ticket QA: `maple/inkling-2-small`. Passed `7b5b9ec`: 113 tests on Linux with
+  none skipped, and with `sys.platform` patched to `darwin`, 48 skipped (17
+  cargo-metrics, 31 node-cleanup) and the rest passing. Skipping whole classes
+  also skips 32 tests that happen to pass on macOS, which this ticket intended,
+  since they test Linux-only tools.
+- macOS QA on the Mac mini (`codex/gpt-6.2-sol`) passed `033de4c`: 65 passed
+  and 48 skipped. Linux QA (`maple/deepseek-v4-1-flash`) and the second final
+  review (`claude/claude-fable-5-2`) also passed `033de4c`.

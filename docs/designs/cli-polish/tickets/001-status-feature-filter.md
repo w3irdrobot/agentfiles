@@ -63,12 +63,16 @@ Merged as `2146e0d` on `feat/cli-polish` after one QA round, all on agent-node.
   `capstan-status` with and without `--feature` and `--json`, and a probe on a
   real `capstan-paseo snapshot` with other-feature, unlabeled, prefix-colliding,
   and empty-label agents added.
-- Linux QA (`maple/deepseek-v4-1-flash`) passed the feature tip `143b531`;
-  macOS QA was skipped for this trial, since the Mac mini can't push to GitHub
-  yet.
+- Linux QA (`maple/deepseek-v4-1-flash`) passed the feature tip `143b531`.
+  macOS QA (`claude/claude-opus-5-5`) failed `bf42975` only on 16 pre-existing
+  Linux-only tests outside this ticket; ticket 003 handled them.
 - Final review (`claude/claude-fable-5-2`) passed `143b531`. It also checked
   that flipping the filter's comparison fails the tests, that 6,000 synthetic
   near-miss agents filter exactly, and that output without `--feature` is
   byte-identical to `33f7b51`. Its non-blocking notes: a mistyped feature prints
   "No Capstan agents." without naming the feature, and the test uses the literal
   label rather than `hosts.FEATURE_LABEL`.
+- After ticket 003 merged, the feature tip `033de4c` passed Linux QA
+  (`maple/deepseek-v4-1-flash`: 113 tests, none skipped), macOS QA on the Mac
+  mini (`codex/gpt-6.2-sol`: 65 passed, 48 Linux-only tests skipped), and a
+  second final review (`claude/claude-fable-5-2`) with no blocking findings.
