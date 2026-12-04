@@ -223,7 +223,7 @@ over checking `6.1-sol` pricing on 2026-12-03.
 Accepted: by 2026-12-03
 
 **Choice:** `capstan-dispatch` uses a repo's own workspace setup through an
-adapter hook (Maple's MDE first). Without one it creates a plain Paseo worktree
+adapter hook. Without one it creates a plain Paseo worktree
 with `isolation="worktree"`. Workers run unattended inside those isolated
 worktrees, under the harness's gates.
 

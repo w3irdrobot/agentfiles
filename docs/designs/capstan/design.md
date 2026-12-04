@@ -208,7 +208,7 @@ everywhere. The full pool is in [D-012](decisions.md#d-012--model-pool-per-role)
 
 ### Repositories and workspaces
 
-A repo with its own workspace setup (Maple's MDE, for example) gets it through an
+A repo with its own workspace setup gets it through an
 adapter hook in `capstan-dispatch`. Everything else gets a plain Paseo worktree
 (`isolation="worktree"`) under the host's `checkout_root`.
 
@@ -283,17 +283,13 @@ Every settled choice is in [the decision log](decisions.md).
   the Mac's token only reaches MaplePrivacyLabs
   ([D-025](decisions.md#d-025--push-access-is-asked-per-host-and-repo)), so it
   ran QA only. A feature in a repo two hosts can push to would exercise it.
-- **MDE beyond setup.** A worker inside an MDE workspace, `capstan-cleanup`'s
-  `destroy` path, and MDE on another host haven't run. Repos with a workspace
-  adapter are placed on `agent-node` only, so a Maple feature's macOS QA can't
-  be placed until MDE runs remotely.
 - **A Fixer away from its QA runner.** When the QA host can't push, dispatch
   refuses a Fixer there, and there's no way to run that check's Fixer on
   another host. In the trial Hamster added a ticket instead.
 - **Cleanup's last-moment race.** Cleanup checks a worktree just before
   removing it, but a commit made in between would be removed with it. Workers
-  are archived first and Paseo keeps worktrees with changes; neither Paseo nor
-  MDE offers a conditional removal.
+  are archived first and Paseo keeps worktrees with changes, but Paseo has no
+  conditional removal.
 
 ## Supporting documents
 
