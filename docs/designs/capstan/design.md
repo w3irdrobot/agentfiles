@@ -208,9 +208,10 @@ everywhere. The full pool is in [D-012](decisions.md#d-012--model-pool-per-role)
 
 ### Repositories and workspaces
 
-A repo with its own workspace setup gets it through an
-adapter hook in `capstan-dispatch`. Everything else gets a plain Paseo worktree
-(`isolation="worktree"`) under the host's `checkout_root`.
+Every repo gets a plain Paseo worktree (`isolation="worktree"`) under the
+host's `checkout_root`. Anything a repo needs on a node beyond that is set up
+through the node's `node.md`, not by Capstan
+([D-029](decisions.md#d-029--plain-worktrees-for-every-repo-node-setup-in-nodemd)).
 
 ### Installing it
 

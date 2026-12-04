@@ -143,7 +143,7 @@ def dominant_families(ticket_states):
 
 
 def unattended_args(provider_settings):
-    """capstan-paseo launch flags that let a provider work without asking (D-013)."""
+    """capstan-paseo launch flags that let a provider work without asking (D-029)."""
     args = []
     if provider_settings.get("mode"):
         args += ["--mode", provider_settings["mode"]]

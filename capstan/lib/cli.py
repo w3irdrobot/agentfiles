@@ -477,8 +477,6 @@ def place_ticket(repo, key, feature, ticket, role, pick):
     the job. Returns the placement and the model picked there.
     """
     _, fleet_hosts, counts = fleet_state()
-    if workspaces.needs_this_node(key):
-        fleet_hosts = [host for host in fleet_hosts if host.is_self]
     picks, refused = {}, []
     for host in fleet_hosts:
         if host.online and ticket.os in (hosts.ANY_OS, host.os):
@@ -508,7 +506,6 @@ def place_ticket(repo, key, feature, ticket, role, pick):
         "workspace_id": workspace.id,
         "directory": workspace.directory,
         "checkout": workspace.checkout,
-        "mde_name": workspace.mde_name,
         "base": base,
         # Where the worktree started; cleanup removes an unmerged one still there.
         "start": workspace.start,
