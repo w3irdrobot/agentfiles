@@ -19,14 +19,12 @@ class GitError(RuntimeError):
 
 # Long enough for a big fetch; short enough that a stalled remote can't hold a lock.
 GIT_TIMEOUT_SECONDS = 10 * 60
-# Fail instead of waiting on a credential prompt nobody will answer.
-NONINTERACTIVE = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-
-
 def git(repo, *args, check=True):
     try:
+        # Fail instead of waiting on a credential prompt nobody will answer.
         result = subprocess.run(["git", "-C", str(repo), *args], capture_output=True,
-                                text=True, env=NONINTERACTIVE, timeout=GIT_TIMEOUT_SECONDS)
+                                text=True, env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+                                timeout=GIT_TIMEOUT_SECONDS)
     except subprocess.TimeoutExpired:
         raise GitError(f"git {' '.join(args)}: no answer in "
                        f"{GIT_TIMEOUT_SECONDS // 60} minutes") from None
