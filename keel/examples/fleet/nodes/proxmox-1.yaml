@@ -1,0 +1,11 @@
+name: proxmox-1
+provider: proxmox
+os: fedora
+proxmox:
+  node: pve
+  storage: local-lvm
+  cores: 8
+  memory_mb: 32768
+  root_gb: 40
+  data_gb: 500
+tools: [codex, maple]

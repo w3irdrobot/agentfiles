@@ -19,21 +19,23 @@ INSTRUCTIONS = ROOT / "instructions/AGENTS.md"
 GIT_IGNORE = ROOT / "git/ignore"
 CAPSTAN_BIN = ROOT / "capstan/bin"
 CAPSTAN_PASEO = ROOT / "capstan/paseo"
+KEEL_BIN = ROOT / "keel/bin"
 TOOLS = ("maple", "codex", "claude", "opencode")
 INSTRUCTION_PATHS = {
     "codex": ".codex/AGENTS.md",
     "claude": ".claude/CLAUDE.md",
     "opencode": ".config/opencode/AGENTS.md",
 }
-# Capstan's commands are links to this shim, which isn't a command itself.
+# Capstan's and Keel's commands are links to shims, which aren't commands themselves.
 CAPSTAN_SHIM = "capstan-command"
+KEEL_SHIM = "keel-command"
 SYNC_COMMAND = "capstan-sync"
 SYNC_BRANCH = "main"
 # Set to the pulled commit when capstan-sync reruns itself, so it doesn't pull again.
 PULLED_VARIABLE = "CAPSTAN_SYNC_PULLED"
 
 
-def links(home, tools=("maple",), capstan=False):
+def links(home, tools=("maple",), capstan=False, keel=False):
     if not tools or len(set(tools)) != len(tools) or any(tool not in TOOLS for tool in tools):
         raise ValueError("Select unique tools from: " + ", ".join(TOOLS))
     names = sorted(path.name for path in SKILLS.iterdir()
@@ -61,6 +63,10 @@ def links(home, tools=("maple",), capstan=False):
             if command.name != CAPSTAN_SHIM:
                 result.append((home / ".local/bin" / command.name, command))
         result.append((home / ".local/bin" / SYNC_COMMAND, Path(__file__).resolve()))
+    if keel:
+        for command in sorted(KEEL_BIN.glob("keel-*")):
+            if command.name != KEEL_SHIM:
+                result.append((home / ".local/bin" / command.name, command))
     return result
 
 
@@ -118,9 +124,9 @@ def check_environment(home, tools):
                              f"{excludes.stderr.strip()}")
 
 
-def link_all(home, tools, capstan=False, dry_run=False):
+def link_all(home, tools, capstan=False, keel=False, dry_run=False):
     check_environment(home, tools)
-    plan = links(home, tools, capstan)
+    plan = links(home, tools, capstan=capstan, keel=keel)
     preflight(home, plan)
     for destination, source in plan:
         if destination.exists() and destination.resolve() == source.resolve():
@@ -296,10 +302,13 @@ def main():
                         help="comma-separated selection: " + ",".join(TOOLS))
     parser.add_argument("--capstan", action="store_true",
                         help="also link Capstan's commands into ~/.local/bin")
+    parser.add_argument("--keel", action="store_true",
+                        help="also link Keel's commands into ~/.local/bin")
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
     try:
-        link_all(home, tuple(args.tools.split(",")), args.capstan, args.dry_run)
+        link_all(home, tuple(args.tools.split(",")), capstan=args.capstan,
+                 keel=args.keel, dry_run=args.dry_run)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"agentfiles: {error}", file=sys.stderr)
         return 1

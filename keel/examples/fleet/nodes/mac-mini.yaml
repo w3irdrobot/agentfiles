@@ -1,0 +1,7 @@
+name: mac-mini
+provider: adopt
+role: builder
+adopt:
+  address: mac-mini.example.ts.net
+  user: w3irdrobot
+tools: [claude, paseo]

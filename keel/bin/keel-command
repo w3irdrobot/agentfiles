@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Every keel-* command is a link to this file. It runs the command with the
+# Python from the agentfiles flake's keel tools, so a node gets the pinned
+# version, and straight from this checkout, so edits are live.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+TOOLS="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
+export KEEL_TOOLS="$TOOLS"
+
+# ~/.local/bin/keel-check links to keel/bin/keel-check, which links to
+# this file. Following every link finds the checkout's keel/ directory.
+keel_root() {
+	local script bin_dir
+	script="$(readlink -f "${BASH_SOURCE[0]}")"
+	bin_dir="$(dirname "$script")"
+	dirname "$bin_dir"
+}
+
+if [[ ! -x "$TOOLS/bin/python3" ]]; then
+	printf 'keel: tools missing at %s; from the agentfiles checkout run:\n' "$TOOLS" >&2
+	printf '  nix build .#keel-tools --out-link %s\n' "$TOOLS" >&2
+	exit 1
+fi
+
+exec "$TOOLS/bin/python3" "$(keel_root)/lib/cli.py" "$(basename "$0")" "$@"

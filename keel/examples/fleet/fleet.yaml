@@ -1,0 +1,12 @@
+# Example fleet for trying out keel-check. The keys are throwaway examples,
+# not credentials for anything.
+project_id: 3f6f0b1a-3b4c-4f5e-9a8b-0c1d2e3f4a5b
+secrets:
+  - proxmox-api-token
+  - github-token
+  - cache-credentials
+ssh_keys:
+  root: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKynvMoNdUKv+6iPMbMm7Bs8WxC3MoVk8P2XfUJyG5sr keel-example-root
+  execution: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIASPNPn5kCKNgHZOJcnPITkSfaN5IyCPEPRpxNLbOXau keel-example-execution
+defaults:
+  role: builder

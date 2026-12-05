@@ -19,12 +19,12 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       # Provider home overrides for the runner don't apply to the scratch home.
-      - name: Rehearse provider, gitignore, and Capstan links
+      - name: Rehearse provider, gitignore, Capstan, and Keel links
         run: |
           link_home="$(mktemp -d)"
           link() {
             env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME \
-              ./link.py --home "$link_home" --tools maple,codex,claude,opencode --capstan
+              ./link.py --home "$link_home" --tools maple,codex,claude,opencode --capstan --keel
           }
           link
           test "$link_home/.agents/AGENTS.md" -ef instructions/AGENTS.md
@@ -33,13 +33,14 @@ jobs:
           test "$link_home/.config/opencode/AGENTS.md" -ef instructions/AGENTS.md
           test "$link_home/.config/git/ignore" -ef git/ignore
           test "$link_home/.local/bin/capstan-sync" -ef link.py
-          for command in capstan/bin/capstan-*; do
+          for command in capstan/bin/capstan-* keel/bin/keel-*; do
             name="$(basename "$command")"
-            if [[ "$name" == capstan-command ]]; then
-              test ! -e "$link_home/.local/bin/$name"
-            else
-              test "$link_home/.local/bin/$name" -ef "$command"
-            fi
+            case "$name" in
+              capstan-command|keel-command)
+                test ! -e "$link_home/.local/bin/$name" ;;
+              *)
+                test "$link_home/.local/bin/$name" -ef "$command" ;;
+            esac
           done
           for skill in skills/*/SKILL.md; do
             name="$(basename "$(dirname "$skill")")"

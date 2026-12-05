@@ -1,0 +1,15 @@
+name: builder-1
+provider: aws
+os: fedora
+role: builder
+aws:
+  region: us-east-2
+  instance_type: c7i.4xlarge
+  root_gb: 40
+  data_gb: 500
+tools: [codex, claude, agy, maple, paseo]
+kache:
+  bucket: example-build-cache
+  region: us-east-2
+agentfiles:
+  pull_timer: true

@@ -35,10 +35,10 @@ class LinkTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def link(self, capstan=True):
+    def link(self, capstan=True, keel=False):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            link.link_all(self.home, ("maple", "claude"), capstan=capstan)
+            link.link_all(self.home, ("maple", "claude"), capstan=capstan, keel=keel)
         return output.getvalue()
 
     def test_capstan_commands_and_the_global_gitignore_are_linked(self):
@@ -52,6 +52,28 @@ class LinkTests(unittest.TestCase):
         self.assertTrue((bin_dir / "capstan-merge").samefile(ROOT / "capstan/bin/capstan-merge"))
         self.assertTrue((bin_dir / "capstan-sync").samefile(ROOT / "link.py"))
         self.assertTrue((self.home / ".config/git/ignore").samefile(ROOT / "git/ignore"))
+
+    def test_keel_commands_are_linked_except_the_shim(self):
+        self.link(keel=True)
+
+        bin_dir = self.home / ".local/bin"
+        commands = sorted(path.name for path in bin_dir.iterdir())
+        self.assertIn("keel-check", commands)
+        self.assertNotIn("keel-command", commands)
+        self.assertTrue((bin_dir / "keel-check").samefile(ROOT / "keel/bin/keel-check"))
+
+    def test_keel_commands_are_left_out_unless_asked(self):
+        self.link()
+
+        self.assertFalse((self.home / ".local/bin/keel-check").exists())
+
+    def test_a_second_keel_run_changes_nothing(self):
+        self.link(keel=True)
+
+        second = self.link(keel=True).splitlines()
+
+        self.assertTrue(second)
+        self.assertTrue(all(line.startswith("Already linked: ") for line in second), second)
 
     def test_a_second_run_changes_nothing(self):
         self.link()
