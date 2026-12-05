@@ -57,3 +57,49 @@ jobs:
             echo 'The second run changed links.' >&2
             exit 1
           fi
+
+  ansible:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Ansible, ansible-lint, and e2fsprogs
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq e2fsprogs
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install --disable-pip-version-warning \
+            'ansible-core~=2.21.0' 'ansible-lint==25.8.2'
+          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install \
+            community.general:13.5.1 ansible.posix:2.2.2 containers.podman:1.21.2
+
+      - name: Lint the Ansible roles
+        run: "$RUNNER_TEMP/ansible/bin/ansible-lint keel/ansible"
+
+      - name: Check the data device is never formatted over an existing filesystem
+        run: "$RUNNER_TEMP/ansible/bin/python -m unittest tests.test_base_disk -v"
+        env:
+          KEEL_TOOLS: "$RUNNER_TEMP/ansible"
+
+  role-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Podman
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq podman
+
+      - name: Install Ansible
+        run: |
+          python3 -m venv "$RUNNER_TEMP/ansible"
+          "$RUNNER_TEMP/ansible/bin/pip" install --disable-pip-version-warning \
+            'ansible-core~=2.21.0'
+          "$RUNNER_TEMP/ansible/bin/ansible-galaxy" collection install \
+            community.general:13.5.1 ansible.posix:2.2.2 containers.podman:1.21.2
+
+      # Every role with a scenario in keel/ansible/tests/<role>.yml gets a
+      # container run here. Only base exists today.
+      - name: Apply the base role twice and require a no-change second run
+        run: sudo env "KEEL_TOOLS=$RUNNER_TEMP/ansible" "PATH=$PATH" ./keel/ansible/tests/run-role base
