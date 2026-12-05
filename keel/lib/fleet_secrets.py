@@ -73,7 +73,7 @@ def identity_path():
     return config_dir() / IDENTITY_FILE
 
 
-def _fleet_name(fleet_dir):
+def fleet_name(fleet_dir):
     path = Path(fleet_dir)
     name = path.name
     if not name or name in {".", ".."}:
@@ -85,7 +85,7 @@ def _fleet_name(fleet_dir):
     return name
 
 
-def _tool(name):
+def find_tool(name):
     """Prefer a tool on PATH (so tests can stub it), then the pinned tools."""
     found = shutil.which(name)
     if found:
@@ -215,7 +215,7 @@ def _ensure_software_identity(path, status):
         raise SecretsError(
             f"{path} is not a software age identity; set "
             f"{SOFTWARE_IDENTITY_VARIABLE} to an age key file")
-    age_keygen = _tool("age-keygen")
+    age_keygen = find_tool("age-keygen")
     derived = _run([age_keygen, "-y", str(path)]).decode(
         "utf-8", "replace").strip()
     if not derived.startswith("age1"):
@@ -233,7 +233,7 @@ def _ensure_software_identity(path, status):
 
 
 def _plugin_recipients(*, all_keys=False):
-    plugin = _tool("age-plugin-yubikey")
+    plugin = find_tool("age-plugin-yubikey")
     option = "--list-all" if all_keys else "--list"
     output = _run([plugin, option]).decode("utf-8", "replace")
     return [line.strip() for line in output.splitlines()
@@ -246,7 +246,7 @@ def _identity_recipient(text):
 
 
 def _plugin_identity_for(recipient):
-    plugin = _tool("age-plugin-yubikey")
+    plugin = find_tool("age-plugin-yubikey")
     output = _run([plugin, "--identity"]).decode("utf-8", "replace")
     for block in re.split(r"\n\s*\n", output):
         if _identity_recipient(block) == recipient:
@@ -346,7 +346,7 @@ def ensure_identity(status=print):
 
 
 def encrypt_token(token, recipient):
-    age = _tool("age")
+    age = find_tool("age")
     return _run([age, "-r", recipient], input_bytes=token.encode("utf-8"))
 
 
@@ -376,7 +376,7 @@ def _decrypt_file(path):
     if not identity.is_file():
         raise SecretsError(
             f"no age identity at {identity}; run keel-onboard")
-    age = _tool("age")
+    age = find_tool("age")
     # A software identity never prompts; only the YubiKey path inherits
     # stderr so its touch/PIN prompt reaches the terminal.
     output = _run([age, "-d", "-i", str(identity), str(path)],
@@ -521,7 +521,7 @@ def _bws_environment(token):
 
 def fetch_secrets(project_id, names, token):
     """Fetch the named secrets from a Bitwarden project with bws."""
-    bws = _tool("bws")
+    bws = find_tool("bws")
     with _bws_environment(token) as env:
         try:
             output = _run([bws, "secret", "list", project_id], env=env)
@@ -555,7 +555,7 @@ def unlock(fleet_dir):
 
     Raises NotOnboarded without prompting when this machine has no token.
     """
-    fleet = _fleet_name(fleet_dir)
+    fleet = fleet_name(fleet_dir)
     _require_token(fleet)
     project_id, names = _fleet_secret_config(fleet_dir)
     token = decrypt_token(fleet)
@@ -571,7 +571,7 @@ def onboard(fleet_dir, read_token, *, replace=False, status=print):
     trip. Only then does it replace the stored token. Its value is never
     printed.
     """
-    fleet = _fleet_name(fleet_dir)
+    fleet = fleet_name(fleet_dir)
     project_id, names = _fleet_secret_config(fleet_dir)
     if not names:
         raise SecretsError(

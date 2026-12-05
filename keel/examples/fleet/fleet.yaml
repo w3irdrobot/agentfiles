@@ -2,6 +2,7 @@
 # not credentials for anything.
 project_id: 3f6f0b1a-3b4c-4f5e-9a8b-0c1d2e3f4a5b
 secrets:
+  - state-passphrase
   - proxmox-api-token
   - github-token
   - cache-credentials

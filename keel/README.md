@@ -3,8 +3,9 @@
 Keel stands up coding nodes: create the machine, install the same tools on it
 every time, and say what's left to log into. It's built in stages; see
 [the design](../docs/designs/keel/design.md). Today it ships `keel-check`, the
-validator later commands build on, and `keel-onboard`, which stores a fleet's
-Bitwarden token on this machine.
+validator later commands build on; `keel-onboard`, which stores a fleet's
+Bitwarden token on this machine; and `keel-create`, which turns an `aws`
+node file into an OpenTofu plan and applies it on confirmation.
 
 ## keel-check
 
@@ -70,6 +71,9 @@ Rules worth knowing:
   Bitwarden and reach Keel by name, never by value.
 - Node names must match their file name and be unique; SSH key material is
   parsed, not just eyeballed.
+- Created nodes run Fedora, and their `data_gb` is at least 1: every created
+  node has a data volume
+  ([D-008](../docs/designs/keel/decisions.md)).
 
 ## keel-onboard
 
@@ -128,9 +132,59 @@ YubiKey, derives the recipient from that key, and uses it for the same real
 YubiKey identity in `~/.config/keel/identity`; a software key left at that
 path is not picked up on its own.
 
+## keel-create
+
+```sh
+keel-create <fleet directory> <node>
+```
+
+Creates one `aws` node. It validates the fleet with `keel-check`'s rules,
+unlocks the fleet's secrets (one YubiKey touch), and generates the fleet's
+OpenTofu root in `<fleet>/tofu/` if it doesn't exist yet: a `main.tf` that
+pins the OpenTofu and provider versions and instantiates one module per
+node, plus the generated `nodes.auto.tfvars.json` input. Then it runs
+`tofu init`, `tofu plan -out`, shows the plan, and applies that plan only
+on a clear `y` at the prompt. Declining applies nothing.
+
+The fleet's state file is encrypted with OpenTofu's built-in state and
+plan encryption (`pbkdf2` + `aes_gcm`, `enforced`) and is meant to be
+committed to the fleet repository ([D-004](../docs/designs/keel/decisions.md)).
+The passphrase is the Bitwarden secret named `state-passphrase`; it must be
+listed in `fleet.yaml`'s `secrets`. It reaches OpenTofu only through the
+`TF_VAR_state_passphrase` environment variable — never a `.tf` file, a
+tfvars file, or an argument — and no secret is a module input or output.
+
+The node comes up with port 22 open to this machine's current public IPv4
+address only (detected at run time; set `KEEL_PUBLIC_IP` to skip the
+lookup — the bootstrap rule needs IPv4), recorded in `<fleet>/tofu/bootstrap.json`. `keel-configure`, once built,
+will clear the node's entry when it answers over the tailnet, and the rule
+disappears from the next plan ([D-009](../docs/designs/keel/decisions.md)).
+
+The root's modules come from the agentfiles origin, pinned to the pushed
+revision of the checkout `keel-create` runs from, so the fleet repository
+stays usable on any machine. Set `KEEL_MODULE_CHECKOUT` to generate the
+root from a local checkout instead, for trying keel out before anything is
+pushed. AWS credentials come from the normal AWS profile; `tofu` takes
+them from the environment.
+
+The OpenTofu modules live in [tofu/modules](tofu/modules) and the root
+template in [tofu/root-template](tofu/root-template):
+
+- `aws-network`: the fleet's VPC, public subnet, S3 gateway endpoint, and a
+  security group whose members reach each other while nothing comes in from
+  the internet.
+- `aws-node`: one Fedora instance from a looked-up AMI, an encrypted gp3
+  root volume and a separate encrypted gp3 data volume, an instance profile
+  for the node's Kache bucket when one is set, cloud-init with the fleet's
+  SSH public keys, and the optional bootstrap SSH rule.
+
+Not verified without a live AWS account: the AMI lookup, cloud-init on a
+booted instance, and the data volume's device name.
+
 ## Running it
 
-`keel-check` and `keel-onboard` run with the Python from Keel's pinned tools:
+`keel-check`, `keel-onboard`, and `keel-create` run with the Python from
+Keel's pinned tools:
 
 ```sh
 nix build .#keel-tools --out-link ~/.local/state/keel/tools
@@ -139,7 +193,7 @@ nix build .#keel-tools --out-link ~/.local/state/keel/tools
 `./link.py --keel` links them into `~/.local/bin` (the `keel-command` shim
 itself is not linked). Set `KEEL_TOOLS` to use a different tools build. The
 commands find `age`, `bws`, and `age-plugin-yubikey` on `PATH` first, then in
-the pinned tools, so a test can put a stub `bws` on `PATH`.
+the pinned tools, so a test can put a stub `bws` or `tofu` on `PATH`.
 
 `bws` 2.1.0 writes `~/.config/bws/state/<access-token-id>` by default. Keel
 runs it with a temporary config that sets `state_opt_out = "true"` on every
