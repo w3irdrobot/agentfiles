@@ -1,0 +1,42 @@
+---
+# dnf5 replaced dnf4 in Fedora 41; both spellings ship a -plugin-automatic
+# package and a dnf(-5)-automatic timer.
+- name: Select the automatic-updates package for this release
+  ansible.builtin.set_fact:
+    keel_automatic_package: >-
+      {{ 'dnf5-plugin-automatic'
+         if ansible_facts['distribution_major_version'] | int >= 41
+         else 'dnf-automatic' }}
+    keel_automatic_timer: >-
+      {{ 'dnf5-automatic.timer'
+         if ansible_facts['distribution_major_version'] | int >= 41
+         else 'dnf-automatic.timer' }}
+
+- name: Install automatic updates
+  ansible.builtin.package:
+    name: "{{ keel_automatic_package }}"
+    state: present
+
+# /etc/dnf/automatic.conf overrides the defaults shipped in
+# /usr/share/dnf5/dnf5-plugins/automatic.conf. The node installs updates on
+# its own and never reboots on its own; keel-verify reports a pending reboot.
+- name: Configure automatic updates
+  ansible.builtin.copy:
+    dest: /etc/dnf/automatic.conf
+    mode: "0644"
+    content: |
+      # Managed by Keel (the base role). Local edits will be overwritten.
+      [commands]
+      upgrade_type = default
+      download_updates = yes
+      apply_updates = yes
+      reboot = never
+
+      [emitters]
+      emit_via = stdio
+
+- name: Enable and start the automatic-updates timer
+  ansible.builtin.systemd_service:
+    name: "{{ keel_automatic_timer }}"
+    enabled: true
+    state: started

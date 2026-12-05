@@ -1,0 +1,20 @@
+---
+# keel-configure applies the roles the node selects, in a fixed order.
+# base, nix, runtime, git, and agentfiles always run; the agent tools come
+# from the node's tools list. Later tickets add a role directory and one line
+# here. The order mirrors the design: base before anything that needs a user,
+# agentfiles last.
+- name: Configure the node
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Fail when no roles were selected
+      ansible.builtin.fail:
+        msg: "no roles selected; keel-configure passes keel_roles"
+      when: keel_roles is not defined or keel_roles | length == 0
+
+    - name: Apply the selected roles
+      ansible.builtin.include_role:
+        name: "{{ item }}"
+      loop: "{{ keel_roles }}"

@@ -1,0 +1,5 @@
+# Keel roles share one variable prefix (keel_) because keel-configure
+# passes the same variables to every role; the per-role-prefix rule does
+# not apply here.
+skip_list:
+  - var-naming[no-role-prefix]

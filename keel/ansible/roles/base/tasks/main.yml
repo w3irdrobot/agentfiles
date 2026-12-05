@@ -1,0 +1,20 @@
+---
+- name: Create the execution user and authorize SSH keys
+  ansible.builtin.import_tasks: user.yml
+
+# The data volume is optional at role level; keel-configure passes
+# --data-device when there is a device to prepare.
+- name: Set up the data volume
+  ansible.builtin.import_tasks: disk.yml
+  when: keel_data_device | length > 0
+
+- name: Note that the data volume was skipped
+  ansible.builtin.debug:
+    msg: "keel_data_device is empty; skipping the data volume setup"
+  when: keel_data_device | length == 0
+
+- name: Install automatic OS updates
+  ansible.builtin.import_tasks: dnf_automatic.yml
+
+- name: Install Tailscale
+  ansible.builtin.import_tasks: tailscale.yml

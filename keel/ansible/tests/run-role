@@ -1,0 +1,126 @@
+#!/usr/bin/env bash
+# Apply a role to a throwaway Fedora container with systemd, twice, and fail
+# if the second run changes anything. Usage:
+#
+#   keel/ansible/tests/run-role <role>
+#
+# Every role with a test scenario (tests/<role>.yml) can be run this way.
+# The container is built from ./Containerfile on first use; set
+# KEEL_ROLE_TEST_REBUILD=1 to rebuild it. KEEL_ROLE_TEST_IMAGE overrides the
+# image name. ansible-playbook comes from KEEL_TOOLS, then PATH.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+usage() {
+	printf 'usage: %s <role>\n' "${0##*/}" >&2
+	exit 2
+}
+
+role="${1:-}"
+[[ $# -eq 1 ]] || usage
+if [[ ! "$role" =~ ^[a-z][a-z0-9-]*$ ]]; then
+	printf 'run-role: %q is not a role name\n' "$role" >&2
+	exit 2
+fi
+
+tests_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ansible_dir="$(cd "$tests_dir/.." && pwd)"
+scenario="$tests_dir/$role.yml"
+
+if [[ ! -d "$ansible_dir/roles/$role" ]]; then
+	printf 'run-role: no such role: %s (expected %s)\n' "$role" "$ansible_dir/roles/$role" >&2
+	exit 2
+fi
+if [[ ! -f "$scenario" ]]; then
+	printf 'run-role: role %s has no test scenario (expected %s)\n' "$role" "$scenario" >&2
+	exit 2
+fi
+if ! command -v podman >/dev/null; then
+	printf 'run-role: podman is required\n' >&2
+	exit 1
+fi
+
+image="${KEEL_ROLE_TEST_IMAGE:-localhost/keel-role-test:fedora-43}"
+container="keel-role-test-$role-$$"
+
+# Rootless podman here has no pasta, so rootless networking falls back to
+# slirp4netns; rootful podman needs no flag.
+network_args=()
+if [[ "$(id -u)" -ne 0 ]] && ! command -v pasta >/dev/null && command -v slirp4netns >/dev/null; then
+	network_args=(--network slirp4netns)
+fi
+
+work_dir="$(mktemp -d)"
+cleanup() {
+	podman rm -f "$container" >/dev/null 2>&1 || true
+	rm -rf "$work_dir"
+}
+trap cleanup EXIT
+printf '[defaults]\ninterpreter_python = auto_silent\n' > "$work_dir/ansible.cfg"
+
+if [[ "${KEEL_ROLE_TEST_REBUILD:-0}" == "1" ]] || ! podman image exists "$image"; then
+	podman build "${network_args[@]}" -t "$image" -f "$tests_dir/Containerfile" "$tests_dir"
+fi
+
+podman run -d --name "$container" --systemd=always "${network_args[@]}" "$image" >/dev/null
+
+# Wait for systemd to finish starting so the first ansible run doesn't race
+# service activation. 'degraded' still counts: the container has no hardware
+# to be happy about, and the role only needs local services.
+deadline=$((SECONDS + 60))
+while :; do
+	state="$(podman exec "$container" systemctl is-system-running 2>/dev/null || true)"
+	case "$state" in
+	running | degraded)
+		break
+		;;
+	esac
+	if ((SECONDS >= deadline)); then
+		printf 'run-role: systemd did not come up in the container (state: %s)\n' "${state:-unknown}" >&2
+		exit 1
+	fi
+	sleep 2
+done
+
+tools="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
+if [[ -x "$tools/bin/ansible-playbook" ]]; then
+	ansible_playbook="$tools/bin/ansible-playbook"
+elif command -v ansible-playbook >/dev/null; then
+	ansible_playbook="$(command -v ansible-playbook)"
+else
+	printf 'run-role: ansible-playbook not found; build the keel tools first\n' >&2
+	exit 1
+fi
+
+inventory="$container,"
+run_playbook() {
+	ANSIBLE_CONFIG="$work_dir/ansible.cfg" ANSIBLE_ROLES_PATH="$ansible_dir/roles" \
+		"$ansible_playbook" -i "$inventory" -c containers.podman.podman \
+		"$scenario" "$@"
+}
+
+printf '== first run: apply role %s ==\n' "$role"
+run_playbook
+
+printf '== second run: role %s must change nothing ==\n' "$role"
+second_output="$(run_playbook 2>&1)" || {
+	printf '%s\n' "$second_output"
+	printf 'run-role: second run failed\n' >&2
+	exit 1
+}
+printf '%s\n' "$second_output"
+
+changed="$(grep -oE 'changed=[0-9]+' <<<"$second_output" | tail -1 | cut -d= -f2)"
+if [[ -z "$changed" ]]; then
+	printf 'run-role: could not find the changed= count in the second run output\n' >&2
+	exit 1
+fi
+if [[ "$changed" != "0" ]]; then
+	printf 'run-role: second run changed %s task(s); the role is not idempotent\n' "$changed" >&2
+	exit 1
+fi
+
+printf 'run-role: %s is idempotent\n' "$role"

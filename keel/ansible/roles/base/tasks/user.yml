@@ -1,0 +1,30 @@
+---
+- name: Create the execution user
+  ansible.builtin.user:
+    name: "{{ keel_execution_user }}"
+    shell: /bin/bash
+    # Locked password; access is by SSH key only.
+    password: "!"
+    state: present
+
+- name: Read the execution user's group list
+  ansible.builtin.command: id -nG "{{ keel_execution_user }}"
+  register: keel_user_groups
+  changed_when: false
+
+- name: Keep the execution user out of wheel
+  ansible.builtin.command: gpasswd -d "{{ keel_execution_user }}" wheel
+  when: "'wheel' in keel_user_groups.stdout.split()"
+  changed_when: true
+
+- name: Authorize the fleet's root SSH key
+  ansible.posix.authorized_key:
+    user: root
+    key: "{{ keel_root_public_key }}"
+    state: present
+
+- name: Authorize the fleet's execution SSH key
+  ansible.posix.authorized_key:
+    user: "{{ keel_execution_user }}"
+    key: "{{ keel_execution_public_key }}"
+    state: present
