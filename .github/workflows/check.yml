@@ -15,6 +15,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # The Keel secrets tests use real age; bws is stubbed.
+      - name: Install age
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+
       - name: Tests
         run: python3 -m unittest discover -s tests -v
 

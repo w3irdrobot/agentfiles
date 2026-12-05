@@ -1,10 +1,12 @@
 """Entry point for Keel's Python commands; keel/bin/keel-* dispatches here."""
 
 import argparse
+import getpass
 from pathlib import Path
 import sys
 
 import fleet
+import fleet_secrets
 
 
 def check(argv):
@@ -27,8 +29,41 @@ def check(argv):
     return 0
 
 
+def read_token():
+    """Read a token without echo on a terminal, or from a pipe."""
+    if sys.stdin.isatty():
+        return getpass.getpass("Bitwarden machine token: ")
+    return sys.stdin.readline()
+
+
+def onboard(argv):
+    parser = argparse.ArgumentParser(
+        prog="keel-onboard",
+        description="Store this fleet's Bitwarden machine token encrypted to "
+                    "this machine's YubiKey, then prove it can fetch a secret.")
+    parser.add_argument("fleet_dir", type=Path,
+                        help="the fleet directory whose token to store")
+    parser.add_argument("--replace", action="store_true",
+                        help="replace a token that is already stored")
+    args = parser.parse_args(argv)
+
+    try:
+        fleet_secrets.onboard(
+            args.fleet_dir,
+            read_token=read_token,
+            replace=args.replace)
+    except fleet_secrets.SecretsError as error:
+        print(f"keel-onboard: {error}", file=sys.stderr)
+        return 1
+    except (EOFError, KeyboardInterrupt):
+        print("keel-onboard: no token read", file=sys.stderr)
+        return 1
+    return 0
+
+
 COMMANDS = {
     "keel-check": check,
+    "keel-onboard": onboard,
 }
 
 
