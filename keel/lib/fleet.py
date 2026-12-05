@@ -507,3 +507,35 @@ def validate_fleet_dir(fleet_dir):
                                 f"more than one node file ({listing})")
 
     return Report(problems, len(node_files))
+
+
+def load_fleet(fleet_dir):
+    """Load a fleet directory that passed validation.
+
+    Returns (fleet, nodes): the parsed fleet.yaml mapping, and the node
+    files keyed by node name with the fleet's defaults applied. Validation
+    already ran by the time this is called, so a problem here means the
+    files changed underneath us; it raises ValueError rather than returning
+    partial data.
+    """
+    fleet_dir = Path(fleet_dir)
+    problems = []
+    fleet = _load_yaml(fleet_dir / "fleet.yaml", problems)
+    defaults = {}
+    if isinstance(fleet, dict):
+        raw_defaults = fleet.get("defaults")
+        if isinstance(raw_defaults, dict):
+            defaults = raw_defaults
+
+    nodes = {}
+    nodes_dir = fleet_dir / "nodes"
+    for node_path in sorted(nodes_dir.iterdir()):
+        if node_path.suffix not in (".yaml", ".yml") or not node_path.is_file():
+            continue
+        raw = _load_yaml(node_path, problems)
+        if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
+            continue
+        nodes[raw["name"]] = {**defaults, **raw}
+    if problems:
+        raise ValueError("; ".join(problems))
+    return fleet, nodes

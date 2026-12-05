@@ -3,8 +3,9 @@
 Keel stands up coding nodes: create the machine, install the same tools on it
 every time, and say what's left to log into. It's built in stages; see
 [the design](../docs/designs/keel/design.md). Today it ships `keel-check`, the
-validator later commands build on, and `keel-onboard`, which stores a fleet's
-Bitwarden token on this machine.
+validator later commands build on, `keel-onboard`, which stores a fleet's
+Bitwarden token on this machine, and `keel-configure`, which applies the
+Ansible roles.
 
 ## keel-check
 
@@ -70,6 +71,52 @@ Rules worth knowing:
   Bitwarden and reach Keel by name, never by value.
 - Node names must match their file name and be unique; SSH key material is
   parsed, not just eyeballed.
+
+## keel-configure
+
+```sh
+keel-configure <fleet directory> <node> [--role <name>] [--data-device <device>]
+```
+
+Validates the fleet, then connects to the node and applies its roles with
+Ansible. Roles live in `keel/ansible/roles/`; each selected role must have a
+directory there or nothing runs. The roles every node gets, in order:
+`base`, `nix`, `runtime`, `git`, then the agent-tool roles the node's `tools`
+select (`codex`, `claude`, `agy`, `maple`, `paseo`), then `agentfiles`.
+`--role <name>` limits the run to one of those roles.
+
+Only `provider: adopt` nodes are supported so far; created nodes get their
+address from Keel's OpenTofu state, which lands later. The inventory uses
+`adopt.address` and `adopt.user` (default `root`), with the node's
+`role` from the node file. The fleet's SSH keys are not used for the
+connection — your own SSH setup is. The keys in `fleet.yaml` are installed on
+the node by the `base` role.
+
+`--data-device` names the block device for the node's Btrfs data volume
+(for example `/dev/sdb`). Without it the `base` role skips the data volume
+setup, and you see a note saying so. With it, the role formats the device as
+Btrfs only when it has no filesystem, creates the `projects`, `cache`,
+`cargo`, `nix`, and `containers` subvolumes, and mounts them as on
+`agent-node`.
+
+Secrets come from the fleet's `secrets` list, decrypted with one touch at
+the start of the run and passed to Ansible as `KEEL_SECRET_<NAME>`
+environment variables (names upper-cased, non-alphanumerics become `_`).
+Values never appear in the command line, and roles must use `no_log: true`
+on tasks that handle them. Created nodes will pass their data device from
+OpenTofu state instead of `--data-device`.
+
+### The base role and the role tests
+
+`keel/ansible/roles/base` sets up the execution user (no sudo), the SSH
+keys from `fleet.yaml`, the data volume, `dnf-automatic` (installs updates,
+never reboots), and Tailscale (installed and enabled, not logged in).
+
+`keel/ansible/tests/run-role <role>` runs a role against a throwaway Fedora
+container with systemd under Podman, applies it twice, and fails if the
+second run changes anything. It needs podman; the image is built from
+`keel/ansible/tests/Containerfile` on first use. CI runs it for every role
+that has a scenario.
 
 ## keel-onboard
 
