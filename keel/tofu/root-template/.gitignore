@@ -1,0 +1,4 @@
+# Generated fleet root: keep the encrypted state file and the provider lock
+# file in the repository (D-004); keep tofu's own scratch out of it.
+/.terraform/
+*.tfplan
