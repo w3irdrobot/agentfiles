@@ -217,6 +217,30 @@ tools: [codex]
         problems = self.check_fails("different provider", nodes={"builder-1.yaml": node})
         self.assertTrue(any("proxmox" in p for p in problems))
 
+    def test_aws_data_gb_may_not_be_zero(self):
+        # D-008: every created node has a data volume, so zero is not a size.
+        node = AWS_NODE.replace("data_gb: 500", "data_gb: 0")
+        problems = self.check_fails("aws.data_gb", nodes={"builder-1.yaml": node})
+        self.assertTrue(any("nodes/builder-1.yaml" in p for p in problems))
+
+    def test_proxmox_data_gb_may_not_be_zero(self):
+        node = """\
+name: builder-1
+provider: proxmox
+os: fedora
+role: builder
+proxmox:
+  node: pve
+  storage: local-lvm
+  cores: 8
+  memory_mb: 32768
+  root_gb: 40
+  data_gb: 0
+tools: [codex]
+"""
+        problems = self.check_fails("proxmox.data_gb", nodes={"builder-1.yaml": node})
+        self.assertTrue(any("nodes/builder-1.yaml" in p for p in problems))
+
     def test_node_name_must_match_the_file(self):
         node = AWS_NODE.replace("name: builder-1", "name: other-name")
         self.check_fails("other-name", nodes={"builder-1.yaml": node})
