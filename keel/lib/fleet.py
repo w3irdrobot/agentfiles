@@ -323,7 +323,8 @@ def _check_aws(block, file, problems):
     _string(block.get("region"), file, "aws.region", problems)
     _string(block.get("instance_type"), file, "aws.instance_type", problems)
     _count(block.get("root_gb"), file, "aws.root_gb", problems, 1)
-    _count(block.get("data_gb"), file, "aws.data_gb", problems, 0)
+    # D-008: every created node has a data volume, so zero is not a size.
+    _count(block.get("data_gb"), file, "aws.data_gb", problems, 1)
 
 
 def _check_proxmox(block, file, problems):
@@ -334,7 +335,8 @@ def _check_proxmox(block, file, problems):
     _count(block.get("cores"), file, "proxmox.cores", problems, 1)
     _count(block.get("memory_mb"), file, "proxmox.memory_mb", problems, 512)
     _count(block.get("root_gb"), file, "proxmox.root_gb", problems, 1)
-    _count(block.get("data_gb"), file, "proxmox.data_gb", problems, 0)
+    # D-008: every created node has a data volume, so zero is not a size.
+    _count(block.get("data_gb"), file, "proxmox.data_gb", problems, 1)
 
 
 def _check_adopt(block, file, problems):

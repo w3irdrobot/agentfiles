@@ -5,6 +5,7 @@ import getpass
 from pathlib import Path
 import sys
 
+import create
 import fleet
 import fleet_secrets
 
@@ -61,9 +62,29 @@ def onboard(argv):
     return 0
 
 
+def create_command(argv):
+    parser = argparse.ArgumentParser(
+        prog="keel-create",
+        description="Turn an aws node file into OpenTofu input, show the "
+                    "plan, and apply it on confirmation, leaving encrypted "
+                    "state in the fleet directory.")
+    parser.add_argument("fleet_dir", type=Path,
+                        help="the fleet directory to create the node in")
+    parser.add_argument("node",
+                        help="the node to create, by node file name")
+    args = parser.parse_args(argv)
+
+    try:
+        return create.create(args.fleet_dir, args.node)
+    except (create.CreateError, fleet_secrets.SecretsError) as error:
+        print(f"keel-create: {error}", file=sys.stderr)
+        return 1
+
+
 COMMANDS = {
     "keel-check": check,
     "keel-onboard": onboard,
+    "keel-create": create_command,
 }
 
 
