@@ -320,8 +320,8 @@ class OriginCheckTests(unittest.TestCase):
         root = Path(temporary.name)
         self.origin = root / "origin.git"
         self.repo = root / "repo"
-        (self.repo).parent.mkdir(parents=True, exist_ok=True)
-        (self.repo).mkdir()
+        self.repo.parent.mkdir(parents=True, exist_ok=True)
+        self.repo.mkdir()
         (self.repo / "file").write_text("hello\n", encoding="utf-8")
         for arguments in (
             ["git", "init", "--bare", "--quiet", str(self.origin)],

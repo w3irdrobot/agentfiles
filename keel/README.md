@@ -156,9 +156,10 @@ tfvars file, or an argument — and no secret is a module input or output.
 
 The node comes up with port 22 open to this machine's current public IPv4
 address only (detected at run time; set `KEEL_PUBLIC_IP` to skip the
-lookup — the bootstrap rule needs IPv4), recorded in `<fleet>/tofu/bootstrap.json`. `keel-configure`, once built,
-will clear the node's entry when it answers over the tailnet, and the rule
-disappears from the next plan ([D-009](../docs/designs/keel/decisions.md)).
+lookup — the bootstrap rule needs IPv4), recorded in
+`<fleet>/tofu/bootstrap.json`. `keel-configure`, once built, will clear the
+node's entry when it answers over the tailnet, and the rule disappears from
+the next plan ([D-009](../docs/designs/keel/decisions.md)).
 
 The root's modules come from the agentfiles origin, pinned to the pushed
 revision of the checkout `keel-create` runs from, so the fleet repository
