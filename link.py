@@ -264,6 +264,9 @@ def sync(argv):
                 if moved:
                     # Rerun the code just pulled; it may link or build differently.
                     os.environ[PULLED_VARIABLE] = commit
+                    # exec drops anything still buffered, such as the pull's report
+                    # when output is piped.
+                    sys.stdout.flush()
                     os.execv(sys.executable, [sys.executable, sys.argv[0], *argv])
         build_tools(home)
         link_all(home, linked_tools(home), capstan=True)
