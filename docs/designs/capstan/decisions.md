@@ -222,6 +222,8 @@ over checking `6.1-sol` pricing on 2026-12-03.
 
 Accepted: by 2026-12-03
 
+Superseded by: [D-029](#d-029--plain-worktrees-for-every-repo-node-setup-in-nodemd)
+
 **Choice:** `capstan-dispatch` uses a repo's own workspace setup through an
 adapter hook. Without one it creates a plain Paseo worktree
 with `isolation="worktree"`. Workers run unattended inside those isolated
@@ -516,3 +518,22 @@ and the decision log says why; those are what a later reader needs.
 **Tradeoff:** Reading how a feature was built means going to Git history or
 the PR, and the follow-up change is one more PR per feature.
 
+## D-029 — Plain worktrees for every repo; node setup in `node.md`
+
+Accepted: 2026-12-04, by Alex.
+
+**Choice:** `capstan-dispatch` gives every repo a plain Paseo worktree under the
+host's `checkout_root`, and workers run unattended inside those worktrees
+under the harness's gates, as before. Capstan has no workspace adapters and no
+`~/.config/capstan/workspaces.yaml`. Anything a repo needs on a node beyond a
+checkout, such as a repo's own workspace tooling, is that node's setup and goes
+in its `node.md`, which is set up along with the node.
+
+**Why:** Builder nodes serve specific purposes, and each one's `node.md`
+already carries what agents there need to know. An adapter in Capstan
+duplicated that, only worked on the node it was written for, and pinned
+placements to that node.
+
+**Tradeoff:** Capstan won't prepare a repo's own workspace on its own. A worker
+on a repo that needs one relies on the node's guidance to set it up inside its
+worktree.
