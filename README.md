@@ -106,6 +106,20 @@ deploying, start a fresh session in each tool and confirm the instructions and
 skills loaded. In Paseo, check the skill suggestions in the composer for each
 provider you use. In standalone Claude Code, use `/context` and `/skills`.
 
+## Skills waiting to be retired
+
+These still work and are still linked. Delete each group once its condition is
+met, then remove the dangling links by hand.
+
+- `design-workflow` and `program-pm`: replaced by
+  [Capstan](docs/designs/capstan/design.md). They go when the long-running
+  designs on `agent-node` that use them finish.
+- `setup-execution-node`, `provision-execution-node`, `configure-node-runtime`,
+  `configure-node-git`, `install-codex`, `install-claude-code`,
+  `install-maple-agent`, and `deploy-agent-config`, with the node contract and
+  `SETUP.md`: replaced by [Keel](docs/designs/keel/design.md). They go once Keel
+  has built its first real node end to end.
+
 ## Worker-node tooling
 
 - [docs/node-build-metrics.md](docs/node-build-metrics.md): node-cleanup reports
