@@ -1,0 +1,6 @@
+---
+# Throwaway fleet keys and execution user for the base role container test.
+# Loaded by both tests/base.yml and the verify pass in run-role.
+keel_execution_user: w3irdrobot
+keel_root_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKynvMoNdUKv+6iPMbMm7Bs8WxC3MoVk8P2XfUJyG5sr keel-example-root"
+keel_execution_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIASPNPn5kCKNgHZOJcnPITkSfaN5IyCPEPRpxNLbOXau keel-example-execution"

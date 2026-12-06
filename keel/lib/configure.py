@@ -65,7 +65,7 @@ def _secret_env(secrets):
     return env
 
 
-def _node_connection(node):
+def node_connection(node, *, command="keel-configure"):
     """How to reach the node. Returns (host, user)."""
     provider = node.get("provider")
     if provider == "adopt":
@@ -78,12 +78,12 @@ def _node_connection(node):
         return host, user
     raise ConfigureError(
         f"node {node.get('name')!r} has provider {provider!r}: addresses of "
-        "created nodes come from OpenTofu output, which keel-configure "
-        "does not read yet (ticket 014); only provider 'adopt' can be "
-        "configured today")
+        f"created nodes come from OpenTofu output, which {command} "
+        "does not read yet (ticket 014); only provider 'adopt' is "
+        "supported today")
 
 
-def _inventory(node_name, host, user):
+def inventory(node_name, host, user):
     connection = {
         "ansible_host": host,
         "ansible_user": user,
@@ -189,7 +189,7 @@ def configure(argv):
         return 1
 
     try:
-        host, user = _node_connection(node)
+        host, user = node_connection(node)
     except ConfigureError as error:
         print(f"keel-configure: {error}", file=sys.stderr)
         return 1
@@ -206,7 +206,7 @@ def configure(argv):
         "keel_data_device": args.data_device or "",
         "keel_roles": selected,
     }
-    inventory = _inventory(args.node, host, user)
+    node_inventory = inventory(args.node, host, user)
 
     try:
         secrets = fleet_secrets.unlock(args.fleet_dir)
@@ -217,7 +217,7 @@ def configure(argv):
         return 1
 
     try:
-        return _run_playbook(ansible_playbook, inventory, extra_vars,
+        return _run_playbook(ansible_playbook, node_inventory, extra_vars,
                              secret_env)
     except ConfigureError as error:
         print(f"keel-configure: {error}", file=sys.stderr)

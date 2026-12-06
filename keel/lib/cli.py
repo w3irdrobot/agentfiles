@@ -9,6 +9,7 @@ import configure
 import create
 import fleet
 import fleet_secrets
+import verify
 
 
 def check(argv):
@@ -87,6 +88,7 @@ COMMANDS = {
     "keel-configure": configure.configure,
     "keel-create": create_command,
     "keel-onboard": onboard,
+    "keel-verify": verify.verify,
 }
 
 

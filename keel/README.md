@@ -5,8 +5,9 @@ every time, and say what's left to log into. It's built in stages; see
 [the design](../docs/designs/keel/design.md). Today it ships `keel-check`, the
 validator later commands build on; `keel-onboard`, which stores a fleet's
 Bitwarden token on this machine; `keel-create`, which plans AWS and Proxmox
-nodes with OpenTofu and applies on confirmation; and `keel-configure`, which
-applies a node's Ansible roles.
+nodes with OpenTofu and applies on confirmation; `keel-configure`, which
+applies a node's Ansible roles; and `keel-verify`, which checks a node's roles,
+reboot status, and remaining manual steps.
 
 ## keel-check
 
@@ -116,10 +117,28 @@ keys from `fleet.yaml`, the data volume, `dnf-automatic` (installs updates,
 never reboots), and Tailscale (installed and enabled, not logged in).
 
 `keel/ansible/tests/run-role <role>` runs a role against a throwaway Fedora
-container with systemd under Podman, applies it twice, and fails if the
-second run changes anything. It needs podman; the image is built from
+container with systemd under Podman, applies it twice, fails if the second run
+changes anything, and runs the role's `tasks/verify.yml` requiring zero
+changes. It needs podman; the image is built from
 `keel/ansible/tests/Containerfile` on first use. CI runs it for every role
 that has a scenario.
+
+## keel-verify
+
+```sh
+keel-verify <fleet directory> <node> [--role <name>] [--data-device <device>]
+```
+
+Runs each selected role's read-only `tasks/verify.yml` and any manual-step
+checks declared in `keel.yml`, without changing anything on the node or
+unlocking Bitwarden secrets. Reports a per-role result (`verified`, `failed`
+with the failing check and message, or `awaiting <step>`), whether a reboot is
+pending ([D-011](../docs/designs/keel/decisions.md)), and the remaining manual
+steps with the node's name and the exact command or page to use. Exits non-zero
+if any role's check fails or if the verify run reports any changed tasks.
+
+See [keel/ansible/README.md](ansible/README.md) for the role verification and
+`keel.yml` contract.
 
 ## keel-onboard
 
@@ -276,8 +295,8 @@ on a booted VM, and the guest disk path remain unverified.
 
 ## Running it
 
-`keel-check`, `keel-onboard`, `keel-create`, and `keel-configure` run with
-the Python from Keel's pinned tools:
+`keel-check`, `keel-onboard`, `keel-create`, `keel-configure`, and
+`keel-verify` run with the Python from Keel's pinned tools:
 
 ```sh
 nix build .#keel-tools --out-link ~/.local/state/keel/tools

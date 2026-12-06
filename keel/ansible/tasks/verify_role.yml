@@ -1,0 +1,33 @@
+---
+# Run one role's tasks/verify.yml and capture any failing check without
+# aborting the remaining roles. Included in a loop by verify.yml.
+- name: Verify role {{ keel_verify_role }}
+  block:
+    - name: Run verification tasks for {{ keel_verify_role }}
+      ansible.builtin.include_role:
+        name: "{{ keel_verify_role }}"
+        tasks_from: verify.yml
+  rescue:
+    - name: Extract the failed check details for {{ keel_verify_role }}
+      ansible.builtin.set_fact:
+        keel_verify_failed_entry: >-
+          {{ keel_failed_items[0]
+             if keel_failed_items | length > 0
+             else ansible_failed_result }}
+      vars:
+        keel_failed_items: >-
+          {{ ansible_failed_result.results | default([])
+             | selectattr('failed', 'defined')
+             | selectattr('failed') | list }}
+
+    - name: Record verification failure for {{ keel_verify_role }}
+      ansible.builtin.set_fact:
+        keel_verify_failures: >-
+          {{ keel_verify_failures | combine({
+               keel_verify_role: {
+                 'task': ansible_failed_task.name | default(''),
+                 'msg': keel_verify_failed_entry.msg | default(''),
+                 'stderr': keel_verify_failed_entry.stderr | default(''),
+                 'stdout': keel_verify_failed_entry.stdout | default(''),
+               }
+             }) }}

@@ -1,0 +1,191 @@
+---
+# Read-only checks for the Btrfs data volume, its top-level mount, and each
+# subvolume mount and owner. Imported by verify.yml when keel_data_device is
+# non-empty.
+
+- name: Check that the data device exists
+  ansible.builtin.stat:
+    path: "{{ keel_data_device }}"
+  register: keel_verify_device_stat
+
+- name: Assert the data device exists
+  ansible.builtin.assert:
+    that:
+      - keel_verify_device_stat.stat.exists
+    fail_msg: "data device {{ keel_data_device }} does not exist"
+
+- name: Probe the data device filesystem type
+  ansible.builtin.command:
+    argv:
+      - blkid
+      - -s
+      - TYPE
+      - -o
+      - value
+      - "{{ keel_data_device }}"
+  register: keel_verify_device_type
+  changed_when: false
+  failed_when: false
+
+- name: Assert the data device holds a Btrfs filesystem
+  ansible.builtin.assert:
+    that:
+      - keel_verify_device_type.rc == 0
+      - keel_verify_device_type.stdout | trim == 'btrfs'
+    fail_msg: >-
+      data device {{ keel_data_device }} does not hold a btrfs filesystem
+      (found: {{ keel_verify_device_type.stdout | trim or 'none' }})
+
+- name: Read the data device UUID
+  ansible.builtin.command:
+    argv:
+      - blkid
+      - -s
+      - UUID
+      - -o
+      - value
+      - "{{ keel_data_device }}"
+  register: keel_verify_device_uuid
+  changed_when: false
+  failed_when: false
+
+- name: Assert the data device has a UUID
+  ansible.builtin.assert:
+    that:
+      - keel_verify_device_uuid.rc == 0
+      - keel_verify_device_uuid.stdout | trim != ''
+    fail_msg: "could not read UUID for data device {{ keel_data_device }}"
+
+- name: Record the expected data device UUID
+  ansible.builtin.set_fact:
+    keel_verify_data_uuid: "{{ keel_verify_device_uuid.stdout | trim }}"
+
+- name: Inspect the top-level data mount
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -J
+      - --mountpoint
+      - "{{ keel_data_top_mount }}"
+      - -o
+      - FSTYPE,UUID,OPTIONS
+  register: keel_verify_top_mount
+  changed_when: false
+  failed_when: false
+
+- name: Assert the top-level data volume is mounted
+  ansible.builtin.assert:
+    that:
+      - keel_verify_top_mount.rc == 0
+    fail_msg: "data volume top level is not mounted at {{ keel_data_top_mount }}"
+
+- name: Parse the top-level mount details
+  ansible.builtin.set_fact:
+    keel_verify_top_fs: "{{ (keel_verify_top_mount.stdout | from_json).filesystems[0] }}"
+
+- name: Assert the top-level mount is the Btrfs root of the data device
+  ansible.builtin.assert:
+    that:
+      - keel_verify_top_fs.fstype == 'btrfs'
+      - keel_verify_top_fs.uuid == keel_verify_data_uuid
+      - "'subvolid=5' in keel_verify_top_fs.options.split(',')
+         or 'subvol=/' in keel_verify_top_fs.options.split(',')"
+    fail_msg: >-
+      {{ keel_data_top_mount }} is not mounted as subvolid=5 of
+      {{ keel_data_device }} (UUID {{ keel_verify_data_uuid }})
+
+- name: List Btrfs subvolumes on the data volume
+  ansible.builtin.command:
+    argv:
+      - btrfs
+      - subvolume
+      - list
+      - "{{ keel_data_top_mount }}"
+  register: keel_verify_subvol_list
+  changed_when: false
+  failed_when: false
+
+- name: Assert Btrfs subvolumes can be listed
+  ansible.builtin.assert:
+    that:
+      - keel_verify_subvol_list.rc == 0
+    fail_msg: "could not list Btrfs subvolumes under {{ keel_data_top_mount }}"
+
+- name: Extract Btrfs subvolume names
+  ansible.builtin.set_fact:
+    keel_verify_subvol_names: >-
+      {{ keel_verify_subvol_list.stdout_lines
+         | map('regex_replace', '^.* path ', '')
+         | map('trim') | list }}
+
+- name: Assert every expected subvolume exists
+  ansible.builtin.assert:
+    that:
+      - subvolume.name in keel_verify_subvol_names
+    fail_msg: >-
+      Btrfs subvolume {{ subvolume.name }} is missing from
+      {{ keel_data_top_mount }}
+  loop: "{{ keel_subvolumes }}"
+  loop_control:
+    loop_var: subvolume
+    label: "{{ subvolume.name }}"
+
+- name: Inspect each subvolume mount
+  ansible.builtin.command:
+    argv:
+      - findmnt
+      - -J
+      - --mountpoint
+      - "{{ subvolume.path }}"
+      - -o
+      - FSTYPE,UUID,OPTIONS
+  register: keel_verify_subvol_mounts
+  changed_when: false
+  failed_when: false
+  loop: "{{ keel_subvolumes }}"
+  loop_control:
+    loop_var: subvolume
+    label: "{{ subvolume.path }}"
+
+- name: Assert each subvolume is mounted from the data device
+  ansible.builtin.assert:
+    that:
+      - mount_check.rc == 0
+      - mount_fs.fstype == 'btrfs'
+      - mount_fs.uuid == keel_verify_data_uuid
+      - "('subvol=/' ~ mount_check.subvolume.name) in mount_fs.options.split(',')"
+    fail_msg: >-
+      subvolume {{ mount_check.subvolume.name }} is not mounted at
+      {{ mount_check.subvolume.path }} from {{ keel_data_device }}
+  vars:
+    mount_fs: >-
+      {{ ((mount_check.stdout | from_json).filesystems[0])
+         if mount_check.rc == 0 else {'fstype': '', 'uuid': '', 'options': ''} }}
+  loop: "{{ keel_verify_subvol_mounts.results }}"
+  loop_control:
+    loop_var: mount_check
+    label: "{{ mount_check.subvolume.path }}"
+
+- name: Check ownership of user-owned subvolumes
+  ansible.builtin.stat:
+    path: "{{ subvolume.path }}"
+  register: keel_verify_subvol_owners
+  loop: "{{ keel_subvolumes | selectattr('owner') | list }}"
+  loop_control:
+    loop_var: subvolume
+    label: "{{ subvolume.path }}"
+
+- name: Assert user-owned subvolumes belong to the execution user
+  ansible.builtin.assert:
+    that:
+      - owner_check.stat.exists
+      - owner_check.stat.isdir
+      - owner_check.stat.pw_name == keel_execution_user
+      - owner_check.stat.gr_name == keel_execution_user
+    fail_msg: >-
+      {{ owner_check.subvolume.path }} must be owned by
+      {{ keel_execution_user }}:{{ keel_execution_user }}
+  loop: "{{ keel_verify_subvol_owners.results }}"
+  loop_control:
+    loop_var: owner_check
+    label: "{{ owner_check.subvolume.path }}"

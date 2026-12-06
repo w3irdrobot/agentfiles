@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Apply a role to a throwaway Fedora container with systemd, twice, and fail
-# if the second run changes anything. Usage:
+# Apply a role to a throwaway Fedora container with systemd, twice, fail if the
+# second run changes anything, and run the role's tasks/verify.yml requiring
+# zero changes. Usage:
 #
 #   keel/ansible/tests/run-role <role>
 #
@@ -83,22 +84,38 @@ wait_for_systemd() {
 }
 
 run_playbook() {
-	local ansible_playbook="$1" ansible_dir="$2" scenario="$3"
+	local ansible_playbook="$1" ansible_dir="$2" playbook="$3"
+	shift 3
 	ANSIBLE_CONFIG="$work_dir/ansible.cfg" ANSIBLE_ROLES_PATH="$ansible_dir/roles" \
 		"$ansible_playbook" -i "$container," -c containers.podman.podman \
-		"$scenario"
+		"$@" "$playbook"
+}
+
+write_verify_playbook() {
+	local role="$1" path="$2"
+	cat >"$path" <<EOF
+---
+- name: Verify role $role
+  hosts: all
+  gather_facts: true
+  tasks:
+    - name: Run verification checks for $role
+      ansible.builtin.include_role:
+        name: $role
+        tasks_from: verify.yml
+EOF
 }
 
 # Fail unless the play recap in the given output reports no changes.
 require_no_changes() {
-	local output="$1"
+	local output="$1" label="$2" reason="$3"
 	local changed
 	changed="$(grep -oE 'changed=[0-9]+' <<<"$output" | tail -1 | cut -d= -f2 || true)"
 	if [[ -z "$changed" ]]; then
-		fail 'could not find the changed= count in the second run output'
+		fail "could not find the changed= count in the $label output"
 	fi
 	if [[ "$changed" != "0" ]]; then
-		fail "second run changed $changed task(s); the role is not idempotent"
+		fail "$label changed $changed task(s); $reason"
 	fi
 }
 
@@ -144,9 +161,28 @@ main() {
 		fail 'second run failed'
 	}
 	printf '%s\n' "$second_output"
-	require_no_changes "$second_output"
+	require_no_changes "$second_output" 'second run' 'the role is not idempotent'
 
-	printf 'run-role: %s is idempotent\n' "$role"
+	if [[ -f "$ansible_dir/roles/$role/tasks/verify.yml" ]]; then
+		printf '== verify run: role %s checks must pass and change nothing ==\n' "$role"
+		local verify_playbook="$work_dir/verify.yml"
+		write_verify_playbook "$role" "$verify_playbook"
+		local verify_args=()
+		local vars_file="$tests_dir/$role.vars.yml"
+		if [[ -f "$vars_file" ]]; then
+			verify_args=(-e "@$vars_file")
+		fi
+		local verify_output
+		verify_output="$(run_playbook "$ansible_playbook" "$ansible_dir" "$verify_playbook" "${verify_args[@]}" 2>&1)" || {
+			printf '%s\n' "$verify_output"
+			fail 'verify run failed'
+		}
+		printf '%s\n' "$verify_output"
+		require_no_changes "$verify_output" 'verify run' 'checks must be read-only'
+		printf 'run-role: %s is idempotent and verified\n' "$role"
+	else
+		printf 'run-role: %s is idempotent\n' "$role"
+	fi
 }
 
 main "$@"

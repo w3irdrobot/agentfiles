@@ -1,0 +1,6 @@
+---
+manual_steps:
+  - name: tailscale-login
+    description: Join {node} to the tailnet and open the login link it prints
+    command: ssh root@{host} tailscale up
+    check: tailscale status --peers=false

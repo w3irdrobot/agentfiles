@@ -1,0 +1,251 @@
+---
+# Read-only verification checks for the base role. Every task must leave the
+# node untouched (changed=0) and fail with a clear message naming what is
+# broken. Mount checks run only when keel_data_device is set, matching main.yml.
+
+# Check reboot-pending first so keel-verify still reports it if a later check
+# fails. A pending reboot is a normal state under D-011, not a failed check.
+- name: Check whether a reboot is pending
+  ansible.builtin.command:
+    argv:
+      - dnf
+      - -q
+      - "--disablerepo=*"
+      - needs-restarting
+      - -r
+  register: keel_verify_reboot
+  changed_when: false
+  failed_when: false
+
+- name: Assert reboot-pending check succeeded
+  ansible.builtin.assert:
+    that:
+      - keel_verify_reboot.rc in [0, 1]
+    fail_msg: >-
+      could not check whether a reboot is pending
+      (dnf needs-restarting exited {{ keel_verify_reboot.rc }})
+
+- name: Record reboot-pending status
+  ansible.builtin.set_fact:
+    keel_reboot_pending: "{{ keel_verify_reboot.rc == 1 }}"
+    keel_reboot_reason: >-
+      {{ (keel_verify_reboot.stdout | trim)
+         if keel_verify_reboot.rc == 1 else '' }}
+
+# Execution user and fleet SSH keys.
+- name: Check the execution user exists
+  ansible.builtin.command:
+    argv:
+      - id
+      - "{{ keel_execution_user }}"
+  register: keel_verify_user
+  changed_when: false
+  failed_when: false
+
+- name: Assert the execution user exists
+  ansible.builtin.assert:
+    that:
+      - keel_verify_user.rc == 0
+    fail_msg: "execution user {{ keel_execution_user }} does not exist"
+
+- name: Read the execution user's groups
+  ansible.builtin.command:
+    argv:
+      - id
+      - -nG
+      - "{{ keel_execution_user }}"
+  register: keel_verify_groups
+  changed_when: false
+
+- name: Assert the execution user is not in wheel
+  ansible.builtin.assert:
+    that:
+      - "'wheel' not in keel_verify_groups.stdout.split()"
+    fail_msg: "execution user {{ keel_execution_user }} is in the wheel group"
+
+- name: Check root authorized_keys exists
+  ansible.builtin.stat:
+    path: /root/.ssh/authorized_keys
+  register: keel_verify_root_keys_stat
+  when: keel_root_public_key is defined
+
+- name: Assert root authorized_keys exists
+  ansible.builtin.assert:
+    that:
+      - keel_verify_root_keys_stat.stat.exists
+    fail_msg: "/root/.ssh/authorized_keys is missing"
+  when: keel_root_public_key is defined
+
+- name: Read root authorized_keys
+  ansible.builtin.slurp:
+    src: /root/.ssh/authorized_keys
+  register: keel_verify_root_keys
+  when: keel_root_public_key is defined
+
+- name: Assert the fleet root SSH key is authorized
+  ansible.builtin.assert:
+    that:
+      - keel_root_public_key in (keel_verify_root_keys.content | b64decode).splitlines()
+    fail_msg: "fleet root SSH public key is missing from /root/.ssh/authorized_keys"
+  when: keel_root_public_key is defined
+
+- name: Check execution user authorized_keys exists
+  ansible.builtin.stat:
+    path: "{{ keel_execution_user_home }}/.ssh/authorized_keys"
+  register: keel_verify_exec_keys_stat
+  when: keel_execution_public_key is defined
+
+- name: Assert execution user authorized_keys exists
+  ansible.builtin.assert:
+    that:
+      - keel_verify_exec_keys_stat.stat.exists
+    fail_msg: "{{ keel_execution_user_home }}/.ssh/authorized_keys is missing"
+  when: keel_execution_public_key is defined
+
+- name: Read execution user authorized_keys
+  ansible.builtin.slurp:
+    src: "{{ keel_execution_user_home }}/.ssh/authorized_keys"
+  register: keel_verify_exec_keys
+  when: keel_execution_public_key is defined
+
+- name: Assert the fleet execution SSH key is authorized
+  ansible.builtin.assert:
+    that:
+      - keel_execution_public_key in (keel_verify_exec_keys.content | b64decode).splitlines()
+    fail_msg: >-
+      fleet execution SSH public key is missing from
+      {{ keel_execution_user_home }}/.ssh/authorized_keys
+  when: keel_execution_public_key is defined
+
+# Data volume mounts and subvolumes (skipped when keel_data_device is empty).
+- name: Verify the data volume mounts and subvolumes
+  ansible.builtin.import_tasks: verify_disk.yml
+  when: keel_data_device | length > 0
+
+# Packages, automatic OS updates, and Tailscale service.
+- name: Select the automatic-updates package and timer for this release
+  ansible.builtin.set_fact:
+    keel_automatic_package: >-
+      {{ 'dnf5-plugin-automatic' if keel_uses_dnf5 else 'dnf-automatic' }}
+    keel_automatic_timer: >-
+      {{ 'dnf5-automatic.timer' if keel_uses_dnf5 else 'dnf-automatic.timer' }}
+  vars:
+    keel_first_dnf5_release: 41
+    keel_uses_dnf5: >-
+      {{ ansible_facts['distribution_major_version'] | int
+         >= keel_first_dnf5_release }}
+
+- name: Gather installed package facts
+  ansible.builtin.package_facts:
+    manager: rpm
+
+- name: Assert the automatic-updates package is installed
+  ansible.builtin.assert:
+    that:
+      - keel_automatic_package in ansible_facts.packages
+    fail_msg: "package {{ keel_automatic_package }} is not installed"
+
+- name: Check /etc/dnf/automatic.conf exists
+  ansible.builtin.stat:
+    path: /etc/dnf/automatic.conf
+  register: keel_verify_automatic_stat
+
+- name: Assert /etc/dnf/automatic.conf exists
+  ansible.builtin.assert:
+    that:
+      - keel_verify_automatic_stat.stat.exists
+    fail_msg: "/etc/dnf/automatic.conf is missing"
+
+- name: Read /etc/dnf/automatic.conf
+  ansible.builtin.slurp:
+    src: /etc/dnf/automatic.conf
+  register: keel_verify_automatic_conf
+
+- name: Parse /etc/dnf/automatic.conf lines
+  ansible.builtin.set_fact:
+    keel_verify_automatic_lines: >-
+      {{ (keel_verify_automatic_conf.content | b64decode).splitlines()
+         | map('trim') | list }}
+
+- name: Assert automatic updates apply without rebooting
+  ansible.builtin.assert:
+    that:
+      - "'apply_updates = yes' in keel_verify_automatic_lines"
+      - "'reboot = never' in keel_verify_automatic_lines"
+    fail_msg: >-
+      /etc/dnf/automatic.conf must set 'apply_updates = yes' and
+      'reboot = never'
+
+- name: Check the automatic-updates timer is enabled
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-enabled
+      - "{{ keel_automatic_timer }}"
+  register: keel_verify_timer_enabled
+  changed_when: false
+  failed_when: false
+
+- name: Assert the automatic-updates timer is enabled
+  ansible.builtin.assert:
+    that:
+      - keel_verify_timer_enabled.rc == 0
+    fail_msg: "automatic updates timer {{ keel_automatic_timer }} is not enabled"
+
+- name: Check the automatic-updates timer is active
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - "{{ keel_automatic_timer }}"
+  register: keel_verify_timer_active
+  changed_when: false
+  failed_when: false
+
+- name: Assert the automatic-updates timer is active
+  ansible.builtin.assert:
+    that:
+      - keel_verify_timer_active.rc == 0
+    fail_msg: "automatic updates timer {{ keel_automatic_timer }} is not active"
+
+- name: Assert Tailscale is installed
+  ansible.builtin.assert:
+    that:
+      - "'tailscale' in ansible_facts.packages"
+    fail_msg: "package tailscale is not installed"
+
+- name: Check tailscaled is enabled
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-enabled
+      - tailscaled.service
+  register: keel_verify_tailscaled_enabled
+  changed_when: false
+  failed_when: false
+
+- name: Assert tailscaled is enabled
+  ansible.builtin.assert:
+    that:
+      - keel_verify_tailscaled_enabled.rc == 0
+    fail_msg: "tailscaled.service is not enabled"
+
+# Containers usually cannot create a TUN device, so tailscaled is only expected
+# to be running on non-container nodes (matching tasks/tailscale.yml).
+- name: Check tailscaled is active
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - tailscaled.service
+  register: keel_verify_tailscaled_active
+  changed_when: false
+  failed_when: false
+  when: ansible_facts['virtualization_type'] | default('') != 'container'
+
+- name: Assert tailscaled is active
+  ansible.builtin.assert:
+    that:
+      - keel_verify_tailscaled_active.rc == 0
+    fail_msg: "tailscaled.service is not active"
+  when: ansible_facts['virtualization_type'] | default('') != 'container'

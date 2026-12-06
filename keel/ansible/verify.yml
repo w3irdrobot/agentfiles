@@ -1,0 +1,65 @@
+---
+# keel-verify runs each selected role's tasks/verify.yml and any manual-step
+# checks declared in keel.yml, leaving the node untouched (changed=0). Role
+# failures are rescued per role so one broken check never hides later roles,
+# manual steps, or reboot-pending status.
+- name: Verify the node
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Fail when no roles were selected
+      ansible.builtin.fail:
+        msg: "no roles selected; keel-verify passes keel_roles"
+      when: keel_roles is not defined or keel_roles | length == 0
+
+    - name: Initialize verification state
+      ansible.builtin.set_fact:
+        keel_verify_failures: {}
+        keel_manual_check_results: {}
+        keel_reboot_pending: null
+        keel_reboot_reason: ""
+
+    - name: Verify each selected role
+      ansible.builtin.include_tasks: tasks/verify_role.yml
+      loop: "{{ keel_roles }}"
+      loop_control:
+        loop_var: keel_verify_role
+
+    - name: Run manual step checks
+      ansible.builtin.command:
+        cmd: "{{ keel_manual_check.command }}"
+      register: keel_manual_check_runs
+      changed_when: false
+      failed_when: false
+      loop: "{{ keel_manual_checks | default([]) }}"
+      loop_control:
+        loop_var: keel_manual_check
+        label: "{{ keel_manual_check.role }}/{{ keel_manual_check.step }}"
+
+    - name: Record manual step check results
+      ansible.builtin.set_fact:
+        keel_manual_check_results: >-
+          {{ keel_manual_check_results | combine({
+               keel_manual_key: (keel_manual_run.rc | default(1)) == 0
+             }) }}
+      vars:
+        keel_manual_key: >-
+          {{ keel_manual_run.keel_manual_check.role ~ '/'
+             ~ keel_manual_run.keel_manual_check.step }}
+      loop: "{{ keel_manual_check_runs.results | default([]) }}"
+      loop_control:
+        loop_var: keel_manual_run
+        label: "{{ keel_manual_run.keel_manual_check.role }}/{{ keel_manual_run.keel_manual_check.step }}"
+
+    - name: Assemble verification summary
+      ansible.builtin.set_fact:
+        keel_verify_summary:
+          failures: "{{ keel_verify_failures }}"
+          manual_checks: "{{ keel_manual_check_results }}"
+          reboot_pending: "{{ keel_reboot_pending }}"
+          reboot_reason: "{{ keel_reboot_reason }}"
+
+    - name: Emit verification summary
+      ansible.builtin.debug:
+        var: keel_verify_summary
