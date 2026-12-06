@@ -1,0 +1,12 @@
+---
+# The daemon listens on loopback only and needs no pairing: the master
+# node's Paseo reaches it through SSH, so its user's key must be allowed to
+# log in as the execution user. Nothing on this node shows whether the
+# master has added it, so the step has no check.
+manual_steps:
+  - name: host-add
+    description: >-
+      On the master node, add {node}'s Paseo daemon as a host over SSH. The
+      master's Paseo user needs non-interactive SSH access to
+      {execution_user}@{host}
+    command: paseo host add ssh://{execution_user}@{host} --label {node}

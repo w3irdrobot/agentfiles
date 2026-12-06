@@ -1,0 +1,36 @@
+---
+# Paseo comes from nixpkgs, built at the same revision as the codex role.
+# cache.nixos.org serves this build, so the node substitutes it instead of
+# compiling Node.
+keel_paseo_version: "0.18.1"
+keel_paseo_nixpkgs_revision: "478c8314389ef60a6286b825d8ab363ab62f73bd"
+keel_paseo_package: "/opt/keel/paseo/{{ keel_paseo_version }}-{{ keel_paseo_nixpkgs_revision }}"
+
+# The first-class providers Paseo 0.18.1 ships, as `paseo provider ls` names
+# them. Keel turns off every one the node does not select, so the listing's
+# enabled providers are exactly the selected tools. Recheck this list when
+# the pin moves; keel-verify fails if a new one shows up enabled.
+keel_paseo_builtin_providers:
+  - antigravity
+  - claude
+  - codex
+  - copilot
+  - muse
+  - omp
+  - opencode
+  - pi
+
+# Keel's tool roles and the Paseo provider each one becomes. Codex, Claude,
+# and agy are first-class providers that Paseo finds on the daemon's PATH;
+# Maple has no built-in integration and runs as an ACP agent
+# (keel_paseo_maple_provider).
+keel_paseo_tool_providers:
+  codex: codex
+  claude: claude
+  agy: antigravity
+  maple: maple
+
+keel_paseo_unit_name: paseo.service
+# Under /etc so root never writes inside the execution user's home; only
+# that user enables it.
+keel_paseo_unit_path: /etc/systemd/user/paseo.service

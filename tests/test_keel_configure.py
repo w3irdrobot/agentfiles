@@ -261,6 +261,7 @@ class ConfigureTest(FleetRolesTest):
                 [str(self.fleet), "adopt-1", "--role", "base"])
         self.assertEqual(code, 0)
         self.assertEqual(captured["vars"]["keel_roles"], ["base"])
+        self.assertEqual(captured["vars"]["keel_tools"], ["codex"])
 
     def test_data_device_must_be_absolute(self):
         code, _, stderr = run_configure(

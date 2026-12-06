@@ -1,0 +1,28 @@
+# {{ ansible_managed }}
+# The Paseo daemon for {{ keel_execution_user }}, kept running by lingering.
+# It listens on Paseo's default 127.0.0.1:6767 only; other hosts reach it
+# over SSH (keel-verify's host-add step).
+[Unit]
+Description=Paseo daemon
+ConditionUser={{ keel_execution_user }}
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart={{ keel_paseo_package }}/bin/paseo daemon run --home %h/.paseo
+ExecStop={{ keel_paseo_package }}/bin/paseo daemon stop --home %h/.paseo
+# Paseo finds codex, claude, and agy on PATH; Keel's launchers in
+# /usr/local/bin come first so agents run the pinned, update-free builds.
+Environment=PATH=/usr/local/bin:%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/bin
+UMask=0077
+Restart=on-failure
+RestartSec=10
+# Gives running agents time to wind down before systemd kills them.
+TimeoutStopSec=120
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,72 @@
+---
+# Applies the paseo role to a throwaway Fedora container on top of every
+# provider role, so Paseo finds real codex, claude, agy, and maple installs.
+# The roles expect the base role to have created the execution user, so the
+# scenario creates it; postconditions live in roles/paseo/tasks/verify.yml,
+# which run-role executes after the idempotence pass.
+#
+# On a container without Paseo, the scenario first configures the daemon
+# with every tool, then drops agy and maple from the selection and checks
+# Paseo no longer offers them, before the final run puts them back.
+- name: Apply the paseo role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - paseo.vars.yml
+  vars:
+    keel_paseo_test_reduced_tools: [codex, claude, paseo]
+  pre_tasks:
+    - name: Create the execution user the base role normally provides
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+
+    - name: Check whether the Paseo unit already exists
+      ansible.builtin.stat:
+        path: /etc/systemd/user/paseo.service
+      register: keel_paseo_test_installed
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/nix  # noqa role-name[path]
+    - role: ../roles/codex  # noqa role-name[path]
+    - role: ../roles/claude  # noqa role-name[path]
+    - role: ../roles/agy  # noqa role-name[path]
+    - role: ../roles/maple  # noqa role-name[path]
+  tasks:
+    - name: Remove tools from the selection on a node without Paseo
+      when: not keel_paseo_test_installed.stat.exists
+      block:
+        - name: Apply the paseo role with every tool selected
+          ansible.builtin.include_role:
+            name: paseo
+
+        - name: Apply the paseo role without agy and maple
+          ansible.builtin.include_role:
+            name: paseo
+          vars:
+            keel_tools: "{{ keel_paseo_test_reduced_tools }}"
+
+        - name: Check Paseo offers only Codex and Claude
+          ansible.builtin.include_role:
+            name: paseo
+            tasks_from: verify.yml
+          vars:
+            keel_tools: "{{ keel_paseo_test_reduced_tools }}"
+
+        # verify.yml checks enabled providers and rejects stale custom entries;
+        # also assert explicitly that Maple vanished from the listing.
+        - name: Assert Maple is no longer listed at all
+          ansible.builtin.assert:
+            that:
+              - "'maple' not in listed"
+            fail_msg: "Paseo still lists maple after it left the selection: {{ listed | join(', ') }}"
+          vars:
+            listed: >-
+              {{ keel_verify_paseo_listed | map(attribute='provider') | list }}
+
+    - name: Apply the paseo role with every tool selected
+      ansible.builtin.include_role:
+        name: paseo

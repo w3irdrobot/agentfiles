@@ -32,6 +32,7 @@ roles/<name>/
 | `keel_git_token_configured` | Whether the fleet names the `github-token` secret |
 | `keel_kache` | The node's `kache` mapping (`bucket`, `region`), or empty |
 | `keel_roles` | The roles selected for this run |
+| `keel_tools` | The node's `tools` list from its file, unchanged when `--role` runs one role |
 
 `keel-verify` additionally passes `keel_manual_checks` (the `check`
 commands of manual steps, for the summary task). `keel-configure` also
@@ -143,6 +144,28 @@ reported by `keel-verify`.
 
 Rerun `keel-configure` after changing a pin. Both roles install the new
 version alongside the old one before switching the launcher.
+
+## Paseo
+
+The `paseo` role builds `keel_paseo_version` from nixpkgs and runs
+`paseo daemon run` as a lingering systemd user service of the execution
+user, listening on Paseo's default `127.0.0.1:6767`. The role refuses to
+change the unit, which includes moving the pin, while the daemon is running.
+
+Each selected `codex`, `claude`, `agy`, and `maple` tool in `keel_tools`
+becomes a Paseo provider through `paseo daemon config set agents.providers`,
+which reloads a running daemon. Paseo only accepts that object whole, so Keel
+owns it: the selected first-class providers are on, the rest are off,
+Antigravity gets `SSH_CONNECTION=paseo` so the service reads the same token
+file as `ssh`-based `agy` login, and Maple is an
+[ACP provider](https://paseo.sh/docs/custom-providers.md#acp-providers)
+running `maple-agent acp`. First-class providers stay in `paseo provider ls`
+when they are off, so `keel-verify` checks the enabled ones and allows the
+ACP providers (`antigravity` and `maple`) to report only their pre-sign-in
+authentication error until the operator signs into them.
+
+The master node connects to the daemon over SSH, so `keel-verify` lists
+`paseo host add` as a manual step rather than any pairing.
 
 ## Testing a role
 

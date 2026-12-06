@@ -1,0 +1,54 @@
+# Shared check for one ACP provider. ACP providers cannot answer Paseo's
+# probe before the operator signs in, so until then they report "error" with
+# a diagnostic that names the missing sign-in. Callers set:
+#   keel_paseo_acp_provider        provider name in `paseo provider ls`
+#   keel_paseo_acp_binary          binary the check looks for, for the error hint
+#   keel_paseo_acp_diagnostic_lines  lines the pre-sign-in diagnostic must show
+- name: Record the provider status of {{ keel_paseo_acp_provider }}
+  ansible.builtin.set_fact:
+    keel_paseo_acp_status: >-
+      {{ (keel_verify_paseo_listed
+          | selectattr('provider', 'equalto', keel_paseo_acp_provider)
+          | map(attribute='status') | first) | default('') }}
+
+- name: Assert Paseo is wired for provider {{ keel_paseo_acp_provider }}
+  ansible.builtin.assert:
+    that:
+      - keel_paseo_acp_status in ['available', 'error']
+    fail_msg: >-
+      Paseo reports {{ keel_paseo_acp_provider }} as
+      {{ keel_paseo_acp_status or 'missing' }};
+      check that {{ keel_paseo_acp_binary }} is installed
+
+- name: Inspect the diagnostic while sign-in is pending for {{ keel_paseo_acp_provider }}
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/paseo
+      - provider
+      - diagnostic
+      - "{{ keel_paseo_acp_provider }}"
+      - --home
+      - "{{ keel_paseo_home }}"
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_verify_paseo_acp_diagnostic
+  changed_when: false
+  failed_when: false
+  when: keel_paseo_acp_status != 'available'
+
+- name: Assert only sign-in is pending for {{ keel_paseo_acp_provider }}
+  ansible.builtin.assert:
+    that:
+      - keel_verify_paseo_acp_diagnostic.rc == 0
+      - expected_line in keel_verify_paseo_acp_diagnostic.stdout
+    fail_msg: >-
+      Paseo's {{ keel_paseo_acp_provider }} provider is
+      {{ keel_paseo_acp_status }} for a reason other than sign-in:
+      {{ keel_verify_paseo_acp_diagnostic.stderr | trim
+         or keel_verify_paseo_acp_diagnostic.stdout | trim }}
+      missing diagnostic line: {{ expected_line }}
+  loop: "{{ keel_paseo_acp_diagnostic_lines }}"
+  loop_control:
+    loop_var: expected_line
+  when: keel_paseo_acp_status != 'available'

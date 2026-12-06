@@ -1,0 +1,42 @@
+---
+# Paseo's own config command edits ~/.paseo/config.json as the execution
+# user, validates the result, and reloads a running daemon, which applies
+# provider changes without a restart. Only the agents.providers object is
+# Keel's; the rest of the file stays the operator's.
+- name: Read the Paseo providers configured for the execution user
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/paseo
+      - daemon
+      - config
+      - get
+      - agents.providers
+      - --home
+      - "{{ keel_paseo_home }}"
+      - --json
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_paseo_configured
+  changed_when: false
+
+# An unset path reports no value.
+- name: Write the selected providers to Paseo's config
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/paseo
+      - daemon
+      - config
+      - set
+      - agents.providers
+      - "{{ keel_paseo_providers | to_json }}"
+      - --home
+      - "{{ keel_paseo_home }}"
+      - --json
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  when: configured.value | default({}) != keel_paseo_providers
+  changed_when: true
+  vars:
+    configured: "{{ keel_paseo_configured.stdout | from_json }}"

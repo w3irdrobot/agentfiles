@@ -1,0 +1,138 @@
+---
+# The Paseo daemon: the pinned nixpkgs build, a lingering systemd user
+# service for the execution user, and the node's selected tools registered
+# as its providers. Connecting the daemon to the master node stays manual
+# (keel.yml).
+
+- name: Resolve the execution user context
+  ansible.builtin.import_tasks: context.yml
+
+# Paseo's process-tree cleanup (tree-kill) spawns `ps` on Linux; without it
+# finishing a provider probe crashes the daemon worker with ENOENT.
+- name: Install runtime tools the Paseo daemon requires
+  ansible.builtin.package:
+    name:
+      - procps-ng
+    state: present
+
+- name: Create the Paseo package directory
+  ansible.builtin.file:
+    path: /opt/keel/paseo
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# The output link keeps the whole Nix closure rooted across garbage
+# collection, and a new pin gets its own link beside the old one.
+- name: Build the pinned Paseo package
+  ansible.builtin.command:
+    argv:
+      - /nix/var/nix/profiles/default/bin/nix
+      - build
+      - --out-link
+      - "{{ keel_paseo_package }}"
+      - "github:NixOS/nixpkgs/{{ keel_paseo_nixpkgs_revision }}#paseo"
+    creates: "{{ keel_paseo_package }}/bin/paseo"
+
+- name: Let the execution user's services run without a login session
+  ansible.builtin.command:
+    argv:
+      - loginctl
+      - enable-linger
+      - "{{ keel_execution_user }}"
+    creates: /var/lib/systemd/linger/{{ keel_execution_user }}
+
+- name: Wait for the execution user's systemd manager
+  ansible.builtin.wait_for:
+    path: "{{ keel_paseo_user_runtime_dir }}/bus"
+    timeout: 60
+
+- name: Check whether the Paseo daemon is running
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - is-active
+      - "{{ keel_paseo_unit_name }}"
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_paseo_service_state
+  changed_when: false
+  failed_when: false
+
+- name: Note whether the Paseo daemon is running
+  ansible.builtin.set_fact:
+    keel_paseo_service_running: >-
+      {{ keel_paseo_service_state.stdout | trim in ['active', 'activating', 'reloading'] }}
+
+# The unit names the pinned package, so a new pin changes it too.
+- name: Check whether the Paseo unit would change
+  ansible.builtin.template:
+    src: paseo.service.j2
+    dest: "{{ keel_paseo_unit_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  check_mode: true
+  register: keel_paseo_unit_preview
+
+# A changed unit only takes effect on a restart, and restarting the daemon
+# stops every agent it runs. Keel cannot tell an idle daemon from a busy
+# one, so it treats any running daemon as busy.
+- name: Refuse to change the unit under a running Paseo daemon
+  ansible.builtin.assert:
+    that:
+      - not keel_paseo_unit_changes_while_running
+    fail_msg: >-
+      {{ keel_paseo_unit_path }} needs updating, but the Paseo daemon is
+      running and applying the change would restart it and stop its agents.
+      Once it is idle, stop it as {{ keel_execution_user }} with
+      `systemctl --user stop {{ keel_paseo_unit_name }}` and run
+      keel-configure again
+  vars:
+    keel_paseo_unit_changes_while_running: >-
+      {{ keel_paseo_unit_preview.changed and keel_paseo_service_running }}
+
+- name: Install the paseo command on PATH
+  ansible.builtin.file:
+    src: "{{ keel_paseo_package }}/bin/paseo"
+    dest: /usr/local/bin/paseo
+    state: link
+    owner: root
+    group: root
+
+# If systemd already started the daemon, wait until its socket is up so
+# `paseo daemon config set` reloads the live daemon instead of racing startup.
+- name: Wait for a running Paseo daemon before reloading its providers
+  ansible.builtin.include_tasks: wait_daemon.yml
+  when: keel_paseo_service_running
+
+# Before the first start, so the daemon comes up with the right providers.
+- name: Register the selected tools as Paseo providers
+  ansible.builtin.import_tasks: providers.yml
+
+- name: Write the Paseo user unit
+  ansible.builtin.template:
+    src: paseo.service.j2
+    dest: "{{ keel_paseo_unit_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: keel_paseo_unit
+
+- name: Enable and start the Paseo daemon for the execution user
+  ansible.builtin.systemd_service:
+    name: "{{ keel_paseo_unit_name }}"
+    scope: user
+    enabled: true
+    state: started
+    daemon_reload: "{{ keel_paseo_unit.changed }}"
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+
+- name: Wait for a newly started Paseo daemon to come up
+  ansible.builtin.include_tasks: wait_daemon.yml
+  when: not keel_paseo_service_running

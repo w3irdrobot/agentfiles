@@ -1,0 +1,6 @@
+---
+# The execution user and tool selection for the paseo role container test;
+# keel-configure and keel-verify pass the same variables on a real node.
+# Loaded by both tests/paseo.yml and the verify pass in run-role.
+keel_execution_user: w3irdrobot
+keel_tools: [codex, claude, agy, maple, paseo]

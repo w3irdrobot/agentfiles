@@ -1,0 +1,35 @@
+---
+# Shared read-only setup for tasks/main.yml and tasks/verify.yml: validate
+# inputs and resolve the execution user's home and systemd runtime directory.
+- name: Assert the node's tools list was provided
+  ansible.builtin.assert:
+    that:
+      - keel_tools is defined
+      - keel_tools is sequence
+      - keel_tools is not string
+    fail_msg: "keel_tools must be a list of tools selected for this node"
+
+- name: Look up the execution user's passwd entry
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ keel_execution_user }}"
+    fail_key: false
+
+- name: Assert the execution user exists
+  ansible.builtin.assert:
+    that:
+      - keel_execution_user in ansible_facts.getent_passwd
+    fail_msg: "execution user {{ keel_execution_user }} does not exist"
+
+# getent lists passwd fields after the name: password, UID, GID, GECOS, home.
+- name: Resolve the execution user's home and systemd runtime directory
+  ansible.builtin.set_fact:
+    keel_paseo_user_home: "{{ ansible_facts.getent_passwd[keel_execution_user][4] }}"
+    keel_paseo_user_runtime_dir: >-
+      /run/user/{{ ansible_facts.getent_passwd[keel_execution_user][1] }}
+
+- name: Set the environment for user-manager commands
+  ansible.builtin.set_fact:
+    keel_paseo_user_env:
+      HOME: "{{ keel_paseo_user_home }}"
+      XDG_RUNTIME_DIR: "{{ keel_paseo_user_runtime_dir }}"

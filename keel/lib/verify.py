@@ -526,6 +526,7 @@ def verify(argv):
         "keel_git_email": node_git.get("email", ""),
         "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,
         "keel_roles": selected,
+        "keel_tools": list(node.get("tools") or []),
         "keel_manual_checks": manual_checks,
         "keel_execution_user": execution_user,
         "keel_kache": node.get("kache") or {},

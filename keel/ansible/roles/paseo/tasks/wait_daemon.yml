@@ -1,0 +1,24 @@
+---
+# The daemon answers a few seconds after systemd reports the unit active,
+# once its built-in plugins finish loading.
+- name: Wait for the Paseo daemon to answer status queries
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/paseo
+      - daemon
+      - status
+      - --home
+      - "{{ keel_paseo_home }}"
+      - --json
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_paseo_daemon_status
+  changed_when: false
+  failed_when: false
+  until: >-
+    keel_paseo_daemon_status.rc == 0
+    and (keel_paseo_daemon_status.stdout | trim).startswith('{')
+    and (keel_paseo_daemon_status.stdout | from_json).localDaemon | default('') == 'running'
+  retries: 24
+  delay: 5

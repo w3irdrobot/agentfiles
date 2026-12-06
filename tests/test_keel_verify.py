@@ -218,6 +218,15 @@ manual_steps:
             steps[0].check,
             "sudo -H -u w3irdrobot -- /usr/local/libexec/keel/maple-paired")
 
+    def test_real_paseo_keel_yml_prints_host_add_for_this_node(self):
+        steps = verify.load_role_manual_steps("paseo", context=SAMPLE_CONTEXT)
+        self.assertEqual([step.name for step in steps], ["host-add"])
+        self.assertEqual(
+            steps[0].command,
+            "paseo host add ssh://w3irdrobot@builder-1.example.ts.net "
+            "--label builder-1")
+        self.assertIsNone(steps[0].check)
+
     def test_unknown_top_level_key_is_rejected(self):
         write_role(self.roles, "base", keel_yml="extra: true\n")
         with mock.patch.object(verify, "ROLES_DIR", self.roles):
@@ -531,6 +540,7 @@ class VerifyCliTest(unittest.TestCase):
         self.assertNotIn("ANSIBLE_LOG_PATH", captured["env"])
         self.assertNotIn("ANSIBLE_LOG_VERBOSITY", captured["env"])
         self.assertEqual(captured["vars"]["keel_roles"], ["base"])
+        self.assertEqual(captured["vars"]["keel_tools"], ["codex"])
         self.assertEqual(captured["vars"]["keel_execution_user"], "w3irdrobot")
         self.assertEqual(captured["vars"]["keel_git_name"], "Alex Example")
         self.assertEqual(captured["vars"]["keel_git_email"], "alex@example.com")

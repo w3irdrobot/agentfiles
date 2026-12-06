@@ -138,3 +138,6 @@ jobs:
 
       - name: Apply the maple role twice and require a no-change second run
         run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role maple
+
+      - name: Apply the paseo role twice and require a no-change second run
+        run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role paseo

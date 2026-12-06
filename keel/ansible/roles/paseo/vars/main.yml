@@ -1,0 +1,46 @@
+---
+# Derived from the node's tools list (keel_tools); tasks/context.yml sets
+# the execution user's home.
+keel_paseo_home: "{{ keel_paseo_user_home }}/.paseo"
+
+keel_paseo_selected_providers: >-
+  {{ keel_paseo_tool_providers
+     | dict2items
+     | selectattr('key', 'in', keel_tools)
+     | map(attribute='value')
+     | sort }}
+
+# Where the maple role's install puts Maple's launcher.
+keel_paseo_maple_provider:
+  extends: acp
+  label: Maple
+  command:
+    - "{{ keel_paseo_user_home }}/.local/bin/maple-agent"
+    - acp
+
+# agy stores OAuth credentials in a token file when run over SSH and in the OS
+# keyring otherwise. Keel's agy-login step runs over SSH, while this daemon
+# runs under systemd, so Paseo's Antigravity docs recommend setting
+# SSH_CONNECTION on the provider so both read the same sign-in.
+keel_paseo_antigravity_provider:
+  enabled: true
+  env:
+    SSH_CONNECTION: paseo
+
+# The whole agents.providers object Keel writes to Paseo's config.json.
+# Paseo only accepts provider entries as one object, so Keel owns all of
+# it: each first-class provider on or off, plus Maple when it is selected.
+keel_paseo_enabled_builtins: >-
+  {{ keel_paseo_builtin_providers | select('in', keel_paseo_selected_providers) }}
+keel_paseo_disabled_builtins: >-
+  {{ keel_paseo_builtin_providers | reject('in', keel_paseo_selected_providers) }}
+# {provider: {enabled: true|false}} for every built-in, selected or not.
+keel_paseo_builtin_settings: >-
+  {{ dict(keel_paseo_enabled_builtins | product([{'enabled': true}]))
+     | combine(dict(keel_paseo_disabled_builtins | product([{'enabled': false}]))) }}
+keel_paseo_provider_overrides: >-
+  {{ ({'antigravity': keel_paseo_antigravity_provider}
+      if 'antigravity' in keel_paseo_selected_providers else {})
+     | combine({'maple': keel_paseo_maple_provider}
+      if 'maple' in keel_paseo_selected_providers else {}) }}
+keel_paseo_providers: "{{ keel_paseo_builtin_settings | combine(keel_paseo_provider_overrides) }}"

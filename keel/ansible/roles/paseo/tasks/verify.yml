@@ -1,0 +1,226 @@
+---
+# Read-only verification checks for the paseo role: the pinned daemon runs
+# as a lingering user service, and Paseo's own provider listing has exactly
+# the node's selected tools enabled and ready (with ACP providers allowed to
+# wait on their own sign-in steps).
+- name: Resolve the execution user context
+  ansible.builtin.import_tasks: context.yml
+
+- name: Read the Paseo version as the execution user
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/paseo
+      - --version
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_verify_paseo_version
+  changed_when: false
+  failed_when: false
+
+- name: Assert paseo runs and reports the pinned version
+  ansible.builtin.assert:
+    that:
+      - keel_verify_paseo_version.rc == 0
+      - keel_verify_paseo_version.stdout | trim == keel_paseo_version
+    fail_msg: >-
+      /usr/local/bin/paseo --version as {{ keel_execution_user }} must report
+      {{ keel_paseo_version }}; exit {{ keel_verify_paseo_version.rc }},
+      {{ keel_verify_paseo_version.stderr | trim or keel_verify_paseo_version.stdout | trim }}
+
+- name: Check the Paseo user unit
+  ansible.builtin.stat:
+    path: "{{ keel_paseo_unit_path }}"
+  register: keel_verify_paseo_unit
+
+- name: Assert the Paseo user unit is installed and root-owned
+  ansible.builtin.assert:
+    that:
+      - keel_verify_paseo_unit.stat.exists
+      - keel_verify_paseo_unit.stat.pw_name == 'root'
+      - keel_verify_paseo_unit.stat.mode == '0644'
+    fail_msg: "{{ keel_paseo_unit_path }} is missing, not owned by root, or not mode 0644"
+
+- name: Check lingering for the execution user
+  ansible.builtin.stat:
+    path: /var/lib/systemd/linger/{{ keel_execution_user }}
+  register: keel_verify_paseo_linger
+
+- name: Assert the execution user's services run without a login
+  ansible.builtin.assert:
+    that:
+      - keel_verify_paseo_linger.stat.exists
+    fail_msg: >-
+      lingering is off for {{ keel_execution_user }}, so the Paseo daemon
+      stops at logout and does not start at boot
+
+- name: Read the Paseo service state
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - show
+      - "{{ keel_paseo_unit_name }}"
+      - --property=UnitFileState,ActiveState
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_verify_paseo_service
+  changed_when: false
+  failed_when: false
+
+- name: Assert the Paseo service is enabled and active
+  ansible.builtin.assert:
+    that:
+      - keel_verify_paseo_service.rc == 0
+      - service.UnitFileState | default('') == 'enabled'
+      - service.ActiveState | default('') == 'active'
+    fail_msg: >-
+      {{ keel_paseo_unit_name }} for {{ keel_execution_user }} is
+      {{ service.UnitFileState | default('unknown') }} and
+      {{ service.ActiveState | default('unknown') }}; see
+      `journalctl --user -u {{ keel_paseo_unit_name }}` as {{ keel_execution_user }}
+  vars:
+    service: "{{ dict(keel_verify_paseo_service.stdout_lines | map('split', '=', 1)) }}"
+
+- name: Ask the Paseo daemon for its status
+  ansible.builtin.import_tasks: wait_daemon.yml
+
+# A new pin leaves a running daemon on the old build until it restarts.
+- name: Assert the running daemon is the pinned release
+  ansible.builtin.assert:
+    that:
+      - status.localDaemon | default('') == 'running'
+      - status.daemonVersion | default('') == keel_paseo_version
+    fail_msg: >-
+      expected a running Paseo {{ keel_paseo_version }} daemon, found
+      {{ status.localDaemon | default('no daemon') }}
+      {{ status.daemonVersion | default('') }}; once it is idle, restart it as
+      {{ keel_execution_user }} with
+      `systemctl --user restart {{ keel_paseo_unit_name }}`
+  vars:
+    status: "{{ keel_paseo_daemon_status.stdout | from_json }}"
+
+# Providers report "loading" while the daemon probes their CLIs (Paseo's own
+# probe deadline is 120s).
+- name: List Paseo's providers as the execution user
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/paseo
+      - provider
+      - ls
+      - --home
+      - "{{ keel_paseo_home }}"
+      - --json
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_verify_paseo_providers
+  changed_when: false
+  until: >-
+    keel_verify_paseo_providers.rc == 0
+    and (keel_verify_paseo_providers.stdout | trim).startswith('[')
+    and keel_verify_paseo_providers.stdout | from_json
+        | selectattr('status', 'equalto', 'loading') | list | length == 0
+  retries: 24
+  delay: 5
+
+- name: Parse Paseo's provider listing
+  ansible.builtin.set_fact:
+    keel_verify_paseo_listed: "{{ keel_verify_paseo_providers.stdout | from_json }}"
+
+- name: Assert Paseo enables exactly the selected providers with no stale custom entries
+  ansible.builtin.assert:
+    that:
+      - enabled == keel_paseo_selected_providers
+      - unexpected_custom | length == 0
+    fail_msg: >-
+      Paseo should enable {{ keel_paseo_selected_providers | join(', ') or 'no providers' }};
+      enabled: {{ enabled | join(', ') or 'none' }},
+      unexpected custom entries: {{ unexpected_custom | join(', ') or 'none' }}
+  vars:
+    enabled: >-
+      {{ keel_verify_paseo_listed | selectattr('enabled', 'equalto', 'Enabled')
+         | map(attribute='provider') | sort }}
+    known_providers: "{{ keel_paseo_builtin_providers + keel_paseo_selected_providers }}"
+    unexpected_custom: >-
+      {{ keel_verify_paseo_listed | map(attribute='provider')
+         | reject('in', known_providers) | sort }}
+
+# Codex and Claude report "available" even before sign-in. Antigravity and
+# Maple probe through ACP, which requires sign-in before succeeding and is
+# checked separately below.
+- name: Assert selected non-ACP providers are available
+  ansible.builtin.assert:
+    that:
+      - available_direct == expected_direct
+    fail_msg: >-
+      expected providers {{ expected_direct | join(', ') or 'none' }}
+      to report status available; available: {{ available_direct | join(', ') or 'none' }}
+  vars:
+    acp_providers: [antigravity, maple]
+    expected_direct: >-
+      {{ keel_paseo_selected_providers | reject('in', acp_providers) | sort }}
+    available_direct: >-
+      {{ keel_verify_paseo_listed
+         | selectattr('provider', 'in', expected_direct)
+         | selectattr('status', 'equalto', 'available')
+         | map(attribute='provider') | sort }}
+
+- name: Read Paseo's configured providers to check Antigravity's SSH environment
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/paseo
+      - daemon
+      - config
+      - get
+      - agents.providers
+      - --home
+      - "{{ keel_paseo_home }}"
+      - --json
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_paseo_user_env }}"
+  register: keel_verify_paseo_config
+  changed_when: false
+  when: "'antigravity' in keel_paseo_selected_providers"
+
+- name: Assert Antigravity runs with SSH_CONNECTION so it uses the SSH sign-in
+  ansible.builtin.assert:
+    that:
+      - antigravity_ssh_env | trim | length > 0
+    fail_msg: >-
+      agents.providers.antigravity.env.SSH_CONNECTION is empty; a systemd Paseo
+      daemon needs it to read the token file written by ssh-based agy login
+  vars:
+    configured: "{{ keel_verify_paseo_config.stdout | from_json }}"
+    antigravity_ssh_env: >-
+      {{ configured.value.antigravity.env.SSH_CONNECTION | default('') }}
+  when: "'antigravity' in keel_paseo_selected_providers"
+
+# Antigravity's ACP server rejects session/new with "Authentication required"
+# before the operator signs in, so Paseo reports "error" until agy login is
+# done, and "unavailable" if the binary is missing or too old.
+- name: Check Antigravity while it waits on sign-in
+  ansible.builtin.include_tasks: acp_provider.yml
+  vars:
+    keel_paseo_acp_provider: antigravity
+    keel_paseo_acp_binary: /usr/local/bin/agy
+    keel_paseo_acp_diagnostic_lines:
+      - "Resolved path: /usr/local/bin/agy"
+      - "SSH session: yes (SSH_CONNECTION)"
+      - "Status: Error: Authentication required"
+  when: "'antigravity' in keel_paseo_selected_providers"
+
+# Maple's ACP server exits before sign-in ("Maple ACP requires sign-in"), so
+# Paseo reports status "error" until the operator runs `maple-agent login`, and
+# "unavailable" if the binary is missing.
+- name: Check Maple while it waits on sign-in
+  ansible.builtin.include_tasks: acp_provider.yml
+  vars:
+    keel_paseo_acp_provider: maple
+    keel_paseo_acp_binary: "{{ keel_paseo_user_home }}/.local/bin/maple-agent"
+    keel_paseo_acp_diagnostic_lines:
+      - "Resolved path: {{ keel_paseo_user_home }}/.local/bin/maple-agent"
+      - "Maple ACP requires sign-in"
+  when: "'maple' in keel_paseo_selected_providers"
