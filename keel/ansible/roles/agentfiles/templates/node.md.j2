@@ -1,0 +1,87 @@
+# This execution node: {{ keel_node_name | default(ansible_facts.hostname) }}
+
+Managed by Keel. It rewrites this file outside the marked hand-written section
+at the bottom; put machine-specific notes there.
+
+## Execution and paths
+
+- {{ ansible_facts.distribution | default('Linux') }}
+  {{- ' ' ~ (ansible_facts.distribution_version | default('')) }}
+  {{- ', ' ~ keel_agentfiles_machine_kind }}. Tasks run as
+  `{{ keel_execution_user }}`, home `{{ keel_agentfiles_home }}`, without sudo.
+  Guest root is for explicit administration.
+- Checkout root: `{{ keel_agentfiles_resolved_checkout_root }}`. Reuse existing
+  checkouts. New repositories go under
+  `<checkout-root>/<remote-host>/<owner-or-namespace>/<repository>`.
+- Agentfiles checkout: `{{ keel_agentfiles_checkout }}`, at
+  `{{ keel_agentfiles_revision }}`. Its `link.py` maintains the shared
+  instructions, skills, and command links; the checkout must stay put.
+- Follow repository worktree conventions. If none exist, use
+  `<primary-checkout>/.worktrees/<task-name>` after checking it is ignored.
+  Paseo-managed worktrees belong in the root its host configuration names.
+- Git identity, signing, and authentication are configured by Keel's `git`
+  role. Do not change them or copy credentials from another machine.
+
+## Storage and runtime
+
+{% if keel_provider | default('') in ['aws', 'proxmox']
+      or keel_data_device | default('') | length > 0 -%}
+- Data volume: Btrfs mounted at `{{ keel_agentfiles_base_defaults.keel_data_top_mount }}`
+  with these subvolumes:
+  {% for subvolume in keel_agentfiles_base_defaults.keel_subvolumes -%}
+  - `{{ subvolume.name }}` at `{{ subvolume.path }}`
+  {% endfor -%}
+  Projects, caches, Cargo, Nix, and container storage share that filesystem,
+  so build outputs and the Kache store can use reflinks. Keep the paths the
+  base role mounts; do not move build output to the root filesystem.
+{% else -%}
+- No Keel-managed data volume. The checkout root and build outputs are on the
+  root filesystem.
+{% endif -%}
+- Nix allows {{ keel_agentfiles_nix_defaults.keel_nix_max_jobs }} derivations
+  with {{ keel_agentfiles_nix_defaults.keel_nix_build_cores }} cores each;
+  Cargo defaults to {{ keel_agentfiles_runtime_defaults.keel_cargo_jobs }} jobs.
+  Start with two heavy builds total across all apps, and check actual CPU,
+  memory, and disk pressure before increasing that.
+- Kache's local store is `~/.cache/kache` with a
+  {{ keel_agentfiles_runtime_defaults.keel_kache_store_size }} budget.
+  {%- if keel_kache | default({}) | length > 0 %}
+  It also uses the `{{ keel_kache.bucket }}` bucket in `{{ keel_kache.region }}`.
+  {%- else %}
+  No shared bucket is configured.
+  {%- endif %}
+  Keep the Cargo metrics shim; do not stack sccache with Kache.
+- Use each project's pinned Nix environment, not global Rustup or NVM.
+  Containers use rootless Podman, not a privileged Docker daemon.
+
+## Applications and Git
+
+- Installed tools: {{ keel_tools | default([]) | join(', ') or 'none recorded' }}.
+  Shared instructions and skills are linked for
+  {{ keel_agentfiles_resolved_link_tools | join(', ') }}.
+- GitHub uses gh-managed HTTPS authentication
+  {%- if keel_git_token_configured | default(false) | bool %}
+  with the fleet's `github-token` secret. The value is never written to this
+  file.
+  {%- else %}
+  with an interactive `gh auth login` as a manual step.
+  {%- endif %}
+  SSH commit and tag signing use a node-local key; do not disable signing.
+{% if keel_agentfiles_pull_timer | bool %}
+- `{{ keel_agentfiles_pull_unit }}.timer` runs `capstan-sync --pull` every six
+  hours. It fast-forwards only a clean `main` checkout and leaves a dirty or
+  pinned checkout alone.
+{% else %}
+- No automatic agentfiles pull timer is configured. Update the checkout
+  deliberately with `capstan-sync --pull`.
+{% endif %}
+
+## Knowledge base
+
+Disabled. Do not clone, copy, or sync the operator's personal knowledge
+checkout unless this section is deliberately replaced with a reviewed local
+path and permission.
+
+## Hand-written notes
+
+{{ keel_agentfiles_rendered_notes }}

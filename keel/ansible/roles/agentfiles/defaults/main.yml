@@ -1,0 +1,51 @@
+---
+# The shared configuration checkout. HTTPS keeps a fresh node from needing a
+# GitHub credential just to clone; the git role's gh helper handles private
+# fetches later. Tests point this at a local bare repository.
+keel_agentfiles_repo_url: https://github.com/w3irdrobot/agentfiles.git
+
+# Branch, tag, or commit to check out. main follows the shared configuration;
+# a fleet can pin a reviewed revision in its node file.
+keel_agentfiles_revision: main
+
+# The systemd user timer that fast-forwards the checkout every six hours.
+keel_agentfiles_pull_timer: false
+
+# Empty means <execution user home>/projects, the @projects subvolume the base
+# role mounts. A fleet with a different layout can set an absolute path.
+keel_agentfiles_checkout_root: ""
+
+# Empty means the tools the node selects, limited to what link.py supports.
+# A node running only agy or paseo still links the shared .agents content
+# through maple, which has no tool-specific links of its own.
+keel_agentfiles_link_tools: []
+
+# The checkout root's host/owner path, matching Capstan's repository keys.
+keel_agentfiles_checkout_relpath: github.com/w3irdrobot/agentfiles
+
+# The pull timer runs capstan-sync; the wrapper only decides whether the
+# checkout is safe to pull, so it must not live inside the checkout.
+keel_agentfiles_pull_command_relpath: .local/bin/capstan-sync
+keel_agentfiles_pull_wrapper_relpath: .local/libexec/keel/agentfiles-pull
+keel_agentfiles_pull_unit: keel-agentfiles-pull
+
+# node.md is rendered from these values; the foundation roles own the
+# originals, which context.yml reads instead of copying.
+keel_agentfiles_handwritten_begin: "<!-- BEGIN HAND-WRITTEN NOTES -->"
+keel_agentfiles_handwritten_end: "<!-- END HAND-WRITTEN NOTES -->"
+# Finds the notes an earlier run kept, or an operator's edit between markers.
+keel_agentfiles_handwritten_pattern: >-
+  (?s){{ keel_agentfiles_handwritten_begin | regex_escape }}.*?{{ keel_agentfiles_handwritten_end | regex_escape }}
+keel_agentfiles_handwritten_default: |
+  <!-- BEGIN HAND-WRITTEN NOTES -->
+  Add machine-specific notes between these markers. The agentfiles role
+  preserves this section on every run and rewrites everything outside it.
+  <!-- END HAND-WRITTEN NOTES -->
+
+# The command lookup for link.py.
+keel_agentfiles_command_path: /usr/local/bin:/usr/bin:/bin
+
+# The timer's lookup. capstan-sync builds Capstan's tools with Nix and pnpm,
+# so both Nix profile directories must be here even though the service has no
+# login shell to set them up.
+keel_agentfiles_service_path: "%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin"

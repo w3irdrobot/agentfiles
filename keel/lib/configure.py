@@ -419,6 +419,7 @@ def configure(argv):
                   file=sys.stderr)
 
     node_git = node.get("git") or {}
+    node_agentfiles = node.get("agentfiles") or {}
     fleet_secret_names = fleet_file.get("secrets") or []
 
     try:
@@ -441,6 +442,8 @@ def configure(argv):
         "keel_tools": list(node.get("tools") or []),
         "keel_execution_user": execution_user,
         "keel_kache": node.get("kache") or {},
+        "keel_agentfiles_revision": node_agentfiles.get("revision", "main"),
+        "keel_agentfiles_pull_timer": node_agentfiles.get("pull_timer", False),
     }
     node_inventory = inventory(args.node, host, user)
 

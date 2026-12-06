@@ -1,0 +1,118 @@
+---
+- name: Resolve execution user context and paths
+  ansible.builtin.import_tasks: context.yml
+
+- name: Create the agentfiles checkout directory
+  ansible.builtin.file:
+    path: "{{ keel_agentfiles_checkout }}"
+    state: directory
+    mode: "0755"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+
+- name: Clone agentfiles and check out the selected revision
+  ansible.builtin.git:
+    repo: "{{ keel_agentfiles_repo_url }}"
+    dest: "{{ keel_agentfiles_checkout }}"
+    version: "{{ keel_agentfiles_revision }}"
+    remote: origin
+    update: true
+    force: false
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment:
+    HOME: "{{ keel_agentfiles_home }}"
+    GIT_TERMINAL_PROMPT: "0"
+
+# link.py owns the destination layout and conflict rules; run it rather than
+# reimplementing them. It prints one 'Linked: <destination> -> <source>' line
+# per link it writes, which is what the changed_when counts.
+- name: Link shared instructions, skills, and commands
+  ansible.builtin.command:
+    argv:
+      - "{{ keel_agentfiles_checkout }}/link.py"
+      - --tools
+      - "{{ keel_agentfiles_resolved_link_tools | join(',') }}"
+      - --capstan
+      - --keel
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_env }}"
+  register: keel_agentfiles_link_run
+  changed_when: "'Linked: ' in keel_agentfiles_link_run.stdout"
+  failed_when: false
+
+- name: Fail with link.py's conflict message
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_link_run.rc == 0
+    fail_msg: >-
+      link.py could not link the shared configuration:
+      {{ keel_agentfiles_link_run.stderr | trim
+         or keel_agentfiles_link_run.stdout | trim }}
+
+- name: Create the node guidance directory
+  ansible.builtin.file:
+    path: "{{ keel_agentfiles_node_md | dirname }}"
+    state: directory
+    mode: "0755"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+
+- name: Check for an existing node.md
+  ansible.builtin.stat:
+    path: "{{ keel_agentfiles_node_md }}"
+  register: keel_agentfiles_node_md_stat
+
+- name: Read the existing node.md
+  ansible.builtin.slurp:
+    src: "{{ keel_agentfiles_node_md }}"
+  register: keel_agentfiles_node_md_raw
+  when: keel_agentfiles_node_md_stat.stat.exists
+
+- name: Decode the existing node.md
+  ansible.builtin.set_fact:
+    keel_agentfiles_previous_node_md: >-
+      {{ keel_agentfiles_node_md_raw.content | default('') | b64decode }}
+
+- name: Find the hand-written notes already in node.md
+  ansible.builtin.set_fact:
+    keel_agentfiles_marked_notes: >-
+      {{ keel_agentfiles_previous_node_md
+         | regex_search(keel_agentfiles_handwritten_pattern)
+         | default('', true) }}
+
+- name: Keep the hand-written notes that are already marked
+  ansible.builtin.set_fact:
+    keel_agentfiles_rendered_notes: "{{ keel_agentfiles_marked_notes }}"
+  when: keel_agentfiles_marked_notes | length > 0
+
+# A node.md written before Keel managed it has no markers. Keep all of it
+# inside the hand-written section rather than replacing an operator's notes.
+- name: Put an unmarked node.md inside the hand-written section
+  ansible.builtin.set_fact:
+    keel_agentfiles_rendered_notes: >-
+      {{ keel_agentfiles_handwritten_begin
+         ~ '\n' ~ keel_agentfiles_previous_node_md ~ '\n'
+         ~ keel_agentfiles_handwritten_end }}
+  when:
+    - keel_agentfiles_marked_notes | length == 0
+    - keel_agentfiles_previous_node_md | trim | length > 0
+
+- name: Start the hand-written section from the default
+  ansible.builtin.set_fact:
+    keel_agentfiles_rendered_notes: "{{ keel_agentfiles_handwritten_default }}"
+  when:
+    - keel_agentfiles_marked_notes | length == 0
+    - keel_agentfiles_previous_node_md | trim | length == 0
+
+- name: Render the node guidance
+  ansible.builtin.template:
+    src: node.md.j2
+    dest: "{{ keel_agentfiles_node_md }}"
+    mode: "0644"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+
+- name: Configure the optional pull timer
+  ansible.builtin.import_tasks: timer.yml

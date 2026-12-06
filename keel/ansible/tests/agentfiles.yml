@@ -1,0 +1,372 @@
+---
+# Applies the agentfiles role to a throwaway Fedora container. The pre-tasks
+# build a local bare repository from this checkout's real link.py, skills,
+# instructions, and commands, so the role's links and pull timer are tested
+# without the network. The post-tasks prove the hand-written node.md section
+# survives a rerun and that the timer fast-forwards a clean checkout and
+# leaves a dirty one alone.
+- name: Apply the agentfiles role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - agentfiles.vars.yml
+  pre_tasks:
+    - name: Install git
+      ansible.builtin.dnf:
+        name: git-core
+        state: present
+
+    - name: Ensure the execution user exists
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+
+    - name: Create the fixture directories
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ keel_execution_user }}"
+        group: "{{ keel_execution_user }}"
+        mode: "0755"
+      loop:
+        - "{{ keel_agentfiles_test_root }}"
+        - "{{ keel_agentfiles_test_source }}"
+        - "{{ keel_agentfiles_test_source }}/capstan/paseo"
+        - "{{ keel_agentfiles_test_source }}/instructions"
+        - "{{ keel_agentfiles_test_source }}/git"
+
+    - name: Copy the real linker and shared content into the fixture
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../../{{ item.src }}"
+        dest: "{{ keel_agentfiles_test_source }}/{{ item.dest }}"
+        owner: "{{ keel_execution_user }}"
+        group: "{{ keel_execution_user }}"
+        mode: preserve
+      loop:
+        - src: link.py
+          dest: link.py
+        - src: instructions/AGENTS.md
+          dest: instructions/AGENTS.md
+        - src: git/ignore
+          dest: git/ignore
+        - src: skills/
+          dest: skills/
+        - src: capstan/bin/
+          dest: capstan/bin/
+        - src: capstan/paseo/package.json
+          dest: capstan/paseo/package.json
+        - src: keel/bin/
+          dest: keel/bin/
+
+    # Everything that drives git runs as the execution user, the way the role
+    # runs link.py: one block owns the identity and HOME for it.
+    - name: Build the fixture repository and its upstream
+      become: true
+      become_user: "{{ keel_execution_user }}"
+      environment:
+        HOME: "{{ keel_execution_user_home }}"
+      block:
+        - name: Initialize the fixture repository
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ keel_agentfiles_test_source }}"
+              - init
+              - -q
+              - -b
+              - main
+            creates: "{{ keel_agentfiles_test_source }}/.git/HEAD"
+
+        - name: Configure the fixture repository identity
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ keel_agentfiles_test_source }}"
+              - config
+              - "{{ item.key }}"
+              - "{{ item.value }}"
+          loop:
+            - key: user.name
+              value: Keel Test
+            - key: user.email
+              value: keel-test@example.com
+          changed_when: false
+
+        - name: Commit the fixture content
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              git -C "{{ keel_agentfiles_test_source }}" add .
+              git -C "{{ keel_agentfiles_test_source }}" commit -q -m 'fixture content'
+            creates: "{{ keel_agentfiles_test_source }}/.git/refs/heads/main"
+
+        - name: Clone the fixture as the local upstream
+          ansible.builtin.command:
+            argv:
+              - git
+              - clone
+              - -q
+              - --bare
+              - "{{ keel_agentfiles_test_source }}"
+              - "{{ keel_agentfiles_test_upstream }}"
+            creates: "{{ keel_agentfiles_test_upstream }}/HEAD"
+
+        - name: Point the fixture source at the local upstream
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ keel_agentfiles_test_source }}"
+              - remote
+              - add
+              - upstream
+              - "{{ keel_agentfiles_test_upstream }}"
+          changed_when: false
+          failed_when: false
+
+    # capstan-sync builds the Capstan tools after a pull. The timer test is
+    # about Git and the unit, not Nix, so these stand-ins keep it offline.
+    # They live in the two Nix profile directories the unit's PATH must
+    # include: one in each, so removing either directory from the service
+    # PATH makes this scenario fail.
+    - name: Create the default Nix profile directory
+      ansible.builtin.file:
+        path: /nix/var/nix/profiles/default/bin
+        state: directory
+        mode: "0755"
+
+    - name: Create the execution user's Nix profile directory
+      ansible.builtin.file:
+        path: "{{ keel_execution_user_home }}/.nix-profile/bin"
+        state: directory
+        owner: "{{ keel_execution_user }}"
+        group: "{{ keel_execution_user }}"
+        mode: "0755"
+
+    - name: Install the nix stand-in in the default profile
+      ansible.builtin.copy:
+        dest: /nix/var/nix/profiles/default/bin/nix
+        content: "#!/bin/sh\nexit 0\n"
+        mode: "0755"
+
+    - name: Install the pnpm stand-in in the execution user's profile
+      ansible.builtin.copy:
+        dest: "{{ keel_execution_user_home }}/.nix-profile/bin/pnpm"
+        content: "#!/bin/sh\nexit 0\n"
+        owner: "{{ keel_execution_user }}"
+        group: "{{ keel_execution_user }}"
+        mode: "0755"
+
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/agentfiles  # noqa role-name[path]
+
+  post_tasks:
+    - name: Add a hand-written note to node.md
+      ansible.builtin.lineinfile:
+        path: "{{ keel_agentfiles_node_md }}"
+        insertafter: "^{{ keel_agentfiles_handwritten_begin | regex_escape }}$"
+        line: "HANDWRITTEN-SENTINEL-0f8a1b2c3d4e5f60718293a4b5c6d7e8"
+      become: true
+      become_user: "{{ keel_execution_user }}"
+
+    - name: Re-apply the role after the hand-written edit
+      ansible.builtin.include_role:
+        name: agentfiles
+
+    - name: Read node.md after the rerun
+      ansible.builtin.slurp:
+        src: "{{ keel_agentfiles_node_md }}"
+      register: keel_agentfiles_test_node_md
+
+    - name: Assert the hand-written note survived exactly once
+      ansible.builtin.assert:
+        that:
+          - (keel_agentfiles_test_node_md.content | b64decode
+             | regex_findall('HANDWRITTEN-SENTINEL-0f8a1b2c3d4e5f60718293a4b5c6d7e8')
+             | length) == 1
+        fail_msg: "the role did not preserve the hand-written node.md section"
+
+    - name: Check whether the timer was already exercised
+      ansible.builtin.stat:
+        path: "{{ keel_agentfiles_test_root }}/timer-tested"
+      register: keel_agentfiles_test_timer_tested
+
+    # The container keeps its state between run-role's passes, so the timer
+    # work happens once and its result is marked for the later passes.
+    - name: Exercise the pull timer
+      when: not keel_agentfiles_test_timer_tested.stat.exists
+      block:
+        - name: Install the pull timer for the exercise
+          ansible.builtin.include_role:
+            name: agentfiles
+          vars:
+            keel_agentfiles_pull_timer: true
+
+        - name: Verify the role with the timer enabled
+          ansible.builtin.include_role:
+            name: agentfiles
+            tasks_from: verify.yml
+          vars:
+            keel_agentfiles_pull_timer: true
+
+        - name: Stop the timer while its service is run by hand
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - --user
+              - stop
+              - "{{ keel_agentfiles_pull_unit }}.timer"
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment: "{{ keel_agentfiles_user_manager_env }}"
+          changed_when: false
+
+        - name: Add a commit to the local upstream
+          ansible.builtin.copy:
+            dest: "{{ keel_agentfiles_test_source }}/timer-test.txt"
+            content: "new upstream content\n"
+            owner: "{{ keel_execution_user }}"
+            group: "{{ keel_execution_user }}"
+            mode: "0644"
+
+        - name: Commit and push the new upstream commit
+          ansible.builtin.shell:
+            cmd: |
+              set -euo pipefail
+              git -C "{{ keel_agentfiles_test_source }}" add timer-test.txt
+              git -C "{{ keel_agentfiles_test_source }}" commit -q -m 'timer test commit'
+              git -C "{{ keel_agentfiles_test_source }}" push -q upstream main
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment:
+            HOME: "{{ keel_execution_user_home }}"
+          changed_when: true
+
+        - name: Run the pull service once
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - --user
+              - start
+              - "{{ keel_agentfiles_pull_unit }}.service"
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment: "{{ keel_agentfiles_user_manager_env }}"
+          changed_when: false
+
+        - name: Read the checkout's revision
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ keel_agentfiles_checkout }}"
+              - rev-parse
+              - HEAD
+          register: keel_agentfiles_test_pulled_revision
+          changed_when: false
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment:
+            HOME: "{{ keel_execution_user_home }}"
+
+        - name: Read the upstream revision
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ keel_agentfiles_test_source }}"
+              - rev-parse
+              - HEAD
+          register: keel_agentfiles_test_upstream_revision
+          changed_when: false
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment:
+            HOME: "{{ keel_execution_user_home }}"
+
+        - name: Assert the timer fast-forwarded the checkout
+          ansible.builtin.assert:
+            that:
+              - keel_agentfiles_test_pulled_revision.stdout
+                == keel_agentfiles_test_upstream_revision.stdout
+            fail_msg: "the pull timer did not fast-forward to the new upstream commit"
+
+        - name: Record the fast-forwarded revision
+          ansible.builtin.set_fact:
+            keel_agentfiles_test_clean_revision: "{{ keel_agentfiles_test_pulled_revision.stdout }}"
+
+        - name: Dirty the checkout with an untracked file
+          ansible.builtin.copy:
+            dest: "{{ keel_agentfiles_checkout }}/dirty-untracked-file"
+            content: "local work the timer must not touch\n"
+            owner: "{{ keel_execution_user }}"
+            group: "{{ keel_execution_user }}"
+            mode: "0644"
+
+        - name: Run the pull service against the dirty checkout
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - --user
+              - start
+              - "{{ keel_agentfiles_pull_unit }}.service"
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment: "{{ keel_agentfiles_user_manager_env }}"
+          changed_when: false
+
+        - name: Read the dirty checkout's revision
+          ansible.builtin.command:
+            argv:
+              - git
+              - -C
+              - "{{ keel_agentfiles_checkout }}"
+              - rev-parse
+              - HEAD
+          register: keel_agentfiles_test_dirty_revision
+          changed_when: false
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment:
+            HOME: "{{ keel_execution_user_home }}"
+
+        - name: Assert the dirty checkout was left alone
+          ansible.builtin.assert:
+            that:
+              - keel_agentfiles_test_dirty_revision.stdout == keel_agentfiles_test_clean_revision
+            fail_msg: "the pull timer changed a dirty checkout"
+
+        - name: Remove the untracked test file
+          ansible.builtin.file:
+            path: "{{ keel_agentfiles_checkout }}/dirty-untracked-file"
+            state: absent
+
+        - name: Restart the timer
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - --user
+              - start
+              - "{{ keel_agentfiles_pull_unit }}.timer"
+          become: true
+          become_user: "{{ keel_execution_user }}"
+          environment: "{{ keel_agentfiles_user_manager_env }}"
+          changed_when: false
+
+        - name: Mark the timer as exercised
+          ansible.builtin.copy:
+            dest: "{{ keel_agentfiles_test_root }}/timer-tested"
+            content: "done\n"
+            mode: "0644"
+
+        - name: Remove the pull timer after the exercise
+          ansible.builtin.include_role:
+            name: agentfiles
+          vars:
+            keel_agentfiles_pull_timer: false

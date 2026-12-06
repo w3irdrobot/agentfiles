@@ -1,0 +1,213 @@
+---
+# Read-only verification for the agentfiles role. Every command is changed=0
+# and each failure names what is broken.
+- name: Resolve execution user context and paths
+  ansible.builtin.import_tasks: context.yml
+
+- name: Check the agentfiles checkout exists
+  ansible.builtin.stat:
+    path: "{{ keel_agentfiles_checkout }}/.git"
+  register: keel_agentfiles_verify_checkout
+
+- name: Assert the agentfiles checkout exists
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_verify_checkout.stat.exists
+    fail_msg: "agentfiles checkout is missing at {{ keel_agentfiles_checkout }}"
+
+- name: Read the checkout's origin URL
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - "{{ keel_agentfiles_checkout }}"
+      - remote
+      - get-url
+      - origin
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_env }}"
+  register: keel_agentfiles_verify_origin
+  changed_when: false
+  failed_when: false
+
+- name: Assert the checkout came from the configured repository
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_verify_origin.rc == 0
+      - keel_agentfiles_verify_origin.stdout | trim == keel_agentfiles_repo_url
+    fail_msg: >-
+      {{ keel_agentfiles_checkout }} origin is
+      {{ keel_agentfiles_verify_origin.stdout | default('') | trim | to_json }},
+      expected {{ keel_agentfiles_repo_url | to_json }}
+
+- name: Resolve the checked-out revision
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - "{{ keel_agentfiles_checkout }}"
+      - rev-parse
+      - --verify
+      - HEAD
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_env }}"
+  register: keel_agentfiles_verify_head
+  changed_when: false
+  failed_when: false
+
+- name: Resolve the selected revision
+  ansible.builtin.command:
+    argv:
+      - git
+      - -C
+      - "{{ keel_agentfiles_checkout }}"
+      - rev-parse
+      - --verify
+      - "{{ keel_agentfiles_revision }}^{commit}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_env }}"
+  register: keel_agentfiles_verify_selected
+  changed_when: false
+  failed_when: false
+
+- name: Assert the checkout is at the selected revision
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_verify_head.rc == 0
+      - keel_agentfiles_verify_selected.rc == 0
+      - keel_agentfiles_verify_head.stdout | trim
+        == keel_agentfiles_verify_selected.stdout | trim
+    fail_msg: >-
+      {{ keel_agentfiles_checkout }} is not at
+      {{ keel_agentfiles_revision }}:
+      {{ [keel_agentfiles_verify_head.stderr,
+          keel_agentfiles_verify_selected.stderr] | join(' ') | trim }}
+
+# link.py's dry run is the real consumer of the links: it checks every
+# instruction, skill, and command destination and reports what is missing or
+# conflicting. --dry-run leaves the node untouched.
+- name: Check every link against the checkout
+  ansible.builtin.command:
+    argv:
+      - "{{ keel_agentfiles_checkout }}/link.py"
+      - --tools
+      - "{{ keel_agentfiles_resolved_link_tools | join(',') }}"
+      - --capstan
+      - --keel
+      - --dry-run
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_env }}"
+  register: keel_agentfiles_verify_links
+  changed_when: false
+  failed_when: false
+
+- name: Assert links resolve into the checkout
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_verify_links.rc == 0
+      - "'Would link:' not in keel_agentfiles_verify_links.stdout"
+    fail_msg: >-
+      shared instruction or skill links are missing or do not resolve into
+      {{ keel_agentfiles_checkout }}:
+      {{ keel_agentfiles_verify_links.stderr | trim
+         or keel_agentfiles_verify_links.stdout | trim }}
+
+- name: Check node.md exists
+  ansible.builtin.stat:
+    path: "{{ keel_agentfiles_node_md }}"
+  register: keel_agentfiles_verify_node_md
+
+- name: Assert node.md exists
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_verify_node_md.stat.exists
+      - keel_agentfiles_verify_node_md.stat.isreg
+    fail_msg: "node guidance is missing at {{ keel_agentfiles_node_md }}"
+
+- name: Read node.md
+  ansible.builtin.slurp:
+    src: "{{ keel_agentfiles_node_md }}"
+  register: keel_agentfiles_verify_node_md_raw
+
+- name: Check the rendered node guidance
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_handwritten_begin in keel_agentfiles_node_md_text
+      - keel_agentfiles_handwritten_end in keel_agentfiles_node_md_text
+      - expected_checkout_root in keel_agentfiles_node_md_text
+      - expected_agentfiles_checkout in keel_agentfiles_node_md_text
+      - expected_tools in keel_agentfiles_node_md_text
+    fail_msg: >-
+      {{ keel_agentfiles_node_md }} does not name this node's tools, checkout
+      root, agentfiles checkout, and hand-written section
+  vars:
+    keel_agentfiles_node_md_text: "{{ keel_agentfiles_verify_node_md_raw.content | b64decode }}"
+    expected_checkout_root: "- Checkout root: `{{ keel_agentfiles_resolved_checkout_root }}`"
+    expected_agentfiles_checkout: "- Agentfiles checkout: `{{ keel_agentfiles_checkout }}`"
+    expected_tools: "- Installed tools: {{ keel_tools | default([]) | join(', ') or 'none recorded' }}"
+
+- name: Check the pull timer units and wrapper
+  ansible.builtin.stat:
+    path: "{{ item }}"
+  loop:
+    - "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.timer"
+    - "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.service"
+    - "{{ keel_agentfiles_pull_wrapper }}"
+  register: keel_agentfiles_verify_timer_files
+
+- name: Assert the pull timer exists exactly when configured
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists == (keel_agentfiles_pull_timer | bool)
+    fail_msg: >-
+      {{ item.item }} exists={{ item.stat.exists }}, expected
+      {{ keel_agentfiles_pull_timer | bool }} for agentfiles.pull_timer
+  loop: "{{ keel_agentfiles_verify_timer_files.results }}"
+  loop_control:
+    label: "{{ item.item }}"
+
+- name: Check the pull timer is enabled
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - is-enabled
+      - "{{ keel_agentfiles_pull_unit }}.timer"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_manager_env }}"
+  register: keel_agentfiles_verify_timer_enabled
+  changed_when: false
+  failed_when: false
+  when: keel_agentfiles_pull_timer | bool
+
+- name: Check the pull timer is active
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - is-active
+      - "{{ keel_agentfiles_pull_unit }}.timer"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_manager_env }}"
+  register: keel_agentfiles_verify_timer_active
+  changed_when: false
+  failed_when: false
+  when: keel_agentfiles_pull_timer | bool
+
+- name: Assert the pull timer is enabled and active
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_verify_timer_enabled.rc == 0
+      - keel_agentfiles_verify_timer_active.rc == 0
+    fail_msg: >-
+      {{ keel_agentfiles_pull_unit }}.timer must be enabled and active when
+      agentfiles.pull_timer is true (is-enabled
+      {{ keel_agentfiles_verify_timer_enabled.rc }}, is-active
+      {{ keel_agentfiles_verify_timer_active.rc }})
+  when: keel_agentfiles_pull_timer | bool

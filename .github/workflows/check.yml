@@ -141,3 +141,6 @@ jobs:
 
       - name: Apply the paseo role twice and require a no-change second run
         run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role paseo
+
+      - name: Apply the agentfiles role twice and require a no-change second run
+        run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role agentfiles

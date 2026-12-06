@@ -106,6 +106,7 @@ git:                               # optional; overrides fleet git.name / git.em
   email: builder-1@example.com
 agentfiles:                        # optional
   pull_timer: true
+  revision: main                   # optional branch, tag, or commit
 ```
 
 Rules worth knowing:
@@ -121,6 +122,8 @@ Rules worth knowing:
 - Created nodes run Fedora, and their `data_gb` is at least 1: every created
   node has a data volume
   ([D-008](../docs/designs/keel/decisions.md)).
+- `agentfiles.revision` defaults to `main`. A pinned revision is never moved by
+  the pull timer, which only fast-forwards a clean `main` checkout.
 
 ## keel-configure
 

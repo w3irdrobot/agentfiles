@@ -1,0 +1,11 @@
+[Unit]
+Description=Fast-forward the agentfiles checkout
+Documentation=https://github.com/w3irdrobot/agentfiles
+ConditionPathExists={{ keel_agentfiles_pull_command }}
+
+[Service]
+Type=oneshot
+ExecStart={{ keel_agentfiles_pull_wrapper }}
+# capstan-sync builds Capstan's tools with Nix and pnpm after pulling.
+Environment=PATH={{ keel_agentfiles_service_path }}
+Environment=HOME=%h

@@ -308,6 +308,22 @@ tools: [codex]
         node = AWS_NODE + "agentfiles:\n  pull_timer: yes please\n"
         self.check_fails("pull_timer", nodes={"builder-1.yaml": node})
 
+    def test_agentfiles_accepts_a_branch_tag_or_commit_revision(self):
+        for revision in ("main", "v1.2.3", "feature/node-config", "0123abcd"):
+            with self.subTest(revision=revision):
+                node = AWS_NODE + f"agentfiles:\n  revision: {revision}\n"
+                self.check(nodes={"builder-1.yaml": node})
+
+    def test_agentfiles_rejects_a_revision_git_could_read_as_an_option(self):
+        node = AWS_NODE + "agentfiles:\n  revision: --upload-pack=evil\n"
+        self.check_fails("agentfiles.revision",
+                         nodes={"builder-1.yaml": node})
+
+    def test_agentfiles_rejects_a_revision_with_whitespace(self):
+        node = AWS_NODE + "agentfiles:\n  revision: feature branch\n"
+        self.check_fails("agentfiles.revision",
+                         nodes={"builder-1.yaml": node})
+
     def test_missing_git_identity_is_rejected(self):
         fleet_without_git = FLEET.replace(
             "git:\n  name: Alex Example\n  email: alex@example.com\n", "")

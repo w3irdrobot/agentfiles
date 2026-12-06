@@ -513,6 +513,7 @@ def verify(argv):
         if step.check is not None
     ]
     node_git = node.get("git") or {}
+    node_agentfiles = node.get("agentfiles") or {}
     extra_vars = {
         "keel_node_name": args.node,
         "keel_provider": node.get("provider"),
@@ -530,6 +531,8 @@ def verify(argv):
         "keel_manual_checks": manual_checks,
         "keel_execution_user": execution_user,
         "keel_kache": node.get("kache") or {},
+        "keel_agentfiles_revision": node_agentfiles.get("revision", "main"),
+        "keel_agentfiles_pull_timer": node_agentfiles.get("pull_timer", False),
     }
     node_inventory = configure.inventory(args.node, host, user)
 

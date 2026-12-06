@@ -31,6 +31,8 @@ roles/<name>/
 | `keel_git_email` | The node's `git.email` |
 | `keel_git_token_configured` | Whether the fleet names the `github-token` secret |
 | `keel_kache` | The node's `kache` mapping (`bucket`, `region`), or empty |
+| `keel_agentfiles_revision` | The node's `agentfiles.revision`, or `main` |
+| `keel_agentfiles_pull_timer` | Whether the node asks for the six-hour pull timer |
 | `keel_roles` | The roles selected for this run |
 | `keel_tools` | The node's `tools` list from its file, unchanged when `--role` runs one role |
 
@@ -50,6 +52,21 @@ every secret named in `fleet.yaml` to such a variable — and marks every task
 that touches it `no_log: true` (a test enforces this). The `runtime` role,
 for example, expects a fleet with a Kache bucket on a non-EC2 node to name
 the secrets `kache-s3-access-key` and `kache-s3-secret-key`.
+
+## The agentfiles role
+
+`agentfiles` clones the shared configuration over HTTPS into
+`<checkout root>/github.com/w3irdrobot/agentfiles`, runs `link.py` for the
+node's tools with `--capstan --keel`, and renders
+`~/.config/agent-config/node.md`. The checkout root defaults to the execution
+user's `~/projects`; the role reads the base, Nix, and runtime defaults for the
+machine description instead of copying their values. Everything in `node.md`
+outside the marked hand-written section is rewritten on each run.
+
+The node's `agentfiles.revision` selects a branch, tag, or commit (default
+`main`). With `agentfiles.pull_timer: true`, a systemd user timer runs
+`capstan-sync --pull` every six hours. The wrapper skips a dirty checkout or
+one that is not on `main`, so a pinned revision is never moved by the timer.
 
 ## `tasks/verify.yml` contract
 

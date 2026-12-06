@@ -1,0 +1,119 @@
+---
+# A systemd user timer keeps the checkout current without a master node
+# pushing to it. Lingering starts the execution user's manager at boot, so
+# the timer runs while nobody is logged in.
+- name: Let the execution user's services run without a login session
+  ansible.builtin.command:
+    argv:
+      - loginctl
+      - enable-linger
+      - "{{ keel_execution_user }}"
+    creates: "/var/lib/systemd/linger/{{ keel_execution_user }}"
+  when: keel_agentfiles_pull_timer | bool
+
+- name: Wait for the execution user's service manager
+  ansible.builtin.wait_for:
+    path: "/run/user/{{ keel_agentfiles_uid }}/bus"
+    timeout: 60
+  when: keel_agentfiles_pull_timer | bool
+
+- name: Create the user unit and wrapper directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop:
+    - "{{ keel_agentfiles_unit_dir }}"
+    - "{{ keel_agentfiles_pull_wrapper | dirname }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  when: keel_agentfiles_pull_timer | bool
+
+- name: Install the pull wrapper
+  ansible.builtin.template:
+    src: agentfiles-pull.j2
+    dest: "{{ keel_agentfiles_pull_wrapper }}"
+    mode: "0755"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  when: keel_agentfiles_pull_timer | bool
+
+- name: Install the user service and timer
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ keel_agentfiles_unit_dir }}/{{ item }}"
+    mode: "0644"
+  loop:
+    - "{{ keel_agentfiles_pull_unit }}.service"
+    - "{{ keel_agentfiles_pull_unit }}.timer"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  register: keel_agentfiles_units
+  when: keel_agentfiles_pull_timer | bool
+
+- name: Enable and start the pull timer
+  ansible.builtin.systemd_service:
+    name: "{{ keel_agentfiles_pull_unit }}.timer"
+    scope: user
+    enabled: true
+    state: "{{ 'restarted' if keel_agentfiles_units.changed else 'started' }}"
+    daemon_reload: "{{ keel_agentfiles_units.changed }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_manager_env }}"
+  when: keel_agentfiles_pull_timer | bool
+
+# Turning the timer off must remove the units, not leave a disabled timer
+# behind. Stop it through the user manager when that is available; otherwise
+# removing the enablement symlink below is enough.
+- name: Check the installed timer unit
+  ansible.builtin.stat:
+    path: "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.timer"
+  register: keel_agentfiles_timer_unit
+  when: not keel_agentfiles_pull_timer | bool
+
+- name: Check the execution user's service manager
+  ansible.builtin.stat:
+    path: "/run/user/{{ keel_agentfiles_uid }}/bus"
+  register: keel_agentfiles_user_bus
+  when: not keel_agentfiles_pull_timer | bool
+
+- name: Stop and disable the pull timer
+  ansible.builtin.systemd_service:
+    name: "{{ keel_agentfiles_pull_unit }}.timer"
+    scope: user
+    enabled: false
+    state: stopped
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_manager_env }}"
+  when:
+    - not keel_agentfiles_pull_timer | bool
+    - keel_agentfiles_timer_unit.stat.exists | default(false)
+    - keel_agentfiles_user_bus.stat.exists | default(false)
+
+- name: Remove the pull timer, service, and wrapper
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop:
+    - "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.timer"
+    - "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.service"
+    - "{{ keel_agentfiles_unit_dir }}/timers.target.wants/{{ keel_agentfiles_pull_unit }}.timer"
+    - "{{ keel_agentfiles_pull_wrapper }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  register: keel_agentfiles_timer_removed
+  when: not keel_agentfiles_pull_timer | bool
+
+- name: Reload the execution user's manager after removing units
+  ansible.builtin.systemd_service:
+    scope: user
+    daemon_reload: true
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_agentfiles_user_manager_env }}"
+  when:
+    - not keel_agentfiles_pull_timer | bool
+    - keel_agentfiles_user_bus.stat.exists | default(false)
+    - keel_agentfiles_timer_removed.changed | default(false)

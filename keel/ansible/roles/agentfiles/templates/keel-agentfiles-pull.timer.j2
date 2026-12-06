@@ -1,0 +1,10 @@
+[Unit]
+Description=Pull agentfiles every six hours
+
+[Timer]
+OnCalendar=*-*-* 00/6:00:00
+Persistent=true
+Unit={{ keel_agentfiles_pull_unit }}.service
+
+[Install]
+WantedBy=timers.target

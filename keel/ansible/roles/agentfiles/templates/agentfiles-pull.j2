@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Run capstan-sync --pull only when the checkout is safe to fast-forward.
+# A dirty checkout (including untracked files) is left exactly as it is, and
+# the timer treats that as a successful no-op rather than a failure.
+set -euo pipefail
+
+checkout={{ keel_agentfiles_checkout | quote }}
+
+if [[ ! -d "$checkout/.git" ]]; then
+    printf 'agentfiles: no checkout at %s; skipping pull\n' "$checkout"
+    exit 0
+fi
+
+branch="$(git -C "$checkout" symbolic-ref --quiet --short HEAD || true)"
+if [[ "$branch" != main ]]; then
+    printf 'agentfiles: %s is on %s, not main; skipping pull\n' \
+        "$checkout" "${branch:-a detached HEAD}"
+    exit 0
+fi
+
+if [[ -n "$(git -C "$checkout" status --porcelain --untracked-files=all)" ]]; then
+    printf 'agentfiles: %s has local changes; skipping pull\n' "$checkout"
+    exit 0
+fi
+
+exec "$HOME/{{ keel_agentfiles_pull_command_relpath }}" --pull

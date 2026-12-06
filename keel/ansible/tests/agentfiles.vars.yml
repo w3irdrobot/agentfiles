@@ -1,0 +1,24 @@
+---
+# Throwaway execution user and a local bare repository standing in for
+# GitHub. The scenario builds that repository from this checkout before the
+# role runs, so the links and the pull timer exercise real content without
+# depending on the network.
+keel_node_name: agentfiles-test
+keel_provider: adopt
+keel_execution_user: w3irdrobot
+keel_execution_user_home: /home/w3irdrobot
+keel_tools:
+  - codex
+  - claude
+  - maple
+keel_git_token_configured: false
+keel_kache: {}
+keel_data_device: ""
+keel_agentfiles_revision: main
+
+keel_agentfiles_test_root: /home/w3irdrobot/.cache/keel-agentfiles-fixture
+# The working copy the scenario commits to, and the bare repository the role
+# clones from and the timer pulls.
+keel_agentfiles_test_source: "{{ keel_agentfiles_test_root }}/src"
+keel_agentfiles_test_upstream: "{{ keel_agentfiles_test_root }}/upstream.git"
+keel_agentfiles_repo_url: "file://{{ keel_agentfiles_test_upstream }}"

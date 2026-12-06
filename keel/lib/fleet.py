@@ -29,6 +29,9 @@ PROXMOX_TOKEN_SECRET = "proxmox-api-token"
 GITHUB_TOKEN_SECRET = "github-token"
 PROXMOX_VM_ID_MIN = 100
 PROXMOX_VM_ID_MAX = 999999999
+# A branch, tag, or commit name git can take as a positional argument: no
+# whitespace, and no leading dash git would read as an option.
+AGENTFILES_REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 
 SSH_KEY_TYPES = {
     "ssh-ed25519",
@@ -375,10 +378,24 @@ def _check_agentfiles(value, file, problems):
     if not isinstance(value, dict):
         problems.append(f"{file}: agentfiles: expected a mapping")
         return
-    _unknown_keys(value, {"pull_timer"}, file, "agentfiles", problems)
+    _unknown_keys(value, {"pull_timer", "revision"}, file, "agentfiles", problems)
     pull_timer = value.get("pull_timer")
     if pull_timer is not None and not isinstance(pull_timer, bool):
         problems.append(f"{file}: agentfiles.pull_timer: expected true or false")
+    revision = value.get("revision")
+    if revision is not None:
+        _check_agentfiles_revision(revision, file, problems)
+
+
+def _check_agentfiles_revision(value, file, problems):
+    revision = _string(value, file, "agentfiles.revision", problems)
+    if revision is None:
+        return
+    is_revision = AGENTFILES_REVISION.fullmatch(revision) is not None
+    if not is_revision:
+        problems.append(
+            f"{file}: agentfiles.revision: expected a branch, tag, or commit "
+            "without whitespace or a leading dash")
 
 
 def _check_git_name(value, file, problems):

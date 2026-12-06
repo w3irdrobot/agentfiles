@@ -1,0 +1,116 @@
+---
+# Shared read-only setup for tasks/main.yml and tasks/verify.yml. Resolves
+# the execution user, the checkout location, and the tool selection; the
+# machine description values come from the foundation roles' defaults rather
+# than a second copy here.
+- name: Assert required agentfiles role variables are provided
+  ansible.builtin.assert:
+    that:
+      - keel_execution_user is defined
+      - keel_execution_user | trim | length > 0
+      - keel_agentfiles_revision is defined
+      - keel_agentfiles_revision is match('^[A-Za-z0-9][A-Za-z0-9._/-]*$')
+      - keel_agentfiles_pull_timer is sameas true
+        or keel_agentfiles_pull_timer is sameas false
+    fail_msg: >-
+      agentfiles role requires a non-empty keel_execution_user, a
+      branch/tag/commit in keel_agentfiles_revision without whitespace or a
+      leading dash, and a boolean keel_agentfiles_pull_timer
+
+- name: Look up the execution user's passwd entry
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ keel_execution_user }}"
+    fail_key: false
+
+- name: Assert the execution user exists
+  ansible.builtin.assert:
+    that:
+      - keel_execution_user in ansible_facts.getent_passwd
+    fail_msg: "execution user {{ keel_execution_user }} does not exist"
+
+- name: Read the foundation roles' machine defaults
+  ansible.builtin.include_vars:
+    file: "{{ role_path }}/../{{ item }}/defaults/main.yml"
+    name: "keel_agentfiles_{{ item }}_defaults"
+  loop:
+    - base
+    - nix
+    - runtime
+
+- name: Resolve execution user context and checkout paths
+  ansible.builtin.set_fact:
+    keel_agentfiles_become: >-
+      {{ (ansible_facts['user_id'] | default('root')) != keel_execution_user }}
+    keel_agentfiles_home: >-
+      {{ keel_execution_user_home
+         | default(ansible_facts.getent_passwd[keel_execution_user][4], true) }}
+    keel_agentfiles_uid: >-
+      {{ ansible_facts.getent_passwd[keel_execution_user][1] }}
+    keel_agentfiles_machine_kind: >-
+      {{ {'aws': 'AWS EC2 node', 'proxmox': 'Proxmox VM',
+          'adopt': 'adopted machine'}.get(keel_provider | default(''), 'Keel node') }}
+    keel_agentfiles_supported_link_tools:
+      - maple
+      - codex
+      - claude
+      - opencode
+
+- name: Resolve the checkout root
+  ansible.builtin.set_fact:
+    keel_agentfiles_resolved_checkout_root: >-
+      {{ keel_agentfiles_checkout_root
+         if keel_agentfiles_checkout_root | length > 0
+         else keel_agentfiles_home ~ '/projects' }}
+
+- name: Resolve the checkout path and link tool selection
+  ansible.builtin.set_fact:
+    keel_agentfiles_checkout: >-
+      {{ keel_agentfiles_resolved_checkout_root }}/{{ keel_agentfiles_checkout_relpath }}
+    keel_agentfiles_link_tool_candidates: >-
+      {{ keel_tools | default([]) | intersect(keel_agentfiles_supported_link_tools)
+         | sort }}
+
+- name: Resolve the final link tool selection
+  ansible.builtin.set_fact:
+    keel_agentfiles_resolved_link_tools: >-
+      {{ keel_agentfiles_link_tools | sort
+         if keel_agentfiles_link_tools | length > 0
+         else (keel_agentfiles_link_tool_candidates
+               if keel_agentfiles_link_tool_candidates | length > 0
+               else ['maple']) }}
+
+- name: Check the resolved paths and tool selection
+  ansible.builtin.assert:
+    that:
+      - keel_agentfiles_resolved_checkout_root is match('^/')
+      - keel_agentfiles_home is match('^/')
+      - keel_agentfiles_resolved_link_tools | length > 0
+      - keel_agentfiles_resolved_link_tools
+        | difference(keel_agentfiles_supported_link_tools) | length == 0
+    fail_msg: >-
+      agentfiles paths must be absolute and link tools must be selected from
+      {{ keel_agentfiles_supported_link_tools | join(', ') }}; got checkout
+      root {{ keel_agentfiles_resolved_checkout_root | to_json }}, home
+      {{ keel_agentfiles_home | to_json }}, tools
+      {{ keel_agentfiles_resolved_link_tools | to_json }}
+
+- name: Derive command environment and pull timer paths
+  ansible.builtin.set_fact:
+    keel_agentfiles_user_env:
+      HOME: "{{ keel_agentfiles_home }}"
+      XDG_CONFIG_HOME: "{{ keel_agentfiles_home }}/.config"
+      PATH: "{{ keel_agentfiles_command_path }}"
+    keel_agentfiles_user_manager_env:
+      HOME: "{{ keel_agentfiles_home }}"
+      # systemctl --user finds the bus at $XDG_RUNTIME_DIR/bus. Match the
+      # maple role's environment; no separate D-Bus address is needed.
+      XDG_RUNTIME_DIR: "/run/user/{{ keel_agentfiles_uid }}"
+    keel_agentfiles_pull_wrapper: >-
+      {{ keel_agentfiles_home }}/{{ keel_agentfiles_pull_wrapper_relpath }}
+    keel_agentfiles_pull_command: >-
+      {{ keel_agentfiles_home }}/{{ keel_agentfiles_pull_command_relpath }}
+    keel_agentfiles_unit_dir: >-
+      {{ keel_agentfiles_home }}/.config/systemd/user
+    keel_agentfiles_node_md: >-
+      {{ keel_agentfiles_home }}/.config/agent-config/node.md
