@@ -38,6 +38,9 @@ secrets:                                           # names only, never values
 ssh_keys:                          # OpenSSH public keys, one per role
   root: ssh-ed25519 AAAA... root@example
   execution: ssh-ed25519 AAAA... user@example
+git:                               # fleet-level Git identity; overridable per node
+  name: Alex Example
+  email: alex@example.com
 defaults:                          # optional; fills in os, role, tools on nodes
   role: builder
 ```
@@ -59,6 +62,8 @@ tools: [codex, claude, agy, maple, paseo]
 kache:                             # optional
   bucket: example-build-cache
   region: us-east-2
+git:                               # optional; overrides fleet git.name / git.email
+  email: builder-1@example.com
 agentfiles:                        # optional
   pull_timer: true
 ```

@@ -56,6 +56,9 @@ secrets:
 ssh_keys:
   root: {ROOT_KEY}
   execution: {EXEC_KEY}
+git:
+  name: Alex Example
+  email: alex@example.com
 defaults:
   role: builder
 """
@@ -248,6 +251,25 @@ class ConfigureTest(unittest.TestCase):
         self.assertEqual(host["ansible_host"], "adopt-1.example.ts.net")
         self.assertEqual(host["ansible_user"], "w3irdrobot")
         self.assertEqual(captured["vars"]["keel_data_device"], "/dev/sdb")
+        self.assertEqual(captured["vars"]["keel_execution_user"], "w3irdrobot")
+        self.assertEqual(captured["vars"]["keel_git_name"], "Alex Example")
+        self.assertEqual(captured["vars"]["keel_git_email"], "alex@example.com")
+        self.assertTrue(captured["vars"]["keel_git_token_configured"])
+
+    def test_node_git_override_and_absent_github_token_reach_ansible(self):
+        fleet_without_gh = FLEET.replace("  - github-token\n", "  - other-secret\n")
+        (self.fleet / "fleet.yaml").write_text(fleet_without_gh, encoding="utf-8")
+        override_node = ADOPT_NODE + "git:\n  email: adopt@example.com\n"
+        (self.fleet / "nodes" / "adopt-1.yaml").write_text(
+            override_node, encoding="utf-8")
+        with self.patch_roles_dir():
+            captured = self.fake_ansible_run()
+            code, _, _ = run_configure(
+                [str(self.fleet), "adopt-1", "--role", "git"])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["vars"]["keel_git_name"], "Alex Example")
+        self.assertEqual(captured["vars"]["keel_git_email"], "adopt@example.com")
+        self.assertFalse(captured["vars"]["keel_git_token_configured"])
 
     def test_unlock_failure_stops_before_ansible(self):
         def fail_unlock(_fleet_dir):

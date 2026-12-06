@@ -1,0 +1,306 @@
+---
+# Inspect existing signing configuration and key files first. Never overwrite
+# a different existing signer or a partial or unreadable keypair.
+- name: Read existing global Git gpg.format
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - gpg.format
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_gpg_format
+  changed_when: false
+  failed_when: keel_git_existing_gpg_format.rc not in [0, 1]
+
+- name: Read existing global Git user.signingkey
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - user.signingkey
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_signingkey
+  changed_when: false
+  failed_when: keel_git_existing_signingkey.rc not in [0, 1]
+
+- name: Read existing global Git gpg.ssh.allowedSignersFile
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - gpg.ssh.allowedSignersFile
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_allowed_signers
+  changed_when: false
+  failed_when: keel_git_existing_allowed_signers.rc not in [0, 1]
+
+- name: Refuse to overwrite a different existing Git gpg.format
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing Git gpg.format for {{ keel_execution_user }}:
+      found {{ keel_git_existing_gpg_format.stdout_lines | join(', ') | to_json }},
+      expected "ssh"
+  when:
+    - keel_git_existing_gpg_format.stdout_lines | length > 0
+    - keel_git_existing_gpg_format.stdout_lines != ['ssh']
+
+- name: Refuse to overwrite a different existing Git user.signingkey
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing Git user.signingkey for {{ keel_execution_user }}:
+      found {{ keel_git_existing_signingkey.stdout_lines | join(', ') | to_json }},
+      expected {{ keel_git_signing_pub_path | to_json }}
+  when:
+    - keel_git_existing_signingkey.stdout_lines | length > 0
+    - keel_git_existing_signingkey.stdout_lines != [keel_git_signing_pub_path]
+
+- name: Refuse to overwrite a different existing Git gpg.ssh.allowedSignersFile
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing Git gpg.ssh.allowedSignersFile for {{ keel_execution_user }}:
+      found {{ keel_git_existing_allowed_signers.stdout_lines | join(', ') | to_json }},
+      expected {{ keel_git_allowed_signers_path | to_json }}
+  when:
+    - keel_git_existing_allowed_signers.stdout_lines | length > 0
+    - keel_git_existing_allowed_signers.stdout_lines != [keel_git_allowed_signers_path]
+
+- name: Check whether the private signing key already exists
+  ansible.builtin.stat:
+    path: "{{ keel_git_signing_key_path }}"
+  register: keel_git_privkey_stat
+
+- name: Check whether the public signing key already exists
+  ansible.builtin.stat:
+    path: "{{ keel_git_signing_pub_path }}"
+  register: keel_git_pubkey_stat
+
+- name: Refuse a private signing key without its matching public key
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing file at {{ keel_git_signing_key_path }}:
+      matching public key {{ keel_git_signing_pub_path }} is missing
+  when:
+    - keel_git_privkey_stat.stat.exists
+    - not keel_git_pubkey_stat.stat.exists
+
+- name: Refuse a public signing key without its matching private key
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing file at {{ keel_git_signing_pub_path }}:
+      matching private key {{ keel_git_signing_key_path }} is missing
+  when:
+    - keel_git_pubkey_stat.stat.exists
+    - not keel_git_privkey_stat.stat.exists
+
+- name: Refuse non-regular files at the signing key paths
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite non-regular file at {{ keel_git_signing_key_path }}
+      or {{ keel_git_signing_pub_path }}
+  when:
+    - keel_git_privkey_stat.stat.exists
+    - not keel_git_privkey_stat.stat.isreg or not keel_git_pubkey_stat.stat.isreg
+
+- name: Derive public key from the existing private signing key
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -y
+      - -P
+      - ""
+      - -f
+      - "{{ keel_git_signing_key_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_derived_pub
+  changed_when: false
+  failed_when: false
+  when: keel_git_privkey_stat.stat.exists
+
+- name: Read the existing public signing key
+  ansible.builtin.slurp:
+    src: "{{ keel_git_signing_pub_path }}"
+  register: keel_git_existing_pub_raw
+  when: keel_git_pubkey_stat.stat.exists
+
+# The mismatch check compares key type and body only; ssh-keygen -y omits
+# the comment, so the stored .pub may legitimately carry one.
+- name: Refuse an unreadable or mismatched existing signing keypair
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing files at {{ keel_git_signing_key_path }}:
+      they do not form a matching unencrypted SSH keypair
+      ({{ keel_git_existing_derived_pub.stderr | default('public key mismatch') | trim }})
+  when:
+    - keel_git_privkey_stat.stat.exists
+    - >-
+      keel_git_existing_derived_pub.rc != 0
+      or (keel_git_existing_derived_pub.stdout | trim).split()[:2]
+         != (keel_git_existing_pub_raw.content | b64decode | trim).split()[:2]
+
+- name: Ensure the execution user's .ssh directory exists
+  ansible.builtin.file:
+    path: "{{ keel_git_signing_key_path | dirname }}"
+    state: directory
+    mode: "0700"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+
+- name: Generate the node-local ed25519 SSH signing key
+  ansible.builtin.command:
+    argv:
+      - ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ""
+      - -C
+      - "{{ keel_git_signing_key_comment }}"
+      - -f
+      - "{{ keel_git_signing_key_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when:
+    - not keel_git_privkey_stat.stat.exists
+    - not keel_git_pubkey_stat.stat.exists
+
+- name: Read the active signing public key
+  ansible.builtin.slurp:
+    src: "{{ keel_git_signing_pub_path }}"
+  register: keel_git_signing_pub_raw
+
+- name: Ensure the allowed-signers directory exists
+  ansible.builtin.file:
+    path: "{{ keel_git_allowed_signers_path | dirname }}"
+    state: directory
+    mode: "0755"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+
+- name: Add the signing public key to allowed_signers
+  ansible.builtin.lineinfile:
+    path: "{{ keel_git_allowed_signers_path }}"
+    line: >-
+      {{ keel_git_email }} namespaces="git"
+      {{ keel_git_signing_pub_raw.content | b64decode | trim }}
+    create: true
+    mode: "0644"
+    state: present
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+
+- name: Read existing global Git commit.gpgsign
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - commit.gpgsign
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_commit_sign
+  changed_when: false
+  failed_when: keel_git_existing_commit_sign.rc not in [0, 1]
+
+- name: Read existing global Git tag.gpgsign
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - tag.gpgsign
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_tag_sign
+  changed_when: false
+  failed_when: keel_git_existing_tag_sign.rc not in [0, 1]
+
+- name: Set global Git gpg.format to ssh
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - gpg.format
+      - ssh
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: keel_git_existing_gpg_format.stdout_lines | length == 0
+
+- name: Set global Git user.signingkey
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - user.signingkey
+      - "{{ keel_git_signing_pub_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: keel_git_existing_signingkey.stdout_lines | length == 0
+
+- name: Set global Git gpg.ssh.allowedSignersFile
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - gpg.ssh.allowedSignersFile
+      - "{{ keel_git_allowed_signers_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: keel_git_existing_allowed_signers.stdout_lines | length == 0
+
+- name: Enable commit signing by default
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - commit.gpgsign
+      - "true"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: keel_git_existing_commit_sign.stdout_lines != ['true']
+
+- name: Enable tag signing by default
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - tag.gpgsign
+      - "true"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: keel_git_existing_tag_sign.stdout_lines != ['true']

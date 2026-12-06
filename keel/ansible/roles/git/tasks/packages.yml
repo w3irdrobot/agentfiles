@@ -1,0 +1,10 @@
+---
+# Fedora ships signed, current packages for git, gh, and ssh-keygen
+# (openssh-clients), verified by DNF's GPG checks.
+- name: Install git, gh, and OpenSSH client packages
+  ansible.builtin.package:
+    name:
+      - git
+      - gh
+      - openssh-clients
+    state: present

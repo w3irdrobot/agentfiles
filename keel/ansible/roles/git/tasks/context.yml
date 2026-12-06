@@ -1,0 +1,48 @@
+---
+# Shared read-only setup for tasks/main.yml and tasks/verify.yml.
+- name: Assert required Git role variables are provided
+  ansible.builtin.assert:
+    that:
+      - keel_execution_user is defined
+      - keel_execution_user | trim | length > 0
+      - keel_git_name is defined
+      - keel_git_name | trim | length > 0
+      - keel_git_email is defined
+      - keel_git_email | trim | length > 0
+    fail_msg: >-
+      git role requires non-empty keel_execution_user, keel_git_name,
+      and keel_git_email
+
+- name: Look up the execution user's passwd entry
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ keel_execution_user }}"
+    fail_key: false
+
+- name: Assert the execution user exists
+  ansible.builtin.assert:
+    that:
+      - keel_execution_user in ansible_facts.getent_passwd
+    fail_msg: "execution user {{ keel_execution_user }} does not exist"
+
+- name: Resolve execution user home directory and privilege switch
+  ansible.builtin.set_fact:
+    keel_git_become: >-
+      {{ (ansible_facts['user_id'] | default('root')) != keel_execution_user }}
+    keel_git_home: >-
+      {{ keel_execution_user_home
+         | default(ansible_facts.getent_passwd[keel_execution_user][4]) }}
+
+- name: Derive Git signing paths and command environment
+  ansible.builtin.set_fact:
+    keel_git_signing_key_path: "{{ keel_git_home }}/.ssh/{{ keel_git_signing_key_filename }}"
+    keel_git_signing_pub_path: "{{ keel_git_home }}/.ssh/{{ keel_git_signing_key_filename }}.pub"
+    keel_git_allowed_signers_path: "{{ keel_git_home }}/{{ keel_git_allowed_signers_relpath }}"
+    keel_git_signing_key_comment: >-
+      {{ keel_execution_user }}@{{ keel_node_name
+         | default(ansible_facts['hostname'] | default('keel-node')) }}
+    keel_git_user_env:
+      HOME: "{{ keel_git_home }}"
+      XDG_CONFIG_HOME: "{{ keel_git_home }}/.config"
+      GH_PROMPT_DISABLED: "1"
+      GH_NO_UPDATE_NOTIFIER: "1"

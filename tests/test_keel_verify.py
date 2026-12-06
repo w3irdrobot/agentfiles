@@ -59,6 +59,9 @@ secrets:
 ssh_keys:
   root: {ROOT_KEY}
   execution: {EXEC_KEY}
+git:
+  name: Alex Example
+  email: alex@example.com
 defaults:
   role: builder
 """
@@ -247,6 +250,28 @@ manual_steps:
             with self.assertRaisesRegex(verify.VerifyError, "placeholder"):
                 verify.load_role_manual_steps("base", context=SAMPLE_CONTEXT)
 
+    def test_unless_secret_hides_step_only_when_secret_is_configured(self):
+        write_role(self.roles, "git", keel_yml="""\
+manual_steps:
+  - name: github-signing-key
+    description: Add {node}'s signing key to GitHub
+    page: https://github.com/settings/ssh/new
+  - name: gh-login
+    description: Log {execution_user} on {node} into GitHub CLI
+    command: ssh {execution_user}@{host} gh auth login
+    check: sudo -H -u {execution_user} -- gh auth status
+    unless_secret: github-token
+""")
+        with mock.patch.object(verify, "ROLES_DIR", self.roles):
+            without_token = verify.load_role_manual_steps(
+                "git", context=SAMPLE_CONTEXT, secrets=[])
+            with_token = verify.load_role_manual_steps(
+                "git", context=SAMPLE_CONTEXT, secrets=["github-token"])
+        self.assertEqual([s.name for s in without_token],
+                         ["github-signing-key", "gh-login"])
+        self.assertEqual([s.name for s in with_token],
+                         ["github-signing-key"])
+
 
 class ReportFormattingTest(unittest.TestCase):
     def test_verified_role_with_done_manual_step_and_no_reboot(self):
@@ -319,6 +344,29 @@ class ReportFormattingTest(unittest.TestCase):
         self.assertIn("command: ssh root@builder-1.example.ts.net tailscale up",
                       rendered)
         self.assertIn("page: https://github.com/settings/ssh/new", rendered)
+
+    def test_awaiting_manual_step_prints_detail_lines(self):
+        key_step = verify.ManualStep(
+            role="git",
+            name="github-signing-key",
+            description="Add builder-1's signing key to GitHub",
+            command=None,
+            page="https://github.com/settings/ssh/new",
+            check=None,
+        )
+        report = verify.VerifyReport(
+            node="builder-1",
+            roles=[verify.RoleResult("git", "awaiting", None,
+                                     ["github-signing-key"])],
+            manual_steps=[verify.ManualStepResult(
+                key_step, done=False, detail=EXEC_KEY)],
+            reboot_pending=False,
+            reboot_reason="",
+            changed_tasks=0,
+        )
+        rendered = verify.format_report(report)
+        self.assertIn("page: https://github.com/settings/ssh/new", rendered)
+        self.assertIn(f"      {EXEC_KEY}", rendered)
 
     def test_failed_role_and_pending_reboot_format_clearly(self):
         report = verify.VerifyReport(
@@ -456,6 +504,10 @@ class VerifyCliTest(unittest.TestCase):
         self.assertNotIn("ANSIBLE_VERBOSITY", captured["env"])
         self.assertNotIn("ANSIBLE_DEBUG", captured["env"])
         self.assertEqual(captured["vars"]["keel_roles"], ["base"])
+        self.assertEqual(captured["vars"]["keel_execution_user"], "w3irdrobot")
+        self.assertEqual(captured["vars"]["keel_git_name"], "Alex Example")
+        self.assertEqual(captured["vars"]["keel_git_email"], "alex@example.com")
+        self.assertTrue(captured["vars"]["keel_git_token_configured"])
         self.assertIn("base: awaiting tailscale-login", out)
 
     def test_changed_tasks_exits_nonzero_with_error(self):
@@ -659,6 +711,28 @@ manual_steps:
         report = self.run_real_verify(["mutator"])
         self.assertEqual(report.changed_tasks, 1)
         self.assertFalse(verify.report_passed(report))
+
+    def test_manual_details_from_role_verify_appear_in_report(self):
+        write_role(self.roles, "keygen", verify_tasks="""\
+---
+- name: Record generated public key for manual step
+  ansible.builtin.set_fact:
+    keel_manual_details: >-
+      {{ keel_manual_details | default({}) | combine({
+           'keygen/add-key': 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST key@node'
+         }) }}
+""", keel_yml="""\
+manual_steps:
+  - name: add-key
+    description: Add {node}'s public key
+    page: https://github.com/settings/ssh/new
+""")
+        report = self.run_real_verify(["keygen"])
+        self.assertTrue(verify.report_passed(report))
+        self.assertEqual(report.changed_tasks, 0)
+        rendered = verify.format_report(report)
+        self.assertIn("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITEST key@node",
+                      rendered)
 
 
 @unittest.skipUnless(_ANSIBLE_PLAYBOOK, "ansible-playbook not available")

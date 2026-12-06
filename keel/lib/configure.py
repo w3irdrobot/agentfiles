@@ -27,6 +27,8 @@ ANSIBLE_CFG = ANSIBLE_DIR / "ansible.cfg"
 
 SSH_ARGS = "-o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
+# Matches roles/base/defaults/main.yml; verify.py reuses this constant.
+DEFAULT_EXECUTION_USER = "w3irdrobot"
 
 
 class ConfigureError(Exception):
@@ -198,12 +200,18 @@ def configure(argv):
         print("keel-configure: no --data-device given; the base role will "
               "skip the data volume", file=sys.stderr)
 
+    node_git = node.get("git") or {}
+    fleet_secret_names = fleet_file.get("secrets") or []
     extra_vars = {
         "keel_node_name": args.node,
         "keel_provider": node.get("provider"),
+        "keel_execution_user": DEFAULT_EXECUTION_USER,
         "keel_root_public_key": fleet_file["ssh_keys"]["root"],
         "keel_execution_public_key": fleet_file["ssh_keys"]["execution"],
         "keel_data_device": args.data_device or "",
+        "keel_git_name": node_git.get("name", ""),
+        "keel_git_email": node_git.get("email", ""),
+        "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,
         "keel_roles": selected,
     }
     node_inventory = inventory(args.node, host, user)

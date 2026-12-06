@@ -30,6 +30,9 @@ secrets:
 ssh_keys:
   root: {ROOT_KEY}
   execution: {EXEC_KEY}
+git:
+  name: Alex Example
+  email: alex@example.com
 defaults:
   role: builder
 """
@@ -124,6 +127,26 @@ tools: [claude]
         fleet_yaml = FLEET + "  tools: [codex]\n"
         node = AWS_NODE.replace("tools: [codex, paseo]\n", "")
         self.check(fleet_yaml, {"builder-1.yaml": node})
+
+    def test_node_git_overrides_fleet_git_per_field(self):
+        node = AWS_NODE + "git:\n  email: work@example.com\n"
+        self.check(FLEET, {"builder-1.yaml": node})
+        _, nodes = fleet.load_fleet(self.dir)
+        self.assertEqual(nodes["builder-1"]["git"], {
+            "name": "Alex Example",
+            "email": "work@example.com",
+        })
+
+    def test_fleet_may_omit_git_when_every_node_sets_it(self):
+        fleet_without_git = FLEET.replace(
+            "git:\n  name: Alex Example\n  email: alex@example.com\n", "")
+        node = AWS_NODE + "git:\n  name: Node User\n  email: node@example.com\n"
+        self.check(fleet_without_git, {"builder-1.yaml": node})
+        _, nodes = fleet.load_fleet(self.dir)
+        self.assertEqual(nodes["builder-1"]["git"], {
+            "name": "Node User",
+            "email": "node@example.com",
+        })
 
 
 class FleetFileTests(FleetTestCase):
@@ -284,6 +307,25 @@ tools: [codex]
     def test_agentfiles_rejects_non_boolean_pull_timer(self):
         node = AWS_NODE + "agentfiles:\n  pull_timer: yes please\n"
         self.check_fails("pull_timer", nodes={"builder-1.yaml": node})
+
+    def test_missing_git_identity_is_rejected(self):
+        fleet_without_git = FLEET.replace(
+            "git:\n  name: Alex Example\n  email: alex@example.com\n", "")
+        problems = self.validate(fleet_without_git)
+        self.assertTrue(any("git.name" in p for p in problems), problems)
+        self.assertTrue(any("git.email" in p for p in problems), problems)
+
+    def test_git_email_with_spaces_is_rejected(self):
+        node = AWS_NODE + "git:\n  email: alex example@example.com\n"
+        self.check_fails("git.email", nodes={"builder-1.yaml": node})
+
+    def test_git_name_spanning_two_lines_is_rejected(self):
+        node = AWS_NODE + "git:\n  name: |\n    Alex\n    Example\n"
+        self.check_fails("git.name", nodes={"builder-1.yaml": node})
+
+    def test_git_unknown_key_is_rejected(self):
+        node = AWS_NODE + "git:\n  signing_key: /tmp/key\n"
+        self.check_fails("signing_key", nodes={"builder-1.yaml": node})
 
 
 class CliTests(FleetTestCase):
@@ -471,6 +513,16 @@ CLI_CASES = [
      FLEET.replace(f"  root: {ROOT_KEY}\n",
                    f"  root: |\n    {ROOT_KEY}\n    {EXEC_KEY}\n"),
      None, "fleet.yaml", ["ssh_keys.root", "single-line"], []),
+    ("git block is not a mapping",
+     FLEET.replace("git:\n  name: Alex Example\n  email: alex@example.com\n",
+                   "git: Alex\n"),
+     None, "fleet.yaml", ["git", "mapping"], []),
+    ("node git email is malformed", FLEET,
+     {"builder-1.yaml": AWS_NODE + "git:\n  email: not-an-email\n"},
+     "builder-1.yaml", ["git.email"], []),
+    ("node missing git when fleet omits it",
+     FLEET.replace("git:\n  name: Alex Example\n  email: alex@example.com\n", ""),
+     None, "builder-1.yaml", ["git.name", "missing"], []),
 ]
 
 

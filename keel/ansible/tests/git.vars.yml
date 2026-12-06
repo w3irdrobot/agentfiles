@@ -1,0 +1,8 @@
+---
+# Throwaway execution user and Git identity for the git role container test.
+# Loaded by both tests/git.yml and the verify pass in run-role.
+keel_node_name: git-test
+keel_execution_user: w3irdrobot
+keel_git_name: Alex Example
+keel_git_email: alex@example.com
+keel_git_token_configured: false

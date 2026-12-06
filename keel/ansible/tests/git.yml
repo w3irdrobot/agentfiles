@@ -1,0 +1,21 @@
+---
+# Applies the git role to a throwaway Fedora container. Pre-tasks create the
+# execution user (normally done by the base role). Postconditions live in
+# roles/git/tasks/verify.yml, which run-role executes after the idempotence
+# pass with the same variables from git.vars.yml.
+- name: Apply the git role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - git.vars.yml
+  pre_tasks:
+    - name: Ensure the execution user exists
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/git  # noqa role-name[path]

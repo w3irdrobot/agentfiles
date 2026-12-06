@@ -20,12 +20,12 @@ ROLES_DIR = configure.ROLES_DIR
 VERIFY_PLAYBOOK = configure.ANSIBLE_DIR / "verify.yml"
 JSON_CALLBACK = "ansible.posix.json"
 SUMMARY_TASK_NAME = "Emit verification summary"
-# Matches roles/base/defaults/main.yml for manual-step templates.
-DEFAULT_EXECUTION_USER = "w3irdrobot"
+DEFAULT_EXECUTION_USER = configure.DEFAULT_EXECUTION_USER
 
 STEP_NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
 KEEL_YAML_KEYS = {"manual_steps"}
-MANUAL_STEP_KEYS = {"name", "description", "command", "page", "check"}
+MANUAL_STEP_KEYS = {"name", "description", "command", "page", "check",
+                    "unless_secret"}
 GENERIC_COMMAND_ERRORS = {"", "non-zero return code"}
 
 
@@ -40,6 +40,7 @@ class ManualStep(NamedTuple):
     command: str | None
     page: str | None
     check: str | None
+    unless_secret: str | None = None
 
 
 class RoleResult(NamedTuple):
@@ -52,6 +53,7 @@ class RoleResult(NamedTuple):
 class ManualStepResult(NamedTuple):
     step: ManualStep
     done: bool
+    detail: str | None = None
 
 
 class VerifyReport(NamedTuple):
@@ -126,6 +128,7 @@ def _parse_manual_step(role_name, raw, context, location, seen_names):
         raise VerifyError(
             f"{location}: step {name!r} must specify 'command' or 'page'")
     check = _optional_template(raw, "check", context, location)
+    unless_secret = _optional_string(raw, "unless_secret", location)
 
     return ManualStep(
         role=role_name,
@@ -134,10 +137,11 @@ def _parse_manual_step(role_name, raw, context, location, seen_names):
         command=command,
         page=page,
         check=check,
+        unless_secret=unless_secret,
     )
 
 
-def load_role_manual_steps(role_name, *, context):
+def load_role_manual_steps(role_name, *, context, secrets=()):
     """Load and expand manual_steps from roles/<role>/keel.yml if present."""
     path = ROLES_DIR / role_name / "keel.yml"
     if not path.is_file():
@@ -165,12 +169,14 @@ def load_role_manual_steps(role_name, *, context):
     if not isinstance(raw_steps, list):
         raise VerifyError(f"{path}: manual_steps: expected a list")
 
+    configured_secrets = set(secrets)
     steps = []
     seen_names = set()
     for index, raw in enumerate(raw_steps):
         location = f"{path}: manual_steps[{index}]"
-        steps.append(
-            _parse_manual_step(role_name, raw, context, location, seen_names))
+        step = _parse_manual_step(role_name, raw, context, location, seen_names)
+        if step.unless_secret is None or step.unless_secret not in configured_secrets:
+            steps.append(step)
     return steps
 
 
@@ -237,13 +243,14 @@ def _extract_summary(plays, node_name):
 
 
 def _build_role_and_manual_results(selected_roles, manual_steps, failures,
-                                   manual_checks):
+                                   manual_checks, manual_details):
     step_results = []
     awaiting_by_role = {role: [] for role in selected_roles}
     for step in manual_steps:
         key = f"{step.role}/{step.name}"
         done = bool(manual_checks.get(key)) if step.check is not None else False
-        step_results.append(ManualStepResult(step=step, done=done))
+        detail = _field_text(manual_details, key) or None
+        step_results.append(ManualStepResult(step=step, done=done, detail=detail))
         if not done:
             awaiting_by_role[step.role].append(step.name)
 
@@ -297,9 +304,11 @@ def parse_ansible_output(raw_stdout, node_name, selected_roles, manual_steps):
 
     failures = summary.get("failures") or {}
     manual_checks = summary.get("manual_checks") or {}
+    raw_details = summary.get("manual_details")
+    manual_details = raw_details if isinstance(raw_details, dict) else {}
     changed_tasks = int(stats.get("changed", 0))
     role_results, step_results = _build_role_and_manual_results(
-        selected_roles, manual_steps, failures, manual_checks)
+        selected_roles, manual_steps, failures, manual_checks, manual_details)
 
     reboot_pending = summary.get("reboot_pending")
     if reboot_pending is not None:
@@ -347,6 +356,11 @@ def _format_manual_step(item):
         lines.append(f"      command: {step.command}")
     if step.page is not None:
         lines.append(f"      page: {step.page}")
+    if item.detail is not None:
+        for detail_line in item.detail.splitlines():
+            stripped = detail_line.strip()
+            if stripped:
+                lines.append(f"      {stripped}")
     return lines
 
 
@@ -480,10 +494,13 @@ def verify(argv):
         "user": user,
         "execution_user": DEFAULT_EXECUTION_USER,
     }
+    fleet_secret_names = fleet_file.get("secrets") or []
     manual_steps = []
     try:
         for role in selected:
-            manual_steps.extend(load_role_manual_steps(role, context=context))
+            manual_steps.extend(
+                load_role_manual_steps(role, context=context,
+                                       secrets=fleet_secret_names))
     except VerifyError as error:
         print(f"keel-verify: {error}", file=sys.stderr)
         return 1
@@ -493,12 +510,17 @@ def verify(argv):
         for step in manual_steps
         if step.check is not None
     ]
+    node_git = node.get("git") or {}
     extra_vars = {
         "keel_node_name": args.node,
         "keel_provider": node.get("provider"),
+        "keel_execution_user": DEFAULT_EXECUTION_USER,
         "keel_root_public_key": fleet_file["ssh_keys"]["root"],
         "keel_execution_public_key": fleet_file["ssh_keys"]["execution"],
         "keel_data_device": args.data_device or "",
+        "keel_git_name": node_git.get("name", ""),
+        "keel_git_email": node_git.get("email", ""),
+        "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,
         "keel_roles": selected,
         "keel_manual_checks": manual_checks,
     }

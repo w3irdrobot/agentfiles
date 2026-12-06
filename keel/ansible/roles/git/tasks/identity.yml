@@ -1,0 +1,80 @@
+---
+# Read both identity keys before changing either so a conflict never leaves a
+# half-written identity behind.
+- name: Read existing global Git user.name
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - user.name
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_name
+  changed_when: false
+  failed_when: keel_git_existing_name.rc not in [0, 1]
+
+- name: Read existing global Git user.email
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - user.email
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_email
+  changed_when: false
+  failed_when: keel_git_existing_email.rc not in [0, 1]
+
+- name: Refuse to overwrite a different existing Git user.name
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing Git user.name for {{ keel_execution_user }}:
+      found {{ keel_git_existing_name.stdout_lines | join(', ') | to_json }},
+      expected {{ keel_git_name | to_json }}
+  when:
+    - keel_git_existing_name.stdout_lines | length > 0
+    - keel_git_existing_name.stdout_lines != [keel_git_name]
+
+- name: Refuse to overwrite a different existing Git user.email
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to overwrite existing Git user.email for {{ keel_execution_user }}:
+      found {{ keel_git_existing_email.stdout_lines | join(', ') | to_json }},
+      expected {{ keel_git_email | to_json }}
+  when:
+    - keel_git_existing_email.stdout_lines | length > 0
+    - keel_git_existing_email.stdout_lines != [keel_git_email]
+
+- name: Set global Git user.name
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - user.name
+      - "{{ keel_git_name }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: keel_git_existing_name.stdout_lines | length == 0
+
+- name: Set global Git user.email
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - user.email
+      - "{{ keel_git_email }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: keel_git_existing_email.stdout_lines | length == 0

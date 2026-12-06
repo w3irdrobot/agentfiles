@@ -52,6 +52,9 @@ secrets:
 ssh_keys:
   root: {ROOT_KEY}
   execution: {EXECUTION_KEY}
+git:
+  name: Alex Example
+  email: alex@example.com
 defaults:
   role: builder
 """

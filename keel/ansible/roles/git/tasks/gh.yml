@@ -1,0 +1,89 @@
+---
+- name: Read existing Git HTTPS credential helpers for {{ keel_git_host }}
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - "credential.https://{{ keel_git_host }}.helper"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_existing_cred_helpers
+  changed_when: false
+  failed_when: keel_git_existing_cred_helpers.rc not in [0, 1]
+
+- name: Check whether gh is already the Git HTTPS credential helper
+  ansible.builtin.set_fact:
+    keel_git_gh_helper_configured: >-
+      {{ (keel_git_existing_cred_helpers.stdout_lines
+          | select('search', 'gh auth git-credential$') | list | length) > 0 }}
+
+- name: Configure git HTTPS credential helper through gh
+  ansible.builtin.command:
+    argv:
+      - gh
+      - auth
+      - setup-git
+      - --hostname
+      - "{{ keel_git_host }}"
+      - --force
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  changed_when: true
+  when: not (keel_git_gh_helper_configured | bool)
+
+# Authenticate gh when a GitHub token secret is provided in the controller
+# environment; otherwise leave `gh auth login` as a manual step.
+- name: Check whether a GitHub token secret was provided in the environment
+  ansible.builtin.set_fact:
+    keel_git_token_in_env: >-
+      {{ (lookup('ansible.builtin.env', 'KEEL_SECRET_GITHUB_TOKEN') | trim | length) > 0 }}
+  no_log: true
+
+- name: Fail when the fleet expects a GitHub token secret that is missing
+  ansible.builtin.fail:
+    msg: >-
+      fleet.yaml lists github-token in secrets, but no GitHub token secret
+      was provided in the environment
+  when:
+    - keel_git_token_configured | bool
+    - not (keel_git_token_in_env | bool)
+
+- name: Check whether gh is already authenticated for {{ keel_git_host }}
+  ansible.builtin.command:
+    argv:
+      - gh
+      - auth
+      - status
+      - --hostname
+      - "{{ keel_git_host }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_git_gh_status
+  changed_when: false
+  failed_when: false
+  when: keel_git_token_in_env | bool
+
+- name: Authenticate gh with the fleet GitHub token on stdin
+  ansible.builtin.command:
+    argv:
+      - gh
+      - auth
+      - login
+      - --hostname
+      - "{{ keel_git_host }}"
+      - --with-token
+    stdin: "{{ lookup('ansible.builtin.env', 'KEEL_SECRET_GITHUB_TOKEN') | trim }}"
+    stdin_add_newline: true
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  no_log: true
+  changed_when: true
+  when:
+    - keel_git_token_in_env | bool
+    - keel_git_gh_status.rc != 0

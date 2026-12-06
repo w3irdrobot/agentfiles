@@ -21,11 +21,12 @@ CREATED_PROVIDERS = ("aws", "proxmox")
 TOOLS = ("codex", "claude", "agy", "maple", "paseo")
 PROVIDER_TOOLS = ("codex", "claude", "agy", "maple")
 NODE_KEYS = {"name", "provider", "os", "role",
-             "aws", "proxmox", "adopt", "tools", "kache", "agentfiles"}
+             "aws", "proxmox", "adopt", "tools", "kache", "agentfiles", "git"}
 # Keys a node may inherit from the fleet file's `defaults`.
 DEFAULTABLE_KEYS = ("os", "role", "tools")
-FLEET_KEYS = {"project_id", "secrets", "ssh_keys", "defaults", "proxmox"}
+FLEET_KEYS = {"project_id", "secrets", "ssh_keys", "defaults", "proxmox", "git"}
 PROXMOX_TOKEN_SECRET = "proxmox-api-token"
+GITHUB_TOKEN_SECRET = "github-token"
 PROXMOX_VM_ID_MIN = 100
 PROXMOX_VM_ID_MAX = 999999999
 
@@ -380,6 +381,37 @@ def _check_agentfiles(value, file, problems):
         problems.append(f"{file}: agentfiles.pull_timer: expected true or false")
 
 
+def _check_git_name(value, file, problems):
+    name = _string(value, file, "git.name", problems)
+    if name is None:
+        return
+    if "\n" in name or "\r" in name:
+        problems.append(f"{file}: git.name: expected a single-line string")
+
+
+def _check_git_email(value, file, problems):
+    email = _string(value, file, "git.email", problems)
+    if email is None:
+        return
+    has_whitespace = any(character.isspace() for character in email)
+    local, separator, domain = email.partition("@")
+    has_single_at = bool(separator and local and domain) and "@" not in domain
+    if has_whitespace or not has_single_at:
+        problems.append(f"{file}: git.email: expected an email address without spaces")
+
+
+def _check_git(block, file, problems):
+    if not isinstance(block, dict):
+        problems.append(f"{file}: git: expected a mapping")
+        return {}
+    _unknown_keys(block, {"name", "email"}, file, "git", problems)
+    if "name" in block:
+        _check_git_name(block["name"], file, problems)
+    if "email" in block:
+        _check_git_email(block["email"], file, problems)
+    return block
+
+
 def _check_defaults(defaults, file, problems):
     _unknown_keys(defaults, DEFAULTABLE_KEYS, file, "defaults", problems)
     if "os" in defaults:
@@ -422,6 +454,8 @@ def _check_fleet(fleet_path, problems):
     _string(data.get("project_id"), file, "project_id", problems)
     if "proxmox" in data:
         _check_proxmox_endpoint(data["proxmox"], file, problems)
+    if "git" in data:
+        _check_git(data["git"], file, problems)
 
     secrets = data.get("secrets")
     if secrets is None:
@@ -456,7 +490,7 @@ def _check_fleet(fleet_path, problems):
     return data, {key: defaults[key] for key in DEFAULTABLE_KEYS if key in defaults}
 
 
-def _check_node(node_path, file_stem, defaults, problems):
+def _check_node(node_path, file_stem, defaults, problems, fleet_git=None):
     raw = _load_yaml(node_path, problems)
     if raw is None:
         return None
@@ -512,6 +546,12 @@ def _check_node(node_path, file_stem, defaults, problems):
         _check_kache(node["kache"], file, problems)
     if "agentfiles" in node:
         _check_agentfiles(node["agentfiles"], file, problems)
+
+    node_git = _check_git(raw["git"], file, problems) if "git" in raw else {}
+    effective_git = {**(fleet_git or {}), **node_git}
+    for key in ("name", "email"):
+        if key not in effective_git:
+            problems.append(f"{file}: git.{key}: missing")
     return raw
 
 
@@ -533,10 +573,12 @@ def validate_fleet_dir(fleet_dir):
     else:
         problems.append(f"{nodes_dir}: no such directory")
 
+    fleet_git = settings["git"] if isinstance(settings.get("git"), dict) else {}
     names = {}
     has_proxmox = False
     for node_path in node_files:
-        raw = _check_node(node_path, node_path.stem, defaults, problems)
+        raw = _check_node(node_path, node_path.stem, defaults, problems,
+                          fleet_git=fleet_git)
         if raw is None:
             continue
         has_proxmox |= raw.get("provider") == "proxmox"
@@ -572,6 +614,7 @@ def load_fleet(fleet_dir):
     problems = []
     fleet = _load_yaml(fleet_dir / "fleet.yaml", problems)
     defaults = {}
+    fleet_git = {}
     if isinstance(fleet, dict):
         raw_defaults = fleet.get("defaults")
         if isinstance(raw_defaults, dict):
@@ -580,6 +623,9 @@ def load_fleet(fleet_dir):
                 for key in DEFAULTABLE_KEYS
                 if key in raw_defaults
             }
+        raw_git = fleet.get("git")
+        if isinstance(raw_git, dict):
+            fleet_git = dict(raw_git)
 
     nodes = {}
     nodes_dir = fleet_dir / "nodes"
@@ -589,7 +635,11 @@ def load_fleet(fleet_dir):
         raw = _load_yaml(node_path, problems)
         if not isinstance(raw, dict) or not isinstance(raw.get("name"), str):
             continue
-        nodes[raw["name"]] = {**defaults, **raw}
+        merged = {**defaults, **raw}
+        node_git = raw.get("git") if isinstance(raw.get("git"), dict) else {}
+        if fleet_git or node_git:
+            merged["git"] = {**fleet_git, **node_git}
+        nodes[raw["name"]] = merged
     if problems:
         raise ValueError("; ".join(problems))
     return fleet, nodes

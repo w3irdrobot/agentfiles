@@ -114,3 +114,6 @@ jobs:
       # Nix store is world-readable, so root can use the tools built above.
       - name: Apply the base role twice and require a no-change second run
         run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role base
+
+      - name: Apply the git role twice and require a no-change second run
+        run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role git

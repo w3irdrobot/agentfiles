@@ -1,0 +1,15 @@
+---
+- name: Resolve execution user context and paths
+  ansible.builtin.import_tasks: context.yml
+
+- name: Install git, gh, and OpenSSH client tools
+  ansible.builtin.import_tasks: packages.yml
+
+- name: Configure Git identity
+  ansible.builtin.import_tasks: identity.yml
+
+- name: Configure SSH commit and tag signing
+  ansible.builtin.import_tasks: signing.yml
+
+- name: Configure gh HTTPS credential helper and authentication
+  ansible.builtin.import_tasks: gh.yml

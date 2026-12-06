@@ -1,0 +1,10 @@
+---
+manual_steps:
+  - name: github-signing-key
+    description: Add {node}'s SSH signing key to GitHub as a Signing Key
+    page: https://github.com/settings/ssh/new
+  - name: gh-login
+    description: Log {execution_user} on {node} into GitHub CLI
+    command: ssh {execution_user}@{host} gh auth login
+    check: sudo -H -u {execution_user} -- env GH_PROMPT_DISABLED=1 GH_NO_UPDATE_NOTIFIER=1 gh auth status --hostname github.com
+    unless_secret: github-token

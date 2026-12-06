@@ -33,6 +33,18 @@ Rules for `tasks/verify.yml`:
   `keel_reboot_reason` string) to report that a reboot is pending. `keel-verify`
   prints this in its summary without treating a pending reboot as a role failure
   ([D-011](../../docs/designs/keel/decisions.md#d-011--os-updates-install-automatically-and-never-reboot)).
+- **Manual step details.** A role may add entries to `keel_manual_details`
+  (keyed by `<role>/<step>`) to display node-generated details such as an SSH
+  signing public key under an awaiting manual step.
+
+## Variables passed by `keel-configure` and `keel-verify`
+
+Both commands pass the same node variables to every role: `keel_node_name`,
+`keel_provider`, `keel_execution_user`, `keel_root_public_key`,
+`keel_execution_public_key`, `keel_data_device`, `keel_git_name`,
+`keel_git_email`, `keel_git_token_configured`, and `keel_roles`.
+`keel-configure` also passes fleet secrets through `KEEL_SECRET_*` environment
+variables; any task touching `KEEL_SECRET_*` must set `no_log: true`.
 
 ## `keel.yml` contract
 
@@ -56,9 +68,12 @@ Fields on each entry in `manual_steps`:
 - `command` (optional): exact command to run.
 - `page` (optional): exact URL to open. At least one of `command` or `page` must
   be set.
-- `check` (optional): read-only command run on the node (no shell). Exit 0 marks
-  the step as done; any other exit marks it as awaiting. Steps without `check`
-  always print as awaiting.
+- `check` (optional): read-only command run on the node as root (no shell).
+  Exit 0 marks the step as done; any other exit marks it as awaiting. Steps
+  without `check` always print as awaiting.
+- `unless_secret` (optional): fleet secret name (from `fleet.yaml`'s `secrets`
+  list). When the fleet lists that secret, `keel-verify` omits this manual step
+  because Keel configures it automatically.
 
 `description`, `command`, `page`, and `check` expand `{node}`, `{host}`,
 `{user}`, and `{execution_user}`.

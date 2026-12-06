@@ -1,0 +1,316 @@
+---
+# Read-only verification checks for the git role. Every task must leave the
+# node untouched (changed=0) and fail with a clear message naming what is
+# broken.
+- name: Resolve execution user context and paths
+  ansible.builtin.import_tasks: context.yml
+
+- name: Check git is available
+  ansible.builtin.command:
+    argv:
+      - git
+      - --version
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_git_version
+  changed_when: false
+  failed_when: false
+
+- name: Assert git is installed
+  ansible.builtin.assert:
+    that:
+      - keel_verify_git_version.rc == 0
+    fail_msg: "git is not available for {{ keel_execution_user }}"
+
+- name: Check gh is available
+  ansible.builtin.command:
+    argv:
+      - gh
+      - --version
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_gh_version
+  changed_when: false
+  failed_when: false
+
+- name: Assert gh is installed
+  ansible.builtin.assert:
+    that:
+      - keel_verify_gh_version.rc == 0
+    fail_msg: "gh is not available for {{ keel_execution_user }}"
+
+- name: Check ssh-keygen is available
+  ansible.builtin.shell:
+    cmd: command -v ssh-keygen
+    executable: /bin/bash
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_ssh_keygen
+  changed_when: false
+  failed_when: false
+
+- name: Assert ssh-keygen is installed
+  ansible.builtin.assert:
+    that:
+      - keel_verify_ssh_keygen.rc == 0
+    fail_msg: "ssh-keygen is not available for {{ keel_execution_user }}"
+
+- name: Read global Git user.name
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - user.name
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_git_name
+  changed_when: false
+  failed_when: keel_verify_git_name.rc not in [0, 1]
+
+- name: Assert global Git user.name matches fleet configuration
+  ansible.builtin.assert:
+    that:
+      - keel_verify_git_name.stdout_lines == [keel_git_name]
+    fail_msg: >-
+      Git user.name is {{ keel_verify_git_name.stdout_lines | join(', ') | to_json }},
+      expected {{ keel_git_name | to_json }}
+
+- name: Read global Git user.email
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - user.email
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_git_email
+  changed_when: false
+  failed_when: keel_verify_git_email.rc not in [0, 1]
+
+- name: Assert global Git user.email matches fleet configuration
+  ansible.builtin.assert:
+    that:
+      - keel_verify_git_email.stdout_lines == [keel_git_email]
+    fail_msg: >-
+      Git user.email is {{ keel_verify_git_email.stdout_lines | join(', ') | to_json }},
+      expected {{ keel_git_email | to_json }}
+
+- name: Read Git HTTPS credential helpers for {{ keel_git_host }}
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - "credential.https://{{ keel_git_host }}.helper"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_cred_helpers
+  changed_when: false
+  failed_when: keel_verify_cred_helpers.rc not in [0, 1]
+
+- name: Assert Git HTTPS credential helper uses gh
+  ansible.builtin.assert:
+    that:
+      - >-
+        (keel_verify_cred_helpers.stdout_lines
+         | select('search', 'gh auth git-credential$') | list | length) > 0
+    fail_msg: >-
+      Git HTTPS credential helper for {{ keel_git_host }} is not configured
+      to use gh
+
+- name: Stat the private signing key
+  ansible.builtin.stat:
+    path: "{{ keel_git_signing_key_path }}"
+  register: keel_verify_privkey_stat
+
+- name: Assert the private signing key exists with mode 0600
+  ansible.builtin.assert:
+    that:
+      - keel_verify_privkey_stat.stat.exists
+      - keel_verify_privkey_stat.stat.isreg
+      - keel_verify_privkey_stat.stat.mode == '0600'
+      - keel_verify_privkey_stat.stat.pw_name == keel_execution_user
+    fail_msg: >-
+      signing private key {{ keel_git_signing_key_path }} must exist as a
+      mode-0600 regular file owned by {{ keel_execution_user }}
+
+- name: Stat the public signing key
+  ansible.builtin.stat:
+    path: "{{ keel_git_signing_pub_path }}"
+  register: keel_verify_pubkey_stat
+
+- name: Assert the public signing key exists
+  ansible.builtin.assert:
+    that:
+      - keel_verify_pubkey_stat.stat.exists
+      - keel_verify_pubkey_stat.stat.isreg
+    fail_msg: "signing public key {{ keel_git_signing_pub_path }} is missing"
+
+- name: Read the public signing key
+  ansible.builtin.slurp:
+    src: "{{ keel_git_signing_pub_path }}"
+  register: keel_verify_pubkey_raw
+
+- name: Parse the signing public key text
+  ansible.builtin.set_fact:
+    keel_verify_pubkey_text: "{{ keel_verify_pubkey_raw.content | b64decode | trim }}"
+
+- name: Assert the signing public key is a single-line ed25519 key
+  ansible.builtin.assert:
+    that:
+      - keel_verify_pubkey_text.startswith('ssh-ed25519 ')
+      - keel_verify_pubkey_text.splitlines() | length == 1
+    fail_msg: >-
+      signing public key at {{ keel_git_signing_pub_path }} is not a
+      single-line ssh-ed25519 key
+
+- name: Record the signing public key for keel-verify manual steps
+  ansible.builtin.set_fact:
+    keel_manual_details: >-
+      {{ keel_manual_details | default({}) | combine({
+           'git/github-signing-key': keel_verify_pubkey_text
+         }) }}
+
+- name: Define the expected Git signing settings
+  ansible.builtin.set_fact:
+    keel_verify_signing_checks:
+      - key: gpg.format
+        expected: ssh
+      - key: user.signingkey
+        expected: "{{ keel_git_signing_pub_path }}"
+      - key: commit.gpgsign
+        expected: "true"
+      - key: tag.gpgsign
+        expected: "true"
+      - key: gpg.ssh.allowedSignersFile
+        expected: "{{ keel_git_allowed_signers_path }}"
+
+- name: Read Git signing settings
+  ansible.builtin.command:
+    argv:
+      - git
+      - config
+      - --global
+      - --get-all
+      - "{{ item.key }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_signing_settings
+  changed_when: false
+  failed_when: keel_verify_signing_settings.rc not in [0, 1]
+  loop: "{{ keel_verify_signing_checks }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Assert Git signing settings match expected configuration
+  ansible.builtin.assert:
+    that:
+      - keel_verify_signing_settings.results[keel_verify_idx].stdout_lines == [item.expected]
+    fail_msg: >-
+      Git {{ item.key }} is
+      {{ keel_verify_signing_settings.results[keel_verify_idx].stdout_lines | join(', ') | to_json }},
+      expected {{ item.expected | to_json }}
+  loop: "{{ keel_verify_signing_checks }}"
+  loop_control:
+    index_var: keel_verify_idx
+    label: "{{ item.key }}"
+
+- name: Stat the allowed-signers file
+  ansible.builtin.stat:
+    path: "{{ keel_git_allowed_signers_path }}"
+  register: keel_verify_allowed_signers_stat
+
+- name: Assert the allowed-signers file exists
+  ansible.builtin.assert:
+    that:
+      - keel_verify_allowed_signers_stat.stat.exists
+      - keel_verify_allowed_signers_stat.stat.isreg
+    fail_msg: "allowed-signers file {{ keel_git_allowed_signers_path }} is missing"
+
+- name: Read the allowed-signers file
+  ansible.builtin.slurp:
+    src: "{{ keel_git_allowed_signers_path }}"
+  register: keel_verify_allowed_signers_raw
+
+- name: Assert allowed_signers contains this node's signing key for the configured email
+  ansible.builtin.assert:
+    that:
+      - >-
+        (keel_verify_allowed_signers_lines
+         | select('search', keel_verify_expected_signer_pattern)
+         | list | length) > 0
+    fail_msg: >-
+      {{ keel_git_allowed_signers_path }} does not list {{ keel_git_email }}
+      with the active signing key
+  vars:
+    keel_verify_allowed_signers_lines: >-
+      {{ (keel_verify_allowed_signers_raw.content | b64decode).splitlines() }}
+    keel_verify_pubkey_core: "{{ keel_verify_pubkey_text.split()[:2] | join(' ') }}"
+    keel_verify_expected_signer_pattern: >-
+      ^{{ keel_git_email | regex_escape }}\s+.*{{ keel_verify_pubkey_core | regex_escape }}
+
+- name: Create and verify a signed commit and tag in a scratch repository
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      scratch="$(mktemp -d)"
+      trap 'rm -rf "$scratch"' EXIT
+      git -C "$scratch" init -q -b main
+      git -C "$scratch" commit --allow-empty -m "keel verify signed commit"
+      git -C "$scratch" verify-commit HEAD
+      git -C "$scratch" tag -m "keel verify signed tag" keel-verify-tag
+      git -C "$scratch" verify-tag keel-verify-tag
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_signed_commit
+  changed_when: false
+  failed_when: false
+
+- name: Assert the signed commit and tag verified against allowed_signers
+  ansible.builtin.assert:
+    that:
+      - keel_verify_signed_commit.rc == 0
+    fail_msg: >-
+      signed test commit verification failed:
+      {{ (keel_verify_signed_commit.stderr | default('') | trim)
+         or (keel_verify_signed_commit.stdout | default('') | trim) }}
+
+- name: Check gh authentication status when a GitHub token secret is configured
+  ansible.builtin.command:
+    argv:
+      - gh
+      - auth
+      - status
+      - --hostname
+      - "{{ keel_git_host }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_git_user_env }}"
+  register: keel_verify_gh_auth
+  changed_when: false
+  failed_when: false
+  when: keel_git_token_configured | bool
+
+- name: Assert gh is authenticated for {{ keel_git_host }}
+  ansible.builtin.assert:
+    that:
+      - keel_verify_gh_auth.rc == 0
+    fail_msg: >-
+      gh is not authenticated for {{ keel_git_host }}:
+      {{ (keel_verify_gh_auth.stderr | default('') | trim)
+         or (keel_verify_gh_auth.stdout | default('') | trim) }}
+  when: keel_git_token_configured | bool

@@ -17,6 +17,7 @@
       ansible.builtin.set_fact:
         keel_verify_failures: {}
         keel_manual_check_results: {}
+        keel_manual_details: {}
         keel_reboot_pending: null
         keel_reboot_reason: ""
 
@@ -57,6 +58,7 @@
         keel_verify_summary:
           failures: "{{ keel_verify_failures }}"
           manual_checks: "{{ keel_manual_check_results }}"
+          manual_details: "{{ keel_manual_details }}"
           reboot_pending: "{{ keel_reboot_pending }}"
           reboot_reason: "{{ keel_reboot_reason }}"
 
