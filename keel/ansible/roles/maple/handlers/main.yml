@@ -1,0 +1,12 @@
+---
+# Started only when the install, unit, or enablement changed. A host that is
+# not signed in yet exits on its own after a few idle seconds, so starting it
+# on every run would never settle into a no-change run.
+- name: Start the Maple host
+  ansible.builtin.systemd_service:
+    name: "{{ keel_maple_unit_name }}"
+    scope: user
+    state: started
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_maple_user_env }}"

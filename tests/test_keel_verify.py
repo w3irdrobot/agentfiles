@@ -209,6 +209,15 @@ manual_steps:
         self.assertIn("tailscale up", steps[0].command)
         self.assertIsNotNone(steps[0].check)
 
+    def test_real_maple_keel_yml_lists_pairing(self):
+        steps = verify.load_role_manual_steps("maple", context=SAMPLE_CONTEXT)
+        self.assertEqual([step.name for step in steps], ["pair"])
+        self.assertIn("w3irdrobot@builder-1.example.ts.net", steps[0].command)
+        self.assertIn("maple-agent remote begin-pairing", steps[0].command)
+        self.assertEqual(
+            steps[0].check,
+            "sudo -H -u w3irdrobot -- /usr/local/libexec/keel/maple-paired")
+
     def test_unknown_top_level_key_is_rejected(self):
         write_role(self.roles, "base", keel_yml="extra: true\n")
         with mock.patch.object(verify, "ROLES_DIR", self.roles):

@@ -1,0 +1,78 @@
+---
+# The Maple host as a systemd user service of the execution user. Lingering
+# starts that user's manager at boot, so the host runs without a login.
+- name: Let the execution user's services run without a login session
+  ansible.builtin.command:
+    argv:
+      - loginctl
+      - enable-linger
+      - "{{ keel_execution_user }}"
+    creates: /var/lib/systemd/linger/{{ keel_execution_user }}
+
+- name: Wait for the execution user's systemd manager
+  ansible.builtin.wait_for:
+    path: "{{ keel_maple_user_runtime_dir }}/bus"
+    timeout: 60
+
+- name: Check whether the Maple host is running
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - is-active
+      - "{{ keel_maple_unit_name }}"
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_maple_user_env }}"
+  register: keel_maple_service_state
+  changed_when: false
+  failed_when: false
+
+- name: Check whether the Maple unit would change
+  ansible.builtin.template:
+    src: maple-agent.service.j2
+    dest: "{{ keel_maple_unit_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  check_mode: true
+  register: keel_maple_unit_preview
+
+# A changed unit only takes effect on a restart, and restarting the host
+# stops every task it is running. Keel cannot tell an idle host from a busy
+# one without attaching to it, so it treats any running host as busy.
+- name: Refuse to change the unit under a running Maple host
+  ansible.builtin.assert:
+    that:
+      - not keel_maple_unit_changes_while_running
+    fail_msg: >-
+      {{ keel_maple_unit_path }} needs updating, but the Maple host is
+      running and applying the change would restart it and stop its tasks.
+      Once it is idle, stop it as {{ keel_execution_user }} with
+      `systemctl --user stop {{ keel_maple_unit_name }}` and run
+      keel-configure again
+  vars:
+    keel_maple_unit_changes_while_running: >-
+      {{ keel_maple_unit_preview.changed
+         and keel_maple_service_state.stdout | trim == 'active' }}
+
+- name: Write the Maple user unit
+  ansible.builtin.template:
+    src: maple-agent.service.j2
+    dest: "{{ keel_maple_unit_path }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: keel_maple_unit
+  notify: Start the Maple host
+
+- name: Enable the Maple host for the execution user
+  ansible.builtin.systemd_service:
+    name: "{{ keel_maple_unit_name }}"
+    scope: user
+    enabled: true
+    daemon_reload: "{{ keel_maple_unit.changed }}"
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_maple_user_env }}"
+  notify: Start the Maple host

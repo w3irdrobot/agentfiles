@@ -1,0 +1,131 @@
+---
+# Read-only verification checks for the maple role. Pairing is a manual step
+# with its own check (keel.yml); these prove the pinned release runs and the
+# user service is set up to keep it running.
+- name: Resolve the execution user context
+  ansible.builtin.import_tasks: context.yml
+
+- name: Ask the installed Maple for its build as the execution user
+  ansible.builtin.command:
+    argv:
+      - "{{ keel_maple_command }}"
+      - --build-info
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_maple_user_env }}"
+  register: keel_verify_maple_build_info
+  changed_when: false
+  failed_when: false
+
+- name: Assert Maple runs as the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_maple_build_info.rc == 0
+    fail_msg: >-
+      {{ keel_maple_command }} --build-info failed as
+      {{ keel_execution_user }} (exit {{ keel_verify_maple_build_info.rc }})
+
+- name: Assert the pinned production release is installed
+  ansible.builtin.assert:
+    that:
+      - build_info.version == keel_maple_version
+      - build_info.source_sha == keel_maple_source_sha
+      - build_info.profile == 'prod'
+    fail_msg: >-
+      expected Maple {{ keel_maple_version }} ({{ keel_maple_source_sha }},
+      prod), got {{ build_info.version | default('?') }}
+      ({{ build_info.source_sha | default('?') }},
+      {{ build_info.profile | default('?') }})
+  vars:
+    build_info: "{{ keel_verify_maple_build_info.stdout | from_json }}"
+
+- name: Check the Maple user unit
+  ansible.builtin.stat:
+    path: "{{ keel_maple_unit_path }}"
+  register: keel_verify_maple_unit
+
+- name: Assert the Maple user unit is installed and root-owned
+  ansible.builtin.assert:
+    that:
+      - keel_verify_maple_unit.stat.exists
+      - keel_verify_maple_unit.stat.pw_name == 'root'
+      - keel_verify_maple_unit.stat.mode == '0644'
+    fail_msg: "{{ keel_maple_unit_path }} is missing, not owned by root, or not mode 0644"
+
+- name: Check lingering for the execution user
+  ansible.builtin.stat:
+    path: /var/lib/systemd/linger/{{ keel_execution_user }}
+  register: keel_verify_maple_linger
+
+- name: Assert the execution user's services run without a login
+  ansible.builtin.assert:
+    that:
+      - keel_verify_maple_linger.stat.exists
+    fail_msg: >-
+      lingering is off for {{ keel_execution_user }}, so the Maple host
+      stops at logout and does not start at boot
+
+- name: Read the Maple service state
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - --user
+      - show
+      - "{{ keel_maple_unit_name }}"
+      - --property=UnitFileState,ActiveState,Result,ExecMainCode,ExecMainStatus
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  environment: "{{ keel_maple_user_env }}"
+  register: keel_verify_maple_service
+  changed_when: false
+  failed_when: false
+
+- name: Parse the Maple service state
+  ansible.builtin.set_fact:
+    keel_verify_maple_service_state: >-
+      {{ dict(keel_verify_maple_service.stdout_lines
+              | map('split', '=', 1)) }}
+
+- name: Assert the Maple service is enabled
+  ansible.builtin.assert:
+    that:
+      - keel_verify_maple_service.rc == 0
+      - keel_verify_maple_service_state.UnitFileState | default('') == 'enabled'
+    fail_msg: >-
+      {{ keel_maple_unit_name }} is not enabled for {{ keel_execution_user }}
+      (state '{{ keel_verify_maple_service_state.UnitFileState | default("unknown") }}')
+
+# Until it is signed in with remote access on, the host exits cleanly after
+# about 15 idle seconds (START_TIMEOUT in Maple's host.rs). A clean exit is
+# that idle stop; anything else is a crash or a host that never started.
+- name: Assert the Maple host is running or stopped cleanly while idle
+  ansible.builtin.assert:
+    that:
+      - keel_verify_maple_running or keel_verify_maple_idle_exit
+    fail_msg: >-
+      {{ keel_maple_unit_name }} is {{ service.ActiveState | default('unknown') }}
+      (result {{ service.Result | default('unknown') }}, exit status
+      {{ service.ExecMainStatus | default('unknown') }}); see
+      `journalctl --user -u {{ keel_maple_unit_name }}` as {{ keel_execution_user }}
+  vars:
+    service: "{{ keel_verify_maple_service_state }}"
+    # systemd reports a process that exited on its own as ExecMainCode=1.
+    keel_verify_maple_cld_exited: "1"
+    keel_verify_maple_running: "{{ service.ActiveState | default('') == 'active' }}"
+    keel_verify_maple_idle_exit: >-
+      {{ service.ActiveState | default('') == 'inactive'
+         and service.Result | default('') == 'success'
+         and service.ExecMainCode | default('') == keel_verify_maple_cld_exited
+         and service.ExecMainStatus | default('') == '0' }}
+
+- name: Explain an idle Maple host under the pairing step
+  ansible.builtin.set_fact:
+    keel_manual_details: >-
+      {{ keel_manual_details | default({}) | combine({
+           'maple/pair': keel_verify_maple_idle_note
+         }) }}
+  vars:
+    keel_verify_maple_idle_note: >-
+      The Maple host is stopped while idle; it stays running once it is
+      signed in with remote access on.
+  when: keel_verify_maple_service_state.ActiveState | default('') != 'active'

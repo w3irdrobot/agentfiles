@@ -1,0 +1,207 @@
+---
+# Applies the maple role to a throwaway Fedora container. The role expects
+# the base role to have created the execution user, so the scenario creates
+# it; postconditions live in roles/maple/tasks/verify.yml, which run-role
+# executes after the idempotence pass.
+#
+# On a container without Maple, the scenario first applies the role with a
+# key that did not sign the release, with a tampered manifest, and with a
+# tarball that is not the pinned one. Each must fail at its check, before
+# anything from the download runs, and leave nothing installed. The fake
+# tarball carries an install.sh that would leave a sentinel if it ever ran.
+- name: Apply the maple role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - maple.vars.yml
+  vars:
+    keel_maple_test_dir: /root/keel-maple-test
+    keel_maple_test_sentinel: /tmp/keel-maple-fake-installer-ran
+    # Must match the task name in roles/maple/tasks/install.yml.
+    keel_maple_test_signature_check: Assert one of Maple's keys signed this exact release
+    keel_maple_test_bundle: /home/{{ keel_execution_user }}/.local/maple-agent.app
+  pre_tasks:
+    - name: Create the execution user the base role normally provides
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+
+    - name: Check whether Maple is already installed
+      ansible.builtin.stat:
+        path: "{{ keel_maple_test_bundle }}"
+      register: keel_maple_test_installed
+
+    - name: Exercise the release checks on a node without Maple
+      when: not keel_maple_test_installed.stat.exists
+      block:
+        - name: Create the test fixture directory
+          ansible.builtin.file:
+            path: "{{ keel_maple_test_dir }}/fake/maple-agent.app"
+            state: directory
+            mode: "0755"
+
+        - name: Write a fake installer that leaves a sentinel
+          ansible.builtin.copy:
+            dest: "{{ keel_maple_test_dir }}/fake/maple-agent.app/install.sh"
+            content: |
+              #!/bin/sh
+              touch {{ keel_maple_test_sentinel }}
+            mode: "0755"
+
+        - name: Pack the fake bundle
+          ansible.builtin.command:
+            argv:
+              - tar
+              - -czf
+              - "{{ keel_maple_test_dir }}/fake.tar.gz"
+              - -C
+              - "{{ keel_maple_test_dir }}/fake"
+              - maple-agent.app
+            creates: "{{ keel_maple_test_dir }}/fake.tar.gz"
+
+        - name: Download the real release manifest
+          ansible.builtin.get_url:
+            url: https://updates.maple.ai/agent/stable/releases/0.0.27/linux-manifest.json
+            dest: "{{ keel_maple_test_dir }}/tampered-manifest.json"
+            mode: "0600"
+
+        # One changed character in the signed release notes.
+        - name: Tamper with the signed manifest
+          ansible.builtin.replace:
+            path: "{{ keel_maple_test_dir }}/tampered-manifest.json"
+            regexp: "Maple Work 0\\.0\\.27 adds"
+            replace: "Maple Work 0.0.27 Adds"
+
+        - name: Apply the role trusting a key that did not sign the release
+          block:
+            - name: Apply the maple role with an unrelated key
+              ansible.builtin.include_role:
+                name: maple
+              vars:
+                keel_maple_public_keys:
+                  - RWS6tsYluPah39ogR6tsdhSRZfZadHssOk18XPJPCUmhEB/3N8trfkt+
+
+            - name: Fail because the role accepted an untrusted signature
+              ansible.builtin.fail:
+                msg: the maple role installed a release no trusted key signed
+          rescue:
+            - name: Assert the signature check stopped the role
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == keel_maple_test_signature_check
+                fail_msg: >-
+                  expected the signature check to fail, but
+                  '{{ ansible_failed_task.name }}' failed
+
+        - name: Apply the role to a tampered manifest
+          block:
+            - name: Apply the maple role with a tampered manifest
+              ansible.builtin.include_role:
+                name: maple
+              vars:
+                keel_maple_manifest_url: file://{{ keel_maple_test_dir }}/tampered-manifest.json
+
+            - name: Fail because the role accepted a tampered manifest
+              ansible.builtin.fail:
+                msg: the maple role installed from a manifest whose signature does not match
+          rescue:
+            - name: Assert the signature check rejected the tampered manifest
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == keel_maple_test_signature_check
+                fail_msg: >-
+                  expected the signature check to fail, but
+                  '{{ ansible_failed_task.name }}' failed
+
+        - name: Apply the role to a tarball that is not the pinned one
+          block:
+            - name: Apply the maple role with the fake tarball
+              ansible.builtin.include_role:
+                name: maple
+              vars:
+                keel_maple_artifact_url: file://{{ keel_maple_test_dir }}/fake.tar.gz
+
+            - name: Fail because the role accepted the wrong tarball
+              ansible.builtin.fail:
+                msg: the maple role installed a tarball that does not match its checksum
+          rescue:
+            - name: Assert the checksum check stopped the role
+              ansible.builtin.assert:
+                that:
+                  - ansible_failed_task.name == 'Download the Maple tarball'
+                fail_msg: >-
+                  expected the tarball checksum to fail, but
+                  '{{ ansible_failed_task.name }}' failed
+
+        - name: Check for the fake installer's sentinel
+          ansible.builtin.stat:
+            path: "{{ keel_maple_test_sentinel }}"
+          register: keel_maple_test_sentinel_stat
+
+        - name: Check nothing was installed
+          ansible.builtin.stat:
+            path: "{{ keel_maple_test_bundle }}"
+          register: keel_maple_test_bundle_stat
+
+        - name: Look for staging directories left behind
+          ansible.builtin.find:
+            paths:
+              - /tmp
+              - /home/{{ keel_execution_user }}
+            patterns:
+              - keel-maple-*
+              - .keel-maple-*
+            file_type: directory
+            hidden: true
+          register: keel_maple_test_leftovers
+
+        - name: Assert the failed runs ran nothing and left nothing
+          ansible.builtin.assert:
+            that:
+              - not keel_maple_test_sentinel_stat.stat.exists
+              - not keel_maple_test_bundle_stat.stat.exists
+              - keel_maple_test_leftovers.matched == 0
+            fail_msg: >-
+              a failed release check still ran the download, installed Maple,
+              or left a staging directory behind
+
+        - name: Remove the test fixtures
+          ansible.builtin.file:
+            path: "{{ keel_maple_test_dir }}"
+            state: absent
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/maple  # noqa role-name[path]
+  tasks:
+    - name: Start the host now if the role just installed it
+      ansible.builtin.meta: flush_handlers
+
+    - name: Check the user service right after a fresh install
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - --user
+          - is-active
+          - maple-agent.service
+      become: true
+      become_user: "{{ keel_execution_user }}"
+      environment:
+        XDG_RUNTIME_DIR: /run/user/{{ ansible_facts.getent_passwd[keel_execution_user][1] }}
+      register: keel_maple_test_service
+      changed_when: false
+      failed_when: false
+      when: not keel_maple_test_installed.stat.exists
+
+    # Without a sign-in the host stops itself after about 15 idle seconds,
+    # so the service can only be caught running right after it started.
+    - name: Assert the freshly started user service is active
+      ansible.builtin.assert:
+        that:
+          - keel_maple_test_service.stdout == 'active'
+        fail_msg: >-
+          maple-agent.service is '{{ keel_maple_test_service.stdout }}' right
+          after the role started it
+      when: not keel_maple_test_installed.stat.exists

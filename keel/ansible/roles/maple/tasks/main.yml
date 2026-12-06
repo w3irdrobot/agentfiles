@@ -1,0 +1,83 @@
+---
+# The Maple Agent host: the pinned release installed for the execution user
+# by Maple's own first-install helper, and a lingering systemd user service
+# that runs `maple-agent host serve`. Signing in and pairing stay manual
+# (keel.yml).
+
+- name: Resolve the execution user context
+  ansible.builtin.import_tasks: context.yml
+
+- name: Refuse an architecture Maple does not publish for Linux
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.architecture == 'x86_64'
+    fail_msg: >-
+      Maple publishes Linux builds for x86_64 only; this node is
+      {{ ansible_facts.architecture }}
+
+- name: Install the tools the install and its checks use
+  ansible.builtin.package:
+    name:
+      - minisign
+      - python3
+      - tar
+    state: present
+
+- name: Create the Keel helper directory
+  ansible.builtin.file:
+    path: "{{ keel_maple_paired_check | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the pairing check keel-verify runs
+  ansible.builtin.copy:
+    src: maple-paired.py
+    dest: "{{ keel_maple_paired_check }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+# Read as the execution user: the bundle lives in that user's home, where
+# root must not follow whatever an agent may have put there.
+- name: Read the installed Maple bundle's identity
+  ansible.builtin.slurp:
+    src: "{{ keel_maple_bundle_dir }}/bundle.json"
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  register: keel_maple_installed_bundle
+  failed_when: false
+
+- name: Note whether Maple is installed
+  ansible.builtin.set_fact:
+    keel_maple_installed: "{{ keel_maple_installed_bundle.content is defined }}"
+
+- name: Parse the installed Maple bundle's identity
+  ansible.builtin.set_fact:
+    keel_maple_installed_identity: >-
+      {{ keel_maple_installed_bundle.content | b64decode | from_json }}
+  when: keel_maple_installed
+
+# Replacing the bundle under a running host would stop or corrupt its tasks,
+# and upgrades are not Keel's job yet, so a different release stops here.
+- name: Refuse to replace an installed Maple release
+  ansible.builtin.assert:
+    that:
+      - keel_maple_installed_identity.version == keel_maple_version
+      - keel_maple_installed_identity.build == keel_maple_build
+      - keel_maple_installed_identity.source_sha == keel_maple_source_sha
+    fail_msg: >-
+      Maple {{ keel_maple_installed_identity.version }} (build
+      {{ keel_maple_installed_identity.build }}) is installed in
+      {{ keel_maple_bundle_dir }}, but Keel pins {{ keel_maple_version }}
+      (build {{ keel_maple_build }}). Keel never replaces an installed Maple
+      host; upgrade it by hand once no tasks are running
+  when: keel_maple_installed
+
+- name: Install the pinned Maple release
+  ansible.builtin.include_tasks: install.yml
+  when: not keel_maple_installed
+
+- name: Run the Maple host as a user service
+  ansible.builtin.import_tasks: service.yml

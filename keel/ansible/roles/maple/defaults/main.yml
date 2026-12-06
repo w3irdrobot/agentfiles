@@ -1,0 +1,44 @@
+---
+# Maple Agent pin. Maple signs a per-version manifest, not the tarball: the
+# role verifies the manifest's Minisign signature against the vendor's
+# production keys, checks the manifest names exactly this release, then
+# checks the tarball against the pinned SHA-256 and size before unpacking it.
+#
+# Pinned from release 0.0.27 (source cde5fe4), checked by hand against
+# https://updates.maple.ai/agent/stable/linux/latest.json on 2026-12-06.
+# Maple publishes Linux builds for x86_64 only, supported on glibc 2.31 or
+# newer, which includes Fedora 32 and later (the bundle's README.txt).
+keel_maple_version: "0.0.27"
+keel_maple_build: "1099"
+keel_maple_source_sha: cde5fe4c58a59a28cf53a9974646cad52463ac7c
+keel_maple_release_url: >-
+  https://updates.maple.ai/agent/stable/releases/{{ keel_maple_version }}
+keel_maple_manifest_url: "{{ keel_maple_release_url }}/linux-manifest.json"
+keel_maple_artifact: >-
+  maple-agent-prod-{{ keel_maple_version }}-{{ keel_maple_source_sha[:7] }}-linux-x86_64.tar.gz
+keel_maple_artifact_url: "{{ keel_maple_release_url }}/{{ keel_maple_artifact }}"
+keel_maple_artifact_sha256: b19fef7c9a18f0dcb88a9f3de4af9e33ff6dbf6f5c5c0fc6acd4ff9d86111b1d
+keel_maple_artifact_size: 75296369
+
+# Maple's production update keys, from update_public_keys in
+# apps/maple-agent/release-profiles.json at the pinned source commit. Either
+# key may sign a release; 0.0.27 is signed by the first.
+keel_maple_public_keys:
+  - RWSEawHGDqhs8hlPvW08LCDXexMVkxqCtKhorNHTVpgMmYlls07md+mc
+  - RWR3nhVL8nlVmwQBTSKl/dl6a0V3eseG260Be3/aYVb4+K8MgBfyOyN4
+
+# Where Maple's first-install helper puts the bundle and its launcher.
+keel_maple_bundle_dir: "{{ keel_execution_user_home }}/.local/maple-agent.app"
+keel_maple_command: "{{ keel_execution_user_home }}/.local/bin/maple-agent"
+
+# The user service. The unit lives under /etc so root never writes inside
+# the execution user's home; only that user enables it.
+keel_maple_unit_name: maple-agent.service
+keel_maple_unit_path: /etc/systemd/user/maple-agent.service
+
+# Installed by the role and run by keel-verify's pairing check.
+keel_maple_paired_check: /usr/local/libexec/keel/maple-paired
+
+# keel-verify runs this role without the base role's defaults, so the
+# home default the base role also sets is repeated here.
+keel_execution_user_home: "/home/{{ keel_execution_user }}"

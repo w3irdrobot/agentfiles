@@ -1,0 +1,26 @@
+# {{ ansible_managed }}
+# The Maple Agent host for {{ keel_execution_user }}, kept running by
+# lingering. Until the host is signed in with remote access on, it exits
+# cleanly about 15 seconds after starting with no client attached; that is
+# Maple's own idle policy, so only failures restart it.
+[Unit]
+Description=Maple Agent host
+ConditionUser={{ keel_execution_user }}
+StartLimitIntervalSec=300
+StartLimitBurst=5
+
+[Service]
+Type=simple
+WorkingDirectory=%h
+ExecStart=%h/.local/bin/maple-agent host serve
+ExecStop=%h/.local/bin/maple-agent host stop
+Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin
+# Keel pins the release; the host must not look for updates on its own
+# (apps/maple-agent/docs/updates.md).
+Environment=MAPLE_DISABLE_UPDATE_CHECK=1
+UMask=0077
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

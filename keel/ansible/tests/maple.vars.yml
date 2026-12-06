@@ -1,0 +1,5 @@
+---
+# The execution user for the maple role container test; keel-configure and
+# keel-verify pass the same variable (default in roles/base/defaults/main.yml)
+# on a real node. Loaded by both tests/maple.yml and the verify pass in run-role.
+keel_execution_user: w3irdrobot

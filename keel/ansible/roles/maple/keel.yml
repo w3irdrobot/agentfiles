@@ -1,0 +1,11 @@
+---
+manual_steps:
+  - name: pair
+    description: >-
+      Sign {node}'s Maple host in, turn on remote access, and pair it from
+      your controller under Settings, Remote computers, with the code it prints
+    command: >-
+      ssh -t {execution_user}@{host} 'systemctl --user start maple-agent.service
+      && ~/.local/bin/maple-agent login && ~/.local/bin/maple-agent remote enable
+      && ~/.local/bin/maple-agent remote begin-pairing'
+    check: sudo -H -u {execution_user} -- /usr/local/libexec/keel/maple-paired

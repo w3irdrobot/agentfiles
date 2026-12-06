@@ -1,0 +1,170 @@
+---
+# First install of the pinned Maple release. Every download is verified in
+# a root-only staging directory before the execution user can read it, and
+# only then does that user unpack it and run Maple's own first-install
+# helper, which validates the bundle again and installs it under ~/.local.
+- name: Install the pinned Maple release
+  block:
+    # A fresh, unpredictable, root-owned 0700 directory: nothing an agent
+    # running as the execution user could have planted a symlink in.
+    - name: Create the staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: keel-maple-
+      register: keel_maple_staging
+
+    - name: Name the staged files
+      ansible.builtin.set_fact:
+        keel_maple_envelope: "{{ keel_maple_staging.path }}/linux-manifest.json"
+        keel_maple_manifest: "{{ keel_maple_staging.path }}/manifest.json"
+        keel_maple_signature: "{{ keel_maple_staging.path }}/manifest.json.minisig"
+        keel_maple_release_tool: "{{ keel_maple_staging.path }}/maple-release.py"
+        keel_maple_tarball: "{{ keel_maple_staging.path }}/{{ keel_maple_artifact }}"
+
+    - name: Download the signed release manifest
+      ansible.builtin.get_url:
+        url: "{{ keel_maple_manifest_url }}"
+        dest: "{{ keel_maple_envelope }}"
+        mode: "0600"
+
+    - name: Stage the release manifest tool
+      ansible.builtin.copy:
+        src: maple-release.py
+        dest: "{{ keel_maple_release_tool }}"
+        mode: "0600"
+
+    - name: Split the manifest from its signature
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -I
+          - "{{ keel_maple_release_tool }}"
+          - split
+          - "{{ keel_maple_envelope }}"
+          - "{{ keel_maple_manifest }}"
+          - "{{ keel_maple_signature }}"
+      changed_when: false
+
+    - name: Verify the manifest signature against Maple's keys
+      ansible.builtin.command:
+        argv:
+          - minisign
+          - -V
+          - -P
+          - "{{ item }}"
+          - -m
+          - "{{ keel_maple_manifest }}"
+          - -x
+          - "{{ keel_maple_signature }}"
+      loop: "{{ keel_maple_public_keys }}"
+      register: keel_maple_signature_checks
+      changed_when: false
+      failed_when: false
+
+    # minisign authenticates the trusted comment along with the manifest, so
+    # it pins the product, channel, and version the signer meant.
+    - name: Assert one of Maple's keys signed this exact release
+      ansible.builtin.assert:
+        that:
+          - keel_maple_verified_comments | length > 0
+        fail_msg: >-
+          the Maple {{ keel_maple_version }} manifest is not signed by any of
+          Maple's pinned keys for this release; refusing to download or run it
+      vars:
+        keel_maple_expected_comment: >-
+          Trusted comment: product=maple-agent channel=stable version={{ keel_maple_version }}
+        keel_maple_verified_comments: >-
+          {{ keel_maple_signature_checks.results
+             | selectattr('rc', 'equalto', 0)
+             | map(attribute='stdout_lines')
+             | select('contains', keel_maple_expected_comment)
+             | list }}
+
+    - name: Check the signed manifest names the pinned tarball
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -I
+          - "{{ keel_maple_release_tool }}"
+          - check
+          - "{{ keel_maple_manifest }}"
+          - --version={{ keel_maple_version }}
+          - --build={{ keel_maple_build }}
+          - --source-sha={{ keel_maple_source_sha }}
+          - --artifact-path=/agent/stable/releases/{{ keel_maple_version }}/{{ keel_maple_artifact }}
+          - --sha256={{ keel_maple_artifact_sha256 }}
+          - --size={{ keel_maple_artifact_size }}
+      changed_when: false
+
+    # get_url deletes the file and fails when the checksum does not match,
+    # so a tampered tarball never reaches the unpack step.
+    - name: Download the Maple tarball
+      ansible.builtin.get_url:
+        url: "{{ keel_maple_artifact_url }}"
+        dest: "{{ keel_maple_tarball }}"
+        checksum: "sha256:{{ keel_maple_artifact_sha256 }}"
+        mode: "0600"
+
+    # The verified tarball stays root-owned in a root-owned directory: the
+    # execution user may read it but cannot swap it for another file.
+    - name: Let the execution user read the staging directory
+      ansible.builtin.file:
+        path: "{{ keel_maple_staging.path }}"
+        state: directory
+        owner: root
+        group: "{{ keel_maple_user_gid }}"
+        mode: "0750"
+
+    - name: Let the execution user read the verified tarball
+      ansible.builtin.file:
+        path: "{{ keel_maple_tarball }}"
+        owner: root
+        group: "{{ keel_maple_user_gid }}"
+        mode: "0640"
+
+    - name: Create the execution user's unpack directory
+      ansible.builtin.tempfile:
+        state: directory
+        path: "{{ keel_execution_user_home }}"
+        prefix: .keel-maple-
+      become: true
+      become_user: "{{ keel_execution_user }}"
+      register: keel_maple_unpack
+
+    # -p keeps the archive's modes, which Maple's installer insists on.
+    - name: Unpack the Maple bundle as the execution user
+      ansible.builtin.command:
+        argv:
+          - tar
+          - -xzpf
+          - "{{ keel_maple_tarball }}"
+          - -C
+          - "{{ keel_maple_unpack.path }}"
+      become: true
+      become_user: "{{ keel_execution_user }}"
+      changed_when: true
+
+    - name: Run Maple's first-install helper as the execution user
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_maple_unpack.path }}/maple-agent.app/install.sh"
+        chdir: "{{ keel_execution_user_home }}"
+      become: true
+      become_user: "{{ keel_execution_user }}"
+      changed_when: true
+      notify: Start the Maple host
+
+  always:
+    - name: Remove the execution user's unpack directory
+      ansible.builtin.file:
+        path: "{{ keel_maple_unpack.path }}"
+        state: absent
+      become: true
+      become_user: "{{ keel_execution_user }}"
+      when: keel_maple_unpack.path is defined
+
+    - name: Remove the staging directory
+      ansible.builtin.file:
+        path: "{{ keel_maple_staging.path }}"
+        state: absent
+      when: keel_maple_staging.path is defined

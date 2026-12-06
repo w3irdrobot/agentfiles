@@ -1,0 +1,26 @@
+---
+# Shared read-only setup for tasks/main.yml and tasks/verify.yml: the
+# execution user's ID and the environment its systemd user manager needs.
+- name: Look up the execution user's passwd entry
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ keel_execution_user }}"
+    fail_key: false
+
+- name: Assert the execution user exists
+  ansible.builtin.assert:
+    that:
+      - keel_execution_user in ansible_facts.getent_passwd
+    fail_msg: "execution user {{ keel_execution_user }} does not exist"
+
+- name: Resolve the execution user's group and systemd runtime directory
+  ansible.builtin.set_fact:
+    keel_maple_user_gid: "{{ ansible_facts.getent_passwd[keel_execution_user][2] }}"
+    keel_maple_user_runtime_dir: >-
+      /run/user/{{ ansible_facts.getent_passwd[keel_execution_user][1] }}
+
+- name: Set the environment for user-manager commands
+  ansible.builtin.set_fact:
+    keel_maple_user_env:
+      HOME: "{{ keel_execution_user_home }}"
+      XDG_RUNTIME_DIR: "{{ keel_maple_user_runtime_dir }}"
