@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Keep the binary at the pinned version: a self-update would replace it and
+# break the checksum the role compares against.
+# https://antigravity.google/docs/cli/troubleshooting/#resolve-self-updater-locks-and-failures
+export AGY_CLI_DISABLE_AUTO_UPDATE=true
+exec /usr/local/libexec/keel/agy "$@"

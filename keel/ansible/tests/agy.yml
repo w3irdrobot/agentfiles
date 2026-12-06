@@ -1,0 +1,15 @@
+---
+- name: Apply the agy role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - agy.vars.yml
+  pre_tasks:
+    - name: Ensure the execution user exists
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+  roles:
+    - role: ../roles/agy  # noqa role-name[path]

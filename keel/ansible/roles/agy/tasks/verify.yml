@@ -1,0 +1,21 @@
+---
+- name: Read the Antigravity CLI version as the execution user
+  ansible.builtin.command:
+    argv:
+      - /usr/local/bin/agy
+      - --version
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  register: keel_agy_reported_version
+  changed_when: false
+  failed_when: false
+
+- name: Check that agy runs and reports the pinned version
+  ansible.builtin.assert:
+    that:
+      - keel_agy_reported_version.rc == 0
+      - keel_agy_reported_version.stdout | trim == keel_agy_version
+    fail_msg: >-
+      agy --version as {{ keel_execution_user }} must report {{ keel_agy_version }};
+      exit {{ keel_agy_reported_version.rc }},
+      {{ keel_agy_reported_version.stderr | trim or keel_agy_reported_version.stdout | trim or keel_agy_reported_version.msg }}.

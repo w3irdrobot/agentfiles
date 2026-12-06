@@ -105,6 +105,25 @@ Fields on each entry in `manual_steps`:
 `description`, `command`, `page`, and `check` expand `{node}`, `{host}`,
 `{user}`, and `{execution_user}`.
 
+## Antigravity CLI
+
+The `agy` role installs Google's Linux CLI archive for x86_64 or aarch64.
+Update the version, build ID, and archive SHA-512 digests in the role defaults
+from the platform manifests used by [Google's installer][agy-installer].
+Compute the installed SHA-256 from the `antigravity` member of each verified
+archive. The Linux manifests provide no signature.
+
+The launcher disables [automatic updates][agy-updates] for shell and service
+invocations. Use the manual login step over SSH and open the printed URL in a
+browser on your workstation. Linux keyring storage uses D-Bus Secret Service.
+Google saves the [telemetry preference][agy-settings] with the account, so set
+it in `/config` after signing in. The CLI has no documented read-only login
+status command.
+
+[agy-installer]: https://antigravity.google/cli/install.sh
+[agy-updates]: https://antigravity.google/docs/cli/troubleshooting/#resolve-self-updater-locks-and-failures
+[agy-settings]: https://antigravity.google/docs/cli/settings/
+
 ## Testing a role
 
 Add a scenario playbook at `tests/<role>.yml` (and optional test variables at

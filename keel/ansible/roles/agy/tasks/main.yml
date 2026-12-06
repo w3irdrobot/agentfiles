@@ -1,0 +1,39 @@
+---
+- name: Check that Google ships an Antigravity CLI archive for this host
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['system'] == 'Linux'
+      - ansible_facts['architecture'] in keel_agy_assets
+    fail_msg: >-
+      Antigravity CLI requires x86_64 or aarch64 Linux;
+      got {{ ansible_facts['architecture'] }} {{ ansible_facts['system'] }}.
+
+- name: Inspect the installed Antigravity CLI binary
+  ansible.builtin.stat:
+    path: /usr/local/libexec/keel/agy
+    checksum_algorithm: sha256
+  register: keel_agy_installed
+
+- name: Install the pinned Antigravity CLI binary
+  ansible.builtin.include_tasks: install.yml
+  vars:
+    keel_agy_asset: "{{ keel_agy_assets[ansible_facts['architecture']] }}"
+  when: keel_agy_installed.stat.checksum | default('') != keel_agy_asset.binary_sha256
+
+- name: Set ownership and permissions on the Antigravity CLI binary
+  ansible.builtin.file:
+    path: /usr/local/libexec/keel/agy
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the agy launcher on PATH
+  ansible.builtin.copy:
+    src: agy
+    dest: /usr/local/bin/agy
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check the installed Antigravity CLI
+  ansible.builtin.import_tasks: verify.yml

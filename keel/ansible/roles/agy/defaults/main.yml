@@ -1,0 +1,16 @@
+---
+# The Linux glibc manifests used by https://antigravity.google/cli/install.sh
+# publish the archive URLs and SHA-512 digests. The installed SHA-256 digests
+# are taken from the antigravity member of those verified archives.
+keel_agy_version: "1.5.25"
+keel_agy_build: "4542227695927296"
+keel_agy_release_base: https://storage.googleapis.com/antigravity-public/antigravity-cli
+keel_agy_assets:
+  x86_64:
+    archive: linux-x64/cli_linux_x64.tar.gz
+    sha512: b14aeb6be86ba4111ed327e18c6b7b624bb17d34dbf9d72b9e3abb77af7caf1108a45fe6f480764f1e95adeb684bc4112642bc0ce4d5a7637a6eef74edf85e0a
+    binary_sha256: f3eb9b40b736feb411c086e41f2bb314af91470c60d4fe1973125482f983e449
+  aarch64:
+    archive: linux-arm/cli_linux_arm64.tar.gz
+    sha512: dc0b974affde9623b159eec34d72fd48f0d220538a7fa60c68ff78615e65b732a3e02069f0c46c3c7d25493a19f9a6da6fe60dd71d35dc3eb1dc5718b747d446
+    binary_sha256: 95fb63ae0c7768dac430a24f165c40da48f72055c46bf6a9fc63c4de1768e200

@@ -1,0 +1,8 @@
+---
+manual_steps:
+  - name: agy-login
+    description: >-
+      Sign {execution_user} on {node} into Antigravity CLI using the URL
+      and authorization code flow. Set Enable Telemetry to off in /config.
+    command: ssh -t {execution_user}@{host} /usr/local/bin/agy
+    page: https://antigravity.google/docs/install/?tab=cli#remote-ssh-oauth-flow

@@ -126,3 +126,6 @@ jobs:
 
       - name: Apply the runtime role twice and require a no-change second run
         run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role runtime
+
+      - name: Apply the agy role twice and require a no-change second run
+        run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role agy

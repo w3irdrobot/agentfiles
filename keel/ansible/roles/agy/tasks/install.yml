@@ -1,0 +1,60 @@
+---
+- name: Install Antigravity CLI from a verified Google archive
+  block:
+    - name: Create a private staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: keel-agy-
+      register: keel_agy_staging
+
+    - name: Download and verify the pinned archive with Google's SHA-512
+      ansible.builtin.get_url:
+        url: "{{ keel_agy_release_base }}/{{ keel_agy_version }}-{{ keel_agy_build }}/{{ keel_agy_asset.archive }}"
+        checksum: "sha512:{{ keel_agy_asset.sha512 }}"
+        dest: "{{ keel_agy_staging.path }}/agy.tar.gz"
+        tmp_dest: "{{ keel_agy_staging.path }}"
+        mode: "0600"
+        timeout: 60
+
+    - name: Extract the CLI binary inside the staging directory
+      ansible.builtin.unarchive:
+        src: "{{ keel_agy_staging.path }}/agy.tar.gz"
+        dest: "{{ keel_agy_staging.path }}"
+        include:
+          - antigravity
+        remote_src: true
+
+    - name: Read the extracted binary's checksum
+      ansible.builtin.stat:
+        path: "{{ keel_agy_staging.path }}/antigravity"
+        checksum_algorithm: sha256
+      register: keel_agy_extracted
+
+    - name: Check that the extracted binary matches the release pin
+      ansible.builtin.assert:
+        that:
+          - keel_agy_extracted.stat.checksum == keel_agy_asset.binary_sha256
+        fail_msg: The extracted Antigravity CLI binary does not match the pinned SHA-256.
+
+    - name: Create the Keel binary directory
+      ansible.builtin.file:
+        path: /usr/local/libexec/keel
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the verified Antigravity CLI binary
+      ansible.builtin.copy:
+        src: "{{ keel_agy_staging.path }}/antigravity"
+        dest: /usr/local/libexec/keel/agy
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+  always:
+    - name: Remove the staging directory
+      ansible.builtin.file:
+        path: "{{ keel_agy_staging.path }}"
+        state: absent
+      when: keel_agy_staging.path is defined
