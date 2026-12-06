@@ -29,6 +29,7 @@ STATE_SECRET = "state-passphrase"
 # OpenTofu reads TF_VAR_<name> for var.<name>; the variable is declared in
 # the generated root and has no default, so tofu refuses to run without it.
 PASSPHRASE_VARIABLE = "TF_VAR_state_passphrase"
+PROXMOX_TOKEN_VARIABLE = "PROXMOX_VE_API_TOKEN"
 
 # An agentfiles checkout to take the tofu modules from as local paths,
 # instead of pinning the origin revision. For trying keel out; tests use it.
@@ -41,11 +42,11 @@ IP_TIMEOUT_SECONDS = 10
 IPV4_HOST_PREFIX = 32
 
 ROOT_TEMPLATE = Path(__file__).resolve().parents[1] / "tofu" / "root-template"
-NETWORK_SOURCE_TOKEN = "__KEEL_AWS_NETWORK_SOURCE__"
-NODE_SOURCE_TOKEN = "__KEEL_AWS_NODE_SOURCE__"
-
-AWS_NETWORK_MODULE = "keel/tofu/modules/aws-network"
-AWS_NODE_MODULE = "keel/tofu/modules/aws-node"
+MODULE_PATHS = {
+    "aws_network": "keel/tofu/modules/aws-network",
+    "aws_node": "keel/tofu/modules/aws-node",
+    "proxmox_node": "keel/tofu/modules/proxmox-node",
+}
 
 
 class CreateError(Exception):
@@ -74,27 +75,46 @@ def _read_node_files(fleet_dir):
     }
 
 
-def _aws_nodes(nodes):
+def _provider_nodes(nodes, provider):
     return {name: node for name, node in nodes.items()
-            if node.get("provider") == "aws"}
+            if node.get("provider") == provider}
 
 
 def render_fleet_input(fleet_dir, bootstrap_cidrs):
-    """The OpenTofu root's input, rendered from fleet.yaml and the node files.
-
-    Only aws nodes are rendered; adopted machines never enter OpenTofu, and
-    other providers are not built yet.
-    """
+    """Render the inputs for providers in the fleet. Omit adopted machines."""
     fleet_file = Path(fleet_dir) / "fleet.yaml"
     fleet_data = _read_mapping(fleet_file)
     ssh_keys = fleet_data.get("ssh_keys")
     if not isinstance(ssh_keys, dict):
         raise CreateError(f"{fleet_file}: ssh_keys: missing")
 
-    aws_nodes = _aws_nodes(_read_node_files(fleet_dir))
+    nodes = _read_node_files(fleet_dir)
+    aws_nodes = _provider_nodes(nodes, "aws")
+    proxmox_nodes = _provider_nodes(nodes, "proxmox")
+
+    values = {
+        "fleet_name": fleet_secrets.fleet_name(fleet_dir),
+        "ssh_root_key": ssh_keys["root"],
+        "ssh_execution_key": ssh_keys["execution"],
+    }
+    if aws_nodes:
+        region, rendered = _render_aws_nodes(aws_nodes)
+        values.update(
+            aws_region=region,
+            aws_nodes=rendered,
+            bootstrap_cidrs={name: cidr for name, cidr in sorted(bootstrap_cidrs.items())
+                             if name in aws_nodes},
+        )
+    if proxmox_nodes:
+        values.update(
+            proxmox_endpoint=fleet_data["proxmox"]["endpoint"],
+            proxmox_nodes={name: node["proxmox"] for name, node in proxmox_nodes.items()},
+        )
+    return values
+
+
+def _render_aws_nodes(aws_nodes):
     regions = {node["aws"]["region"] for node in aws_nodes.values()}
-    if not regions:
-        raise CreateError("no aws nodes to render")
     if len(regions) > 1:
         listing = ", ".join(sorted(regions))
         raise CreateError(f"aws nodes span several regions ({listing}); "
@@ -113,14 +133,7 @@ def render_fleet_input(fleet_dir, bootstrap_cidrs):
             entry["kache_bucket"] = kache["bucket"]
         rendered[name] = entry
 
-    return {
-        "fleet_name": fleet_secrets.fleet_name(fleet_dir),
-        "aws_region": next(iter(regions)),
-        "ssh_root_key": ssh_keys["root"],
-        "ssh_execution_key": ssh_keys["execution"],
-        "aws_nodes": rendered,
-        "bootstrap_cidrs": dict(sorted(bootstrap_cidrs.items())),
-    }
+    return next(iter(regions)), rendered
 
 
 def _write_json(path, value):
@@ -197,8 +210,7 @@ def module_sources():
     if checkout:
         root = Path(checkout).expanduser()
         return {
-            "aws_network": str(root / AWS_NETWORK_MODULE),
-            "aws_node": str(root / AWS_NODE_MODULE),
+            name: str(root / path) for name, path in MODULE_PATHS.items()
         }
 
     repo = Path(__file__).resolve().parents[2]
@@ -210,30 +222,42 @@ def module_sources():
             "module sources to the origin revision")
     url = _https_url(_git(repo, "remote", "get-url", "origin"))
     return {
-        "aws_network": f"git::{url}//{AWS_NETWORK_MODULE}?ref={revision}",
-        "aws_node": f"git::{url}//{AWS_NODE_MODULE}?ref={revision}",
+        name: f"git::{url}//{path}?ref={revision}"
+        for name, path in MODULE_PATHS.items()
     }
 
 
 def write_root(fleet_dir):
-    """Generate the fleet's OpenTofu root from the template if absent.
+    """Generate the fleet root and add missing files for providers in use.
 
-    Returns True when the root was generated, False when it already existed.
-    An existing root is never overwritten: its module sources are pinned to
-    the revision that generated it.
+    Existing files keep their pinned module sources and state addresses.
     """
     tofu_dir = Path(fleet_dir) / TOFU_DIR
-    if (tofu_dir / ROOT_FILE).is_file():
+    main = tofu_dir / ROOT_FILE
+    files = []
+    if not main.is_file():
+        files.extend((".gitignore", "variables.tf", ROOT_FILE))
+
+    nodes = _read_node_files(fleet_dir)
+    # Roots generated before the AWS provider moved into aws.tf declare it
+    # inline in main.tf; adding aws.tf on top would declare it twice.
+    legacy_aws = main.is_file() and 'provider "aws" {' in main.read_text(encoding="utf-8")
+    if _provider_nodes(nodes, "aws") and not legacy_aws:
+        files.append("aws.tf")
+    if _provider_nodes(nodes, "proxmox"):
+        files.extend(("proxmox_override.tf", "proxmox.tf"))
+
+    missing = [name for name in files if not (tofu_dir / name).exists()]
+    if not missing:
         return False
+
     sources = module_sources()
     tofu_dir.mkdir(parents=True, exist_ok=True)
-    for template in sorted(ROOT_TEMPLATE.iterdir()):
-        if not template.is_file():
-            continue
-        text = template.read_text(encoding="utf-8")
-        text = text.replace(NETWORK_SOURCE_TOKEN, sources["aws_network"])
-        text = text.replace(NODE_SOURCE_TOKEN, sources["aws_node"])
-        (tofu_dir / template.name).write_text(text, encoding="utf-8")
+    for name in missing:
+        text = (ROOT_TEMPLATE / name).read_text(encoding="utf-8")
+        for module, source in sources.items():
+            text = text.replace(f"__KEEL_{module.upper()}_SOURCE__", source)
+        (tofu_dir / name).write_text(text, encoding="utf-8")
     return True
 
 
@@ -293,8 +317,7 @@ def _check_creatable(nodes, node_name, nodes_dir):
     if provider == "adopt":
         raise CreateError(f"{node_name} is an adopted machine; adopted "
                           "machines are never created (run keel-configure)")
-    if provider != "aws":
-        raise CreateError(f"creating {provider!r} nodes is not built yet")
+    return provider
 
 
 def _open_bootstrap(tofu_dir, nodes, node_name, address):
@@ -302,7 +325,7 @@ def _open_bootstrap(tofu_dir, nodes, node_name, address):
 
     Entries for nodes that are no longer aws nodes in the fleet are dropped.
     """
-    aws_names = _aws_nodes(nodes).keys()
+    aws_names = _provider_nodes(nodes, "aws").keys()
     bootstrap = {name: cidr for name, cidr in read_bootstrap(tofu_dir).items()
                  if name in aws_names}
     bootstrap[node_name] = _bootstrap_cidr(address)
@@ -310,12 +333,14 @@ def _open_bootstrap(tofu_dir, nodes, node_name, address):
     return bootstrap
 
 
-def _plan_and_apply(tofu_dir, passphrase):
+def _plan_and_apply(tofu_dir, passphrase, *, proxmox_token=None):
     """Plan the fleet root and apply that plan if the operator agrees."""
     tofu = fleet_secrets.find_tool("tofu")
     env = os.environ.copy()
-    # The passphrase goes only in the environment, never argv or a file.
+    # Credentials go only in the environment, never argv or a file.
     env[PASSPHRASE_VARIABLE] = passphrase
+    if proxmox_token is not None:
+        env[PROXMOX_TOKEN_VARIABLE] = proxmox_token
     _run_tofu(tofu, ["init", "-input=false"], tofu_dir, env)
     _run_tofu(tofu, ["plan", "-input=false", f"-out={PLAN_FILE}"], tofu_dir, env)
 
@@ -345,20 +370,33 @@ def create(fleet_dir, node_name):
         return 1
 
     nodes = _read_node_files(fleet_dir)
-    _check_creatable(nodes, node_name, fleet_dir / "nodes")
+    provider = _check_creatable(nodes, node_name, fleet_dir / "nodes")
 
     tofu_dir = fleet_dir / TOFU_DIR
     if write_root(fleet_dir):
         print(f"wrote the fleet root in {tofu_dir}")
 
-    address = public_ip()
+    address = public_ip() if provider == "aws" else None
     secrets = fleet_secrets.unlock(fleet_dir)
     if STATE_SECRET not in secrets:
         raise CreateError(
             f"the fleet's secrets have no {STATE_SECRET!r}; add it to "
             "fleet.yaml's secrets list and to the Bitwarden project")
 
-    bootstrap = _open_bootstrap(tofu_dir, nodes, node_name, address)
+    proxmox_token = None
+    if _provider_nodes(nodes, "proxmox"):
+        proxmox_token = secrets.get(fleet.PROXMOX_TOKEN_SECRET)
+        if not proxmox_token:
+            raise CreateError(
+                f"the fleet's Bitwarden project has no {fleet.PROXMOX_TOKEN_SECRET!r}")
+
+    # A Proxmox-only run needs neither the public IP nor AWS bootstrap state.
+    bootstrap = {}
+    if provider == "aws":
+        bootstrap = _open_bootstrap(tofu_dir, nodes, node_name, address)
+    elif _provider_nodes(nodes, "aws"):
+        bootstrap = read_bootstrap(tofu_dir)
+
     write_input(fleet_dir, bootstrap)
-    _plan_and_apply(tofu_dir, secrets[STATE_SECRET])
+    _plan_and_apply(tofu_dir, secrets[STATE_SECRET], proxmox_token=proxmox_token)
     return 0

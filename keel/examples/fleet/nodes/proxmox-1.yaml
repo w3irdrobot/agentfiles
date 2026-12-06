@@ -4,8 +4,11 @@ os: fedora
 proxmox:
   node: pve
   storage: local-lvm
+  image_storage: local
+  bridge: vmbr0
   cores: 8
   memory_mb: 32768
   root_gb: 40
   data_gb: 500
+  # Leave vm_id unset to allocate the next free ID.
 tools: [codex, maple]

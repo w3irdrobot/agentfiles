@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import struct
 from typing import NamedTuple
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -23,7 +24,10 @@ NODE_KEYS = {"name", "provider", "os", "role",
              "aws", "proxmox", "adopt", "tools", "kache", "agentfiles"}
 # Keys a node may inherit from the fleet file's `defaults`.
 DEFAULTABLE_KEYS = ("os", "role", "tools")
-FLEET_KEYS = {"project_id", "secrets", "ssh_keys", "defaults"}
+FLEET_KEYS = {"project_id", "secrets", "ssh_keys", "defaults", "proxmox"}
+PROXMOX_TOKEN_SECRET = "proxmox-api-token"
+PROXMOX_VM_ID_MIN = 100
+PROXMOX_VM_ID_MAX = 999999999
 
 SSH_KEY_TYPES = {
     "ssh-ed25519",
@@ -49,6 +53,8 @@ SECRET_VALUE_PATTERNS = [
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}"),
     re.compile(r"\bglpat-[A-Za-z0-9_-]{10,}"),
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
+    # A Proxmox API token, including its user, realm and token ID.
+    re.compile(r"@[^\s!=]+![^\s=]+=[0-9a-fA-F-]{36}\b"),
 ]
 # Keys whose value is a credential, whatever the file's schema says. Plurals
 # like `secrets` (a list of names, never values) are deliberately not here.
@@ -328,15 +334,21 @@ def _check_aws(block, file, problems):
 
 
 def _check_proxmox(block, file, problems):
-    _unknown_keys(block, {"node", "storage", "cores", "memory_mb", "root_gb", "data_gb"},
+    _unknown_keys(block, {"node", "storage", "image_storage", "bridge", "cores",
+                          "memory_mb", "root_gb", "data_gb", "vm_id"},
                   file, "proxmox", problems)
-    _string(block.get("node"), file, "proxmox.node", problems)
-    _string(block.get("storage"), file, "proxmox.storage", problems)
+    for key in ("node", "storage", "image_storage", "bridge"):
+        _string(block.get(key), file, f"proxmox.{key}", problems)
     _count(block.get("cores"), file, "proxmox.cores", problems, 1)
     _count(block.get("memory_mb"), file, "proxmox.memory_mb", problems, 512)
     _count(block.get("root_gb"), file, "proxmox.root_gb", problems, 1)
     # D-008: every created node has a data volume, so zero is not a size.
     _count(block.get("data_gb"), file, "proxmox.data_gb", problems, 1)
+    if "vm_id" in block:
+        vm_id = _count(block["vm_id"], file, "proxmox.vm_id", problems, PROXMOX_VM_ID_MIN)
+        if vm_id is not None and vm_id > PROXMOX_VM_ID_MAX:
+            problems.append(f"{file}: proxmox.vm_id: expected an integer no greater "
+                            f"than {PROXMOX_VM_ID_MAX}")
 
 
 def _check_adopt(block, file, problems):
@@ -378,14 +390,38 @@ def _check_defaults(defaults, file, problems):
         _tool_list(defaults["tools"], file, "defaults.tools", problems)
 
 
+def _check_proxmox_endpoint(block, file, problems):
+    if not isinstance(block, dict):
+        problems.append(f"{file}: proxmox: expected a mapping")
+        return
+    _unknown_keys(block, {"endpoint"}, file, "proxmox", problems)
+    endpoint = _string(block.get("endpoint"), file, "proxmox.endpoint", problems)
+    if endpoint is None:
+        return
+    try:
+        url = urlsplit(endpoint)
+        port = url.port
+        valid = (url.scheme == "https" and url.hostname and url.username is None
+                 and url.path in ("", "/") and url.query == url.fragment == ""
+                 and not any(character.isspace() for character in endpoint)
+                 and port != 0)
+    except ValueError:
+        valid = False
+    if not valid:
+        problems.append(f"{file}: proxmox.endpoint: expected an HTTPS server URL "
+                        "without credentials, a path, a query, or a fragment")
+
+
 def _check_fleet(fleet_path, problems):
     data = _load_yaml(fleet_path, problems)
     if data is None:
-        return {}
+        return {}, {}
     file = str(fleet_path)
     _unknown_keys(data, FLEET_KEYS, file, "", problems)
     _scan_for_secrets(data, file, "", problems)
     _string(data.get("project_id"), file, "project_id", problems)
+    if "proxmox" in data:
+        _check_proxmox_endpoint(data["proxmox"], file, problems)
 
     secrets = data.get("secrets")
     if secrets is None:
@@ -412,12 +448,12 @@ def _check_fleet(fleet_path, problems):
 
     defaults = data.get("defaults")
     if defaults is None:
-        return {}
+        return data, {}
     if not isinstance(defaults, dict):
         problems.append(f"{file}: defaults: expected a mapping")
-        return {}
+        return data, {}
     _check_defaults(defaults, file, problems)
-    return {key: defaults[key] for key in DEFAULTABLE_KEYS if key in defaults}
+    return data, {key: defaults[key] for key in DEFAULTABLE_KEYS if key in defaults}
 
 
 def _check_node(node_path, file_stem, defaults, problems):
@@ -486,7 +522,8 @@ def validate_fleet_dir(fleet_dir):
     if not fleet_dir.is_dir():
         return Report([f"{fleet_dir}: not a directory"], 0)
 
-    defaults = _check_fleet(fleet_dir / "fleet.yaml", problems)
+    fleet_path = fleet_dir / "fleet.yaml"
+    settings, defaults = _check_fleet(fleet_path, problems)
 
     nodes_dir = fleet_dir / "nodes"
     node_files = []
@@ -497,10 +534,21 @@ def validate_fleet_dir(fleet_dir):
         problems.append(f"{nodes_dir}: no such directory")
 
     names = {}
+    has_proxmox = False
     for node_path in node_files:
         raw = _check_node(node_path, node_path.stem, defaults, problems)
-        if isinstance(raw, dict) and isinstance(raw.get("name"), str):
+        if raw is None:
+            continue
+        has_proxmox |= raw.get("provider") == "proxmox"
+        if isinstance(raw.get("name"), str):
             names.setdefault(raw["name"], []).append(node_path.name)
+    if has_proxmox and settings:
+        if "proxmox" not in settings:
+            problems.append(f"{fleet_path}: proxmox: missing fleet settings for Proxmox nodes")
+        secrets = settings.get("secrets")
+        if isinstance(secrets, list) and PROXMOX_TOKEN_SECRET not in secrets:
+            problems.append(f"{fleet_path}: secrets: missing {PROXMOX_TOKEN_SECRET} "
+                            "for Proxmox nodes")
     for name, files in names.items():
         if len(files) > 1:
             listing = ", ".join(sorted(files))

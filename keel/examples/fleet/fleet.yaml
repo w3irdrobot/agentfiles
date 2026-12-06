@@ -6,6 +6,8 @@ secrets:
   - proxmox-api-token
   - github-token
   - cache-credentials
+proxmox:
+  endpoint: https://pve.example.com:8006
 ssh_keys:
   root: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKynvMoNdUKv+6iPMbMm7Bs8WxC3MoVk8P2XfUJyG5sr keel-example-root
   execution: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIASPNPn5kCKNgHZOJcnPITkSfaN5IyCPEPRpxNLbOXau keel-example-execution

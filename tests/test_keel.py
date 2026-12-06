@@ -49,6 +49,8 @@ tools: [codex, paseo]
 
 
 DEFAULT_NODES = {"builder-1.yaml": AWS_NODE}
+PROXMOX_FLEET = (ROOT / "keel/examples/fleet/fleet.yaml").read_text()
+PROXMOX_NODE = (ROOT / "keel/examples/fleet/nodes/proxmox-1.yaml").read_text()
 
 
 def write_fleet(root, fleet_yaml=FLEET, nodes=None):
@@ -224,22 +226,36 @@ tools: [codex]
         self.assertTrue(any("nodes/builder-1.yaml" in p for p in problems))
 
     def test_proxmox_data_gb_may_not_be_zero(self):
-        node = """\
-name: builder-1
-provider: proxmox
-os: fedora
-role: builder
-proxmox:
-  node: pve
-  storage: local-lvm
-  cores: 8
-  memory_mb: 32768
-  root_gb: 40
-  data_gb: 0
-tools: [codex]
-"""
-        problems = self.check_fails("proxmox.data_gb", nodes={"builder-1.yaml": node})
-        self.assertTrue(any("nodes/builder-1.yaml" in p for p in problems))
+        node = PROXMOX_NODE.replace("data_gb: 500", "data_gb: 0")
+        problems = self.validate(PROXMOX_FLEET, {"proxmox-1.yaml": node})
+
+        self.assertEqual(1, len(problems))
+        self.assertIn("proxmox-1.yaml: proxmox.data_gb:", problems[0])
+
+    def test_proxmox_vm_id_must_be_in_range(self):
+        node = PROXMOX_NODE.replace("  cores: 8", "  vm_id: 42\n  cores: 8")
+        problems = self.validate(PROXMOX_FLEET, {"proxmox-1.yaml": node})
+
+        self.assertEqual(1, len(problems))
+        self.assertIn("proxmox-1.yaml: proxmox.vm_id:", problems[0])
+
+    def test_proxmox_endpoint_does_not_accept_credentials(self):
+        settings = PROXMOX_FLEET.replace(
+            "https://pve.example.com:8006", "https://user:example@pve.example.com:8006")
+        problems = self.validate(settings, {"proxmox-1.yaml": PROXMOX_NODE})
+
+        self.assertEqual(1, len(problems))
+        self.assertIn("fleet.yaml: proxmox.endpoint:", problems[0])
+        self.assertNotIn("user:example", problems[0])
+
+    def test_proxmox_token_value_is_rejected_in_the_secrets_list(self):
+        token = "keel@pve!provider=" + "00000000-0000-4000-8000-000000000001"
+        settings = PROXMOX_FLEET.replace("- github-token", f"- {token}")
+        problems = self.validate(settings, {"proxmox-1.yaml": PROXMOX_NODE})
+
+        self.assertEqual(1, len(problems))
+        self.assertIn("fleet.yaml: secrets[2]:", problems[0])
+        self.assertNotIn(token, problems[0])
 
     def test_node_name_must_match_the_file(self):
         node = AWS_NODE.replace("name: builder-1", "name: other-name")

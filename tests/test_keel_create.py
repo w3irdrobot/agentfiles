@@ -14,7 +14,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import textwrap
 import unittest
 from unittest import mock
 
@@ -37,6 +36,7 @@ TOKEN = ("0.11111111-2222-3333-4444-555555555555."
          + "a" * 26 + ":" + "b" * 43)
 PASSPHRASE = "state-passphrase-value-that-must-not-leak"
 GITHUB_TOKEN = "github-token-value-that-must-not-leak"
+PROXMOX_TOKEN = "proxmox-token-test-canary"
 PUBLIC_IP = "198.51.100.7"
 BOOTSTRAP_CIDR = PUBLIC_IP + "/32"
 
@@ -81,6 +81,9 @@ adopt:
 tools: [claude, paseo]
 """
 
+PROXMOX_NODE = (EXAMPLE_FLEET / "nodes/proxmox-1.yaml").read_text()
+PROXMOX_FLEET = (EXAMPLE_FLEET / "fleet.yaml").read_text()
+
 # The tofu stub records every call and stands in for the plan file tofu
 # would write, so the discard after apply or decline is observable.
 TOFU_STUB = """\
@@ -92,6 +95,8 @@ record = {
     "cwd": os.getcwd(),
     "passphrase_ok": (os.environ.get("TF_VAR_state_passphrase")
                       == os.environ["EXPECTED_PASSPHRASE"]),
+    "proxmox_token_ok": (os.environ.get("PROXMOX_VE_API_TOKEN")
+                         == os.environ["EXPECTED_PROXMOX_TOKEN"]),
 }
 with open(os.environ["TOFU_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(record) + "\\n")
@@ -208,9 +213,36 @@ class RenderingTests(FleetTestCase):
         self.assertEqual(
             "example-build-cache",
             values["aws_nodes"]["builder-1"]["kache_bucket"])
-        # Adopted machines never enter OpenTofu.
-        self.assertNotIn("mac-mini", values["aws_nodes"])
+        self.assertEqual(["proxmox-1"], list(values["proxmox_nodes"]))
+        self.assertEqual("https://pve.example.com:8006", values["proxmox_endpoint"])
         self.assertNotIn("mac-mini", values["bootstrap_cidrs"])
+
+    def test_a_proxmox_only_fleet_renders_without_aws_input(self):
+        (self.fleet / "nodes/builder-1.yaml").unlink()
+        self.write_fleet(PROXMOX_FLEET, nodes={"proxmox-1.yaml": PROXMOX_NODE})
+
+        values = create.render_fleet_input(self.fleet, {})
+
+        self.assertEqual("https://pve.example.com:8006", values["proxmox_endpoint"])
+        self.assertEqual({"proxmox-1": {
+            "node": "pve",
+            "storage": "local-lvm",
+            "image_storage": "local",
+            "bridge": "vmbr0",
+            "cores": 8,
+            "memory_mb": 32768,
+            "root_gb": 40,
+            "data_gb": 500,
+        }}, values["proxmox_nodes"])
+        self.assertTrue({"aws_nodes", "aws_region", "bootstrap_cidrs"}.isdisjoint(values))
+
+    def test_an_explicit_proxmox_vm_id_is_rendered(self):
+        node = PROXMOX_NODE.replace("  cores: 8", "  vm_id: 120\n  cores: 8")
+        self.write_fleet(PROXMOX_FLEET, nodes={"proxmox-1.yaml": node})
+
+        values = create.render_fleet_input(self.fleet, {})
+
+        self.assertEqual(120, values["proxmox_nodes"]["proxmox-1"]["vm_id"])
 
     def test_a_node_without_kache_omits_the_bucket(self):
         nodes = {"builder-1.yaml": AWS_NODE.replace(
@@ -248,13 +280,26 @@ class RootTests(FleetTestCase):
     def test_the_root_is_generated_from_the_template(self):
         self.assertTrue(create.write_root(self.fleet))
 
-        text = self.main.read_text(encoding="utf-8")
+        text = self.main.with_name("aws.tf").read_text(encoding="utf-8")
         self.assertIn(str(ROOT / "keel/tofu/modules/aws-network"), text)
         self.assertIn(str(ROOT / "keel/tofu/modules/aws-node"), text)
         self.assertNotIn("__KEEL_", text)
-        self.assertIn("enforced = true", text)
-        for name in ("variables.tf", "outputs.tf", ".gitignore"):
+        self.assertIn("enforced = true", self.main.read_text())
+        for name in ("variables.tf", ".gitignore"):
             self.assertTrue((self.fleet / "tofu" / name).is_file(), name)
+        self.assertFalse(self.main.with_name("proxmox.tf").exists())
+
+    def test_adding_proxmox_keeps_the_original_aws_module_sources(self):
+        create.write_root(self.fleet)
+        aws_file = self.main.with_name("aws.tf")
+        original_aws = aws_file.read_bytes()
+        self.write_fleet(PROXMOX_FLEET, nodes={"proxmox-1.yaml": PROXMOX_NODE})
+        with mock.patch.dict(os.environ, {create.CHECKOUT_VARIABLE: "/new-checkout"}):
+            self.assertTrue(create.write_root(self.fleet))
+
+        self.assertEqual(original_aws, aws_file.read_bytes())
+        self.assertIn("/new-checkout/keel/tofu/modules/proxmox-node",
+                      self.main.with_name("proxmox.tf").read_text())
 
     def test_an_existing_root_is_left_alone(self):
         create.write_root(self.fleet)
@@ -294,6 +339,65 @@ class RootTests(FleetTestCase):
         message = str(caught.exception)
         self.assertIn("push", message)
         self.assertIn("origin", message)
+
+
+@unittest.skipUnless(tool("tofu"), "real tofu not available; build .#keel-tools")
+class RootValidationTests(FleetTestCase):
+    def setUp(self):
+        super().setUp()
+        checkout = mock.patch.dict(os.environ, {create.CHECKOUT_VARIABLE: str(ROOT)})
+        checkout.start()
+        self.addCleanup(checkout.stop)
+
+    def run_tofu(self, directory, arguments, *, input_text=None):
+        env = {key: value for key, value in os.environ.items()
+               if not key.startswith(("AWS_", "PROXMOX_VE_"))}
+        env["TF_VAR_state_passphrase"] = PASSPHRASE
+        result = subprocess.run(
+            [tool("tofu"), *arguments, "-no-color"], cwd=directory, env=env,
+            input=input_text, capture_output=True, text=True, check=False, timeout=120)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        return result.stdout
+
+    def validate_tofu(self, directory):
+        self.run_tofu(directory, ["init", "-backend=false", "-input=false"])
+        self.run_tofu(directory, ["validate"])
+
+    def validate_generated_root(self, expected_nodes):
+        create.write_root(self.fleet)
+        create.write_input(self.fleet, {})
+        root = self.fleet / create.TOFU_DIR
+        self.validate_tofu(root)
+        installed = (root / ".terraform.lock.hcl").read_text()
+        self.assertEqual("aws" in expected_nodes, "/hashicorp/aws" in installed)
+        self.assertEqual("proxmox" in expected_nodes, "/bpg/proxmox" in installed)
+
+        # Validate checks the HCL. Console also loads the rendered tfvars.
+        expressions = [f"{provider} = keys(var.{provider}_nodes)"
+                       for provider in expected_nodes]
+        expression = "jsonencode({" + ", ".join(expressions) + "})\n"
+        rendered = self.run_tofu(root, ["console"], input_text=expression)
+        self.assertEqual(expected_nodes, json.loads(json.loads(rendered)))
+
+    def test_the_aws_only_root_validates(self):
+        self.validate_generated_root({"aws": ["builder-1"]})
+
+    def test_the_proxmox_only_root_validates_without_aws(self):
+        (self.fleet / "nodes/builder-1.yaml").unlink()
+        self.write_fleet(PROXMOX_FLEET, nodes={"proxmox-1.yaml": PROXMOX_NODE})
+
+        self.validate_generated_root({"proxmox": ["proxmox-1"]})
+
+    def test_the_mixed_root_validates(self):
+        self.write_fleet(PROXMOX_FLEET, nodes={"proxmox-1.yaml": PROXMOX_NODE})
+
+        self.validate_generated_root({"aws": ["builder-1"], "proxmox": ["proxmox-1"]})
+
+    def test_the_proxmox_module_validates(self):
+        module = self.fleet.parent / "proxmox-node"
+        shutil.copytree(ROOT / create.MODULE_PATHS["proxmox_node"], module)
+
+        self.validate_tofu(module)
 
 
 class RemoteUrlTests(unittest.TestCase):
@@ -465,6 +569,7 @@ class CreateTestCase(FleetTestCase):
             }),
             "EXPECTED_TOKEN": TOKEN,
             "EXPECTED_PASSPHRASE": PASSPHRASE,
+            "EXPECTED_PROXMOX_TOKEN": PROXMOX_TOKEN,
             "TOFU_LOG": str(self.tofu_log),
             "TOFU_FAIL": "",
         }
@@ -586,27 +691,30 @@ class FlowTests(CreateTestCase):
         self.assertEqual([], self.tofu_calls())
         self.assertFalse((self.fleet / "tofu").exists())
 
-    def test_a_proxmox_node_is_not_built_yet(self):
-        self.write_fleet(nodes={"proxmox-1.yaml": textwrap.dedent("""\
-            name: proxmox-1
-            provider: proxmox
-            os: fedora
-            role: builder
-            proxmox:
-              node: pve
-              storage: local-lvm
-              cores: 8
-              memory_mb: 32768
-              root_gb: 40
-              data_gb: 500
-            tools: [codex, maple]
-            """)})
+    def test_proxmox_only_create_passes_the_token_in_the_environment(self):
+        (self.fleet / "nodes/builder-1.yaml").unlink()
+        self.write_fleet(PROXMOX_FLEET, nodes={"proxmox-1.yaml": PROXMOX_NODE})
+        values = {
+            "state-passphrase": PASSPHRASE,
+            "proxmox-api-token": PROXMOX_TOKEN,
+            "github-token": GITHUB_TOKEN,
+            "cache-credentials": "cache-test-canary",
+        }
+        # An invalid IP forces failure if the Proxmox path attempts AWS bootstrap.
+        result = self.run_create_ok(node="proxmox-1", env={
+            "BWS_VALUES": json.dumps(values), "KEEL_PUBLIC_IP": "not-an-ip",
+        })
 
-        result = self.run_create(node="proxmox-1")
-
-        self.assertNotEqual(0, result.returncode)
-        self.assertIn("not built yet", result.stderr)
-        self.assertEqual([], self.tofu_calls())
+        calls = self.tofu_calls()
+        self.assertEqual(["init", "plan", "apply"], [call["argv"][0] for call in calls])
+        for call in calls:
+            self.assertTrue(call["proxmox_token_ok"])
+            for argument in call["argv"]:
+                self.assertNotIn(PROXMOX_TOKEN, argument)
+        for path, content in self.fleet_files().items():
+            self.assertNotIn(PROXMOX_TOKEN.encode(), content, path)
+        self.assertNotIn(PROXMOX_TOKEN, result.stdout + result.stderr)
+        self.assertFalse((self.fleet / "tofu/bootstrap.json").exists())
 
     def test_a_fleet_without_the_state_passphrase_secret_is_refused(self):
         self.write_fleet(fleet_yaml=FLEET_YAML.replace(

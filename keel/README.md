@@ -4,8 +4,8 @@ Keel stands up coding nodes: create the machine, install the same tools on it
 every time, and say what's left to log into. It's built in stages; see
 [the design](../docs/designs/keel/design.md). Today it ships `keel-check`, the
 validator later commands build on; `keel-onboard`, which stores a fleet's
-Bitwarden token on this machine; and `keel-create`, which turns an `aws`
-node file into an OpenTofu plan and applies it on confirmation.
+Bitwarden token on this machine; and `keel-create`, which plans AWS and
+Proxmox nodes with OpenTofu and applies on confirmation.
 
 ## keel-check
 
@@ -138,11 +138,11 @@ path is not picked up on its own.
 keel-create <fleet directory> <node>
 ```
 
-Creates one `aws` node. It validates the fleet with `keel-check`'s rules,
-unlocks the fleet's secrets (one YubiKey touch), and generates the fleet's
-OpenTofu root in `<fleet>/tofu/` if it doesn't exist yet: a `main.tf` that
-pins the OpenTofu and provider versions and instantiates one module per
-node, plus the generated `nodes.auto.tfvars.json` input. Then it runs
+Creates an AWS or Proxmox node in a fleet that can use both providers. It
+validates the fleet with `keel-check`'s rules, unlocks the fleet's secrets
+(one YubiKey touch), and generates any missing OpenTofu root files for
+the providers in use under `<fleet>/tofu/`. It regenerates
+`nodes.auto.tfvars.json` from the fleet for each run. Then it runs
 `tofu init`, `tofu plan -out`, shows the plan, and applies that plan only
 on a clear `y` at the prompt. Declining applies nothing.
 
@@ -154,7 +154,7 @@ listed in `fleet.yaml`'s `secrets`. It reaches OpenTofu only through the
 `TF_VAR_state_passphrase` environment variable — never a `.tf` file, a
 tfvars file, or an argument — and no secret is a module input or output.
 
-The node comes up with port 22 open to this machine's current public IPv4
+An AWS node comes up with port 22 open to this machine's current public IPv4
 address only (detected at run time; set `KEEL_PUBLIC_IP` to skip the
 lookup — the bootstrap rule needs IPv4), recorded in
 `<fleet>/tofu/bootstrap.json`. `keel-configure`, once built, will clear the
@@ -178,9 +178,55 @@ template in [tofu/root-template](tofu/root-template):
   root volume and a separate encrypted gp3 data volume, an instance profile
   for the node's Kache bucket when one is set, cloud-init with the fleet's
   SSH public keys, and the optional bootstrap SSH rule.
+- `proxmox-node`: one Fedora Cloud Base VM with a root disk and a separate
+  data disk, the fleet's SSH public keys, and a LAN address from the QEMU
+  guest agent.
 
-Not verified without a live AWS account: the AMI lookup, cloud-init on a
-booted instance, and the data volume's device name.
+The AMI lookup, cloud-init on a booted instance, and the data volume's
+device name remain unverified against a live AWS account.
+
+### Proxmox
+
+Set `proxmox.endpoint` in `fleet.yaml` to the HTTPS Proxmox VE server URL,
+such as `https://pve.example.com:8006`, and add `proxmox-api-token` to
+`secrets`. Store the token in Bitwarden in BPG's
+`user@realm!token-id=secret` format. Keel passes it to OpenTofu as
+`PROXMOX_VE_API_TOKEN`.
+
+See [the example Proxmox node](examples/fleet/nodes/proxmox-1.yaml). Its
+`storage` holds the VM disks, and `image_storage` needs both Import and ISO
+content enabled. Leave `vm_id` unset to allocate the next free ID. Use a
+LAN bridge with IPv4 DHCP and guest access to Fedora package mirrors so
+cloud-init can install the QEMU guest agent.
+
+Keel chose BPG over Telmate for its API-only image import and cloud-init
+bootstrap. BPG imports the Fedora image, boots the VM with a temporary
+NoCloud seed ISO, and removes the ISO when cloud-init finishes. Telmate's
+cloud-init guide imports the image and creates a VM template with `qm`
+commands on the Proxmox host.
+[BPG cloud-init bootstrap](https://github.com/bpg/terraform-provider-proxmox/blob/v0.125.1/docs/resources/cloudinit_bootstrap.md)
+· [Telmate cloud-init guide](https://github.com/Telmate/terraform-provider-proxmox/blob/master/docs/guides/cloud-init%20getting%20started.md)
+
+Candidate Proxmox VE 9 API token privileges
+
+| Scope | Privileges and purpose |
+| --- | --- |
+| VM | `VM.Allocate` creates and removes VMs, `VM.Audit` reads their configuration and status, and `VM.PowerMgmt` starts and stops them. |
+| VM | `VM.Config.CPU`, `VM.Config.Memory`, `VM.Config.Disk`, `VM.Config.Network`, `VM.Config.HWType`, and `VM.Config.Options` configure the VM. `VM.Config.CDROM` attaches and ejects the seed ISO. |
+| VM | `VM.GuestAgent.Audit` queries the guest's network interfaces. `VM.GuestAgent.FileRead` lets the bootstrap read cloud-init's result through the guest agent. |
+| Both datastores | `Datastore.Audit` reads storage and volume information. |
+| VM disk datastore | `Datastore.AllocateSpace` allocates the root and data disks. |
+| Image datastore | `Datastore.AllocateTemplate` downloads the Fedora image and uploads the seed ISO. `Datastore.Allocate` removes those files. |
+| Target host | `Sys.Audit` reads host information. `Sys.AccessNetwork` allows the `download-url` API to fetch the Fedora image. |
+| Bridge | `SDN.Use` allows the VM to attach to the selected bridge. |
+
+Scope VM grants to the selected VM ID when it is explicit. With next-free
+allocation, the grants must cover the allocated ID.
+[Proxmox privilege reference](https://github.com/proxmox/pve-docs/blob/master/pveum.adoc)
+· [Storage API permission checks](https://github.com/proxmox/pve-storage/blob/master/src/PVE/API2/Storage/Status.pm)
+
+Live API calls, the candidate token privileges, image transfer, cloud-init
+on a booted VM, and the guest disk path remain unverified.
 
 ## Running it
 
