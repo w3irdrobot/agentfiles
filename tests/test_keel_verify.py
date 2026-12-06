@@ -25,7 +25,7 @@ def _load_keel_modules():
     saved = {}
     loaded = {}
     try:
-        for name in ("fleet", "fleet_secrets", "configure", "verify"):
+        for name in ("fleet", "fleet_secrets", "create", "configure", "verify"):
             saved[name] = sys.modules.get(name)
             spec = importlib.util.spec_from_file_location(name, LIB / f"{name}.py")
             module = importlib.util.module_from_spec(spec)
@@ -480,11 +480,25 @@ class VerifyCliTest(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("--data-device", stderr)
 
-    def test_created_nodes_are_refused_for_now(self):
+    def test_a_created_node_off_the_tailnet_is_refused_with_guidance(self):
         with self.patch_roles_dir():
-            code, _, stderr = run_verify([str(self.fleet), "aws-1"])
+            with mock.patch.object(verify.configure, "tailnet_address",
+                                   lambda _name: None):
+                code, _, stderr = run_verify([str(self.fleet), "aws-1"])
         self.assertEqual(code, 1)
-        self.assertIn("ticket 014", stderr)
+        self.assertIn("not on this tailnet", stderr)
+        self.assertIn("keel-configure", stderr)
+
+    def test_a_created_node_on_the_tailnet_connects_there(self):
+        with self.patch_roles_dir():
+            with mock.patch.object(verify.configure, "tailnet_address",
+                                   lambda _name: "100.64.0.5"):
+                captured = self.stub_ansible(make_ansible_json("aws-1"))
+                code, _, _ = run_verify([str(self.fleet), "aws-1"])
+        self.assertEqual(code, 0)
+        host = captured["inventory"]["all"]["hosts"]["aws-1"]
+        self.assertEqual(host["ansible_host"], "100.64.0.5")
+        self.assertEqual(host["ansible_user"], "w3irdrobot")
 
     def test_verify_does_not_unlock_secrets_and_sets_json_callback(self):
         stdout = make_ansible_json(

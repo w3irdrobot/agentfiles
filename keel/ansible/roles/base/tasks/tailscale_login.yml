@@ -1,0 +1,107 @@
+---
+# The interactive Tailscale login (D-009: no auth keys). `tailscale up` prints
+# a login link and then blocks until a human finishes the browser flow, so it
+# runs in the background with its output kept where the next tasks can show
+# the link and wait for the login with a timeout, instead of hanging forever.
+# Skipped when the node is already on a tailnet, and in containers, which
+# cannot create the TUN device joining needs. Whatever happens inside the
+# block — login finished, login timed out, or a task failing on its own —
+# the always section reaps the background login and its log, so no
+# `tailscale up` outlives the play.
+
+- name: Check whether the node is on a tailnet
+  ansible.builtin.command:
+    argv:
+      - tailscale
+      - status
+      - --peers=false
+  register: keel_tailscale_status
+  changed_when: false
+  failed_when: false
+  # Read-only, and a check-mode run must still learn the login state.
+  check_mode: false
+
+- name: Join the tailnet
+  when:
+    - keel_tailscale_status.rc != 0
+    - ansible_facts.virtualization_type != 'container' or keel_tailscale_force_login
+  block:
+    - name: Start the Tailscale login in the background
+      ansible.builtin.shell: |
+        nohup tailscale up --hostname {{ keel_node_name | quote }} \
+          > {{ keel_tailscale_login_log | quote }} 2>&1 &
+        echo $!
+      args:
+        executable: /bin/bash
+      register: keel_tailscale_login_pid
+      # Starting a login is the one task here that acts on the node.
+      changed_when: true
+
+    - name: Wait for the login link to appear
+      ansible.builtin.command:
+        argv:
+          - cat
+          - "{{ keel_tailscale_login_log }}"
+      register: keel_tailscale_login_log_text
+      changed_when: false
+      # Retries exhausted are judged below, so a dead login fails there with
+      # its log instead of here with a generic message.
+      failed_when: false
+      # `tailscale up` writes the link within seconds of starting; anything
+      # longer means it died first (its error lands in the same log).
+      until: "'https://' in keel_tailscale_login_log_text.stdout"
+      retries: 15
+      delay: 1
+
+    - name: Fail when the login died without printing a link
+      ansible.builtin.fail:
+        msg: >-
+          Tailscale login did not start: {{
+          keel_tailscale_login_log_text.stdout | trim }}
+      when: "'https://' not in keel_tailscale_login_log_text.stdout"
+
+    - name: Show the login link
+      ansible.builtin.debug:
+        msg: "{{ keel_tailscale_login_log_text.stdout | trim }}"
+
+    - name: Wait for the login to finish
+      ansible.builtin.command:
+        argv:
+          - tailscale
+          - status
+          - --peers=false
+      register: keel_tailscale_login_wait
+      changed_when: false
+      failed_when: false
+      until: keel_tailscale_login_wait.rc == 0
+      # retries × delay ≈ keel_tailscale_login_timeout
+      retries: "{{ (keel_tailscale_login_timeout | int)
+                    // (keel_tailscale_login_delay | int) }}"
+      delay: "{{ keel_tailscale_login_delay }}"
+
+    - name: Report the login timeout
+      ansible.builtin.fail:
+        msg: >-
+          Tailscale login did not finish within {{ keel_tailscale_login_timeout }}
+          seconds. Open the login link above in a browser, finish the login, and
+          rerun keel-configure.
+      when: keel_tailscale_login_wait.rc != 0
+
+  always:
+    - name: Stop the background login
+      ansible.builtin.command:
+        argv:
+          - kill
+          - "{{ keel_tailscale_login_pid.stdout | trim }}"
+      # The login finishing makes `tailscale up` exit on its own; killing
+      # a gone process is not a failure, and reaping our own background
+      # process is not a change on top of the start task.
+      when: keel_tailscale_login_pid.stdout is defined
+      changed_when: false
+      failed_when: false
+
+    - name: Remove the login log
+      ansible.builtin.file:
+        path: "{{ keel_tailscale_login_log }}"
+        state: absent
+      when: keel_tailscale_login_pid.stdout is defined

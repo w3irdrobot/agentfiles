@@ -518,6 +518,9 @@ def verify(argv):
         "keel_root_public_key": fleet_file["ssh_keys"]["root"],
         "keel_execution_public_key": fleet_file["ssh_keys"]["execution"],
         "keel_data_device": args.data_device or "",
+        # Reading a created node's volume ID needs the fleet's secrets, which
+        # keel-verify never unlocks; roles see an empty one here.
+        "keel_data_volume_id": "",
         "keel_git_name": node_git.get("name", ""),
         "keel_git_email": node_git.get("email", ""),
         "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,

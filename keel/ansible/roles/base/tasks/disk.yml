@@ -1,9 +1,10 @@
 ---
-# The data volume: one Btrfs filesystem on keel_data_device with a subvolume
-# per workspace area, mounted the way agent-node has it. The format step is the
-# only destructive one, and it runs only when the probe says the device is
-# blank. A device holding anything but Btrfs, or one blkid cannot read, stops
-# the play first.
+# The data volume: one Btrfs filesystem on keel_resolved_data_device —
+# the device keel-configure was given, or the by-id link an AWS node's
+# volume resolved to — with a subvolume per workspace area, mounted the
+# way agent-node has it. The format step is the only destructive one, and
+# it runs only when the probe says the device is blank. A device holding
+# anything but Btrfs, or one blkid cannot read, stops the play first.
 
 - name: Install btrfs-progs
   ansible.builtin.package:
@@ -12,18 +13,18 @@
 
 - name: Check that the data device exists
   ansible.builtin.stat:
-    path: "{{ keel_data_device }}"
+    path: "{{ keel_resolved_data_device }}"
   register: keel_data_device_stat
 
 - name: Fail when the data device does not exist
   ansible.builtin.fail:
     msg: >-
-      data device {{ keel_data_device }} does not exist; pass
+      data device {{ keel_resolved_data_device }} does not exist; pass
       --data-device with the right device
   when: not keel_data_device_stat.stat.exists
 
 - name: Probe the data device for a filesystem
-  ansible.builtin.command: blkid -s TYPE -o value {{ keel_data_device }}
+  ansible.builtin.command: blkid -s TYPE -o value {{ keel_resolved_data_device }}
   register: keel_device_probe
   changed_when: false
   failed_when: false
@@ -35,7 +36,7 @@
 - name: Refuse a device that already holds a non-Btrfs filesystem
   ansible.builtin.fail:
     msg: >-
-      {{ keel_data_device }} already holds a
+      {{ keel_resolved_data_device }} already holds a
       {{ keel_device_probe.stdout | trim or 'unknown' }} filesystem; refusing
       to format it
   when:
@@ -45,7 +46,7 @@
 - name: Refuse to continue when blkid cannot probe the device
   ansible.builtin.fail:
     msg: >-
-      blkid could not probe {{ keel_data_device }} (exit
+      blkid could not probe {{ keel_resolved_data_device }} (exit
       {{ keel_device_probe.rc }}); refusing to touch it
   when: keel_device_probe.rc not in [0, 2]
 
@@ -56,13 +57,13 @@
 - name: Format the data device as Btrfs
   community.general.filesystem:
     fstype: btrfs
-    dev: "{{ keel_data_device }}"
+    dev: "{{ keel_resolved_data_device }}"
   # The module also refuses to format a device that already has a
   # filesystem; the probe above is the readable version of the same promise.
   when: not keel_device_has_filesystem
 
 - name: Read the filesystem UUID
-  ansible.builtin.command: blkid -s UUID -o value {{ keel_data_device }}
+  ansible.builtin.command: blkid -s UUID -o value {{ keel_resolved_data_device }}
   register: keel_device_uuid
   changed_when: false
   # Empty on a device with no filesystem yet (a check-mode run on a blank
@@ -103,7 +104,7 @@
 
 - name: Fail when the device has no filesystem to mount
   ansible.builtin.fail:
-    msg: "no filesystem detected on {{ keel_data_device }}"
+    msg: "no filesystem detected on {{ keel_resolved_data_device }}"
   when:
     - not ansible_check_mode
     - keel_data_uuid == ''

@@ -5,8 +5,21 @@ keel_execution_user: w3irdrobot
 keel_execution_user_home: "/home/{{ keel_execution_user }}"
 
 # Data volume to format and mount. Empty skips the whole disk setup, which
-# is what adopt nodes pass when they have no spare device.
+# is what adopt nodes pass when they have no spare device. The disk tasks
+# run on keel_resolved_data_device — this device, or the by-id link an AWS
+# node's keel_data_volume_id resolved to. That fact is deliberately not
+# defaulted here: falling back to this variable needs it undefined.
 keel_data_device: ""
+
+# An AWS node's data volume by EBS ID instead of device path: Nitro guests
+# see the volume as an NVMe device whose name depends on enumeration order,
+# so data_volume.yml resolves the ID to the stable /dev/disk/by-id link and
+# points keel_data_device at it. Empty on every other kind of node.
+keel_data_volume_id: ""
+
+# Where udev's persistent-storage rules link block devices by ID. The role
+# reads it; tests point it at a stub directory.
+keel_disk_by_id: /dev/disk/by-id
 
 # The top of the data filesystem, mounted read/write with subvolid=5, and
 # the subvolumes under it. Paths and names match agent-node:
@@ -29,3 +42,14 @@ keel_subvolumes:
   - name: "@containers"
     path: "{{ keel_execution_user_home }}/.local/share/containers"
     owner: true
+
+# The interactive Tailscale login (tasks/tailscale_login.yml). A fresh
+# node's first keel-configure run pauses here for as long as it takes a
+# human to open the login link and finish the browser flow, then gives up
+# with a clear message instead of hanging forever.
+keel_tailscale_login_timeout: 300
+keel_tailscale_login_delay: 5
+keel_tailscale_login_log: /tmp/keel-tailscale-login.log
+# Containers skip the login (no TUN device); this forces it anyway, for
+# environments whose container detection is wrong and for the login tests.
+keel_tailscale_force_login: false

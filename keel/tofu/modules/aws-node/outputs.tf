@@ -13,7 +13,7 @@ output "provider_id" {
   value       = aws_instance.node.id
 }
 
-output "data_device" {
-  description = "The attachment name of the data volume."
-  value       = aws_volume_attachment.data.device_name
+output "data_volume_id" {
+  description = "The data volume's EBS ID. Nitro guests expose an attached volume as an NVMe device whose serial is the volume ID without its dash, so the base role can find the device on the node."
+  value       = aws_ebs_volume.data.id
 }

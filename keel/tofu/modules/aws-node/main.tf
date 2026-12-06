@@ -152,9 +152,11 @@ resource "aws_instance" "node" {
 }
 
 # Every node has a data volume (D-008); it lands in the instance's
-# availability zone. On Nitro instances the attachment shows up as an NVMe
-# device whatever name we attach it under, so that name is not the device
-# path inside the guest.
+# availability zone. On Nitro instances the volume shows up as an NVMe
+# device whatever name we attach it under — the guest never sees the
+# attachment name, only the volume ID as the device's NVMe serial — so the
+# module outputs the volume ID and the base role resolves it to a device
+# on the node.
 resource "aws_ebs_volume" "data" {
   availability_zone = aws_instance.node.availability_zone
   encrypted         = true

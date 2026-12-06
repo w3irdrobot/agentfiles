@@ -10,6 +10,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import urllib.request
@@ -167,6 +168,11 @@ def read_bootstrap(tofu_dir):
     return data
 
 
+def write_bootstrap(tofu_dir, bootstrap):
+    """Save the bootstrap CIDRs, node name to CIDR."""
+    _write_json(Path(tofu_dir) / BOOTSTRAP_FILE, bootstrap)
+
+
 def _git(repo, *arguments):
     result = subprocess.run(
         ["git", "-C", str(repo), *arguments],
@@ -320,21 +326,103 @@ def _check_creatable(nodes, node_name, nodes_dir):
     return provider
 
 
-def _open_bootstrap(tofu_dir, nodes, node_name, address):
-    """Save and return the bootstrap CIDRs with this node opened to address.
+def _open_bootstrap(tofu_dir, nodes, node_name, address, *, created, reopen):
+    """Return the bootstrap CIDRs with this node opened to address.
 
+    A node that already exists in OpenTofu output keeps the entry it has:
+    once keel-configure has closed the port, a later keel-create run must
+    not reopen it (D-009); --reopen-ssh is the deliberate way back in.
     Entries for nodes that are no longer aws nodes in the fleet are dropped.
+    The caller records the result only once the plan is applied.
     """
     aws_names = _provider_nodes(nodes, "aws").keys()
     bootstrap = {name: cidr for name, cidr in read_bootstrap(tofu_dir).items()
                  if name in aws_names}
-    bootstrap[node_name] = _bootstrap_cidr(address)
-    _write_json(tofu_dir / BOOTSTRAP_FILE, bootstrap)
+    if reopen or node_name not in created:
+        bootstrap[node_name] = _bootstrap_cidr(address)
     return bootstrap
 
 
-def _plan_and_apply(tofu_dir, passphrase, *, proxmox_token=None):
-    """Plan the fleet root and apply that plan if the operator agrees."""
+# tofu colors its error output even into a pipe.
+ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _last_stderr_line(stderr):
+    """The last line of tofu's error output that carries real text.
+
+    tofu frames its errors in box-drawing characters; lines made of nothing
+    else are decoration, not detail.
+    """
+    lines = [ANSI_ESCAPE.sub("", line).strip()
+             for line in stderr.decode("utf-8", "replace").splitlines()]
+    for line in reversed(lines):
+        text = line.strip("╷╵│─ ")
+        if text:
+            return text
+    return None
+
+
+def _output_values(payload):
+    """Unwrap `tofu output -json`: name → {value, sensitive, type} map."""
+    if not isinstance(payload, dict):
+        raise CreateError("tofu output -json did not emit a JSON object")
+    values = {}
+    for name, wrapper in payload.items():
+        if not isinstance(wrapper, dict) or "value" not in wrapper:
+            raise CreateError(f"unexpected tofu output entry for {name!r}")
+        values[name] = wrapper["value"]
+    return values
+
+
+def root_outputs(fleet_dir, passphrase):
+    """The fleet root's output values, read with the real tofu.
+
+    The state is encrypted (D-004), so the passphrase travels the same way
+    as everywhere else in keel-create: the environment, never argv or a
+    file. `tofu output` reads the state without init, and a root no apply
+    has touched has no outputs yet, so {} means "nothing created so far".
+    """
+    tofu_dir = Path(fleet_dir) / TOFU_DIR
+    if not (tofu_dir / ROOT_FILE).is_file():
+        raise CreateError(f"{tofu_dir}: no fleet root; run keel-create first")
+    tofu = fleet_secrets.find_tool("tofu")
+    env = os.environ.copy()
+    env[PASSPHRASE_VARIABLE] = passphrase
+    result = subprocess.run(
+        [tofu, "output", "-json"], cwd=str(tofu_dir), env=env,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if result.returncode != 0:
+        detail = _last_stderr_line(result.stderr)
+        message = f"tofu output failed in {tofu_dir}"
+        raise CreateError(f"{message}: {detail}" if detail else message)
+    try:
+        payload = json.loads(result.stdout)
+    except ValueError:
+        raise CreateError("tofu output -json did not emit JSON") from None
+    return _output_values(payload)
+
+
+def proxmox_token(nodes, secrets):
+    """The Proxmox API token when the fleet has Proxmox nodes, else None.
+
+    Planning the fleet root refreshes every node in it, so the token is
+    needed whenever the root manages Proxmox VMs, whichever node the run
+    is about.
+    """
+    if not _provider_nodes(nodes, "proxmox"):
+        return None
+    token = secrets.get(fleet.PROXMOX_TOKEN_SECRET)
+    if not token:
+        raise CreateError(
+            f"the fleet's Bitwarden project has no {fleet.PROXMOX_TOKEN_SECRET!r}")
+    return token
+
+
+def plan_and_apply(tofu_dir, passphrase, *, proxmox_token=None):
+    """Plan the fleet root and apply that plan if the operator agrees.
+
+    Returns whether the plan was applied; declining applies nothing.
+    """
     tofu = fleet_secrets.find_tool("tofu")
     env = os.environ.copy()
     # Credentials go only in the environment, never argv or a file.
@@ -348,12 +436,13 @@ def _plan_and_apply(tofu_dir, passphrase, *, proxmox_token=None):
     if not confirm("Apply this plan?"):
         plan.unlink(missing_ok=True)
         print("nothing applied")
-        return
+        return False
     _run_tofu(tofu, ["apply", PLAN_FILE], tofu_dir, env)
     plan.unlink(missing_ok=True)
+    return True
 
 
-def create(fleet_dir, node_name):
+def create(fleet_dir, node_name, *, reopen_ssh=False):
     """Plan and apply the fleet's root, creating one node.
 
     Returns 0 on success (including a declined apply) and 1 when the fleet
@@ -371,6 +460,9 @@ def create(fleet_dir, node_name):
 
     nodes = _read_node_files(fleet_dir)
     provider = _check_creatable(nodes, node_name, fleet_dir / "nodes")
+    if reopen_ssh and provider != "aws":
+        raise CreateError("--reopen-ssh reopens the bootstrap SSH rule; "
+                          "only aws nodes have one")
 
     tofu_dir = fleet_dir / TOFU_DIR
     if write_root(fleet_dir):
@@ -383,20 +475,36 @@ def create(fleet_dir, node_name):
             f"the fleet's secrets have no {STATE_SECRET!r}; add it to "
             "fleet.yaml's secrets list and to the Bitwarden project")
 
-    proxmox_token = None
-    if _provider_nodes(nodes, "proxmox"):
-        proxmox_token = secrets.get(fleet.PROXMOX_TOKEN_SECRET)
-        if not proxmox_token:
-            raise CreateError(
-                f"the fleet's Bitwarden project has no {fleet.PROXMOX_TOKEN_SECRET!r}")
+    # Nodes the last apply created. A node already in output must not get
+    # its bootstrap rule reopened; --reopen-ssh says otherwise.
+    outputs = root_outputs(fleet_dir, secrets[STATE_SECRET])
+    created = outputs.get(f"{provider}_nodes") or {}
 
     # A Proxmox-only run needs neither the public IP nor AWS bootstrap state.
+    previous_bootstrap = read_bootstrap(tofu_dir)
     bootstrap = {}
     if provider == "aws":
-        bootstrap = _open_bootstrap(tofu_dir, nodes, node_name, address)
+        bootstrap = _open_bootstrap(tofu_dir, nodes, node_name, address,
+                                    created=created, reopen=reopen_ssh)
     elif _provider_nodes(nodes, "aws"):
         bootstrap = read_bootstrap(tofu_dir)
 
     write_input(fleet_dir, bootstrap)
-    _plan_and_apply(tofu_dir, secrets[STATE_SECRET], proxmox_token=proxmox_token)
+    try:
+        applied = plan_and_apply(tofu_dir, secrets[STATE_SECRET],
+                                 proxmox_token=proxmox_token(nodes, secrets))
+    except CreateError:
+        # Nothing changed in AWS; the generated input must not keep claiming
+        # an open rule that was never applied.
+        write_input(fleet_dir, previous_bootstrap)
+        raise
+    if applied:
+        # bootstrap.json is the record of what AWS actually has: only an
+        # applied plan may change it, and only an aws node's run can. A
+        # declined apply leaves it alone, so the next run cannot mistake a
+        # never-applied reopen for reality.
+        if provider == "aws":
+            write_bootstrap(tofu_dir, bootstrap)
+    else:
+        write_input(fleet_dir, previous_bootstrap)
     return 0

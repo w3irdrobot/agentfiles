@@ -1,7 +1,7 @@
 ---
-# Tailscale is installed and the service is enabled, but the node is not on
-# any tailnet yet: logging in prints a URL a human has to open. Keel reports
-# the login as a manual step (keel-verify); never `tailscale up` here.
+# Tailscale is installed and the service is enabled. Joining a tailnet
+# needs a login a human finishes in a browser (D-009: no auth keys), so
+# the login flow in tailscale_login.yml prints its link and waits.
 - name: Install Tailscale
   ansible.builtin.package:
     name: tailscale
@@ -19,3 +19,6 @@
     name: tailscaled
     state: started
   when: ansible_facts.virtualization_type != 'container'
+
+- name: Walk the operator through the Tailscale login
+  ansible.builtin.import_tasks: tailscale_login.yml

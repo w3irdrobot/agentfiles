@@ -59,11 +59,11 @@ variable "bootstrap_cidrs" {
 }
 
 output "aws_nodes" {
-  description = "The fleet's AWS nodes: address, admin user, provider ID, data device."
+  description = "The fleet's AWS nodes: address, admin user, provider ID, data volume ID."
   value = { for name, node in module.aws_nodes : name => {
-    address     = node.address
-    admin_user  = node.admin_user
-    data_device = node.data_device
-    provider_id = node.provider_id
+    address        = node.address
+    admin_user     = node.admin_user
+    data_volume_id = node.data_volume_id
+    provider_id    = node.provider_id
   } }
 }

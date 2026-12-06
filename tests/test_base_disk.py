@@ -28,7 +28,7 @@ SCENARIO = """\
         name: base
         tasks_from: disk
       vars:
-        keel_data_device: "{{ image }}"
+        keel_resolved_data_device: "{{ image }}"
         keel_execution_user_home: "{{ tmp }}/home"
         keel_data_top_mount: "{{ tmp }}/mnt/top"
         keel_subvolumes:

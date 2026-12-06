@@ -1,7 +1,9 @@
 ---
 # Read-only verification checks for the base role. Every task must leave the
 # node untouched (changed=0) and fail with a clear message naming what is
-# broken. Mount checks run only when keel_data_device is set, matching main.yml.
+# broken. Mount checks run only when keel_data_device is set — the device
+# keel-verify was told about, which created nodes never are (their volume ID
+# needs secrets keel-verify does not unlock).
 
 # Check reboot-pending first so keel-verify still reports it if a later check
 # fails. A pending reboot is a normal state under D-011, not a failed check.

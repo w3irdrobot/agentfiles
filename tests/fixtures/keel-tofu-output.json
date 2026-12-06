@@ -1,0 +1,42 @@
+{
+  "aws_nodes": {
+    "sensitive": false,
+    "type": [
+      "object",
+      {
+        "builder-1": [
+          "object",
+          {
+            "address": "string",
+            "admin_user": "string",
+            "data_volume_id": "string",
+            "provider_id": "string"
+          }
+        ],
+        "builder-2": [
+          "object",
+          {
+            "address": "string",
+            "admin_user": "string",
+            "data_volume_id": "string",
+            "provider_id": "string"
+          }
+        ]
+      }
+    ],
+    "value": {
+      "builder-1": {
+        "address": "203.0.113.10",
+        "admin_user": "w3irdrobot",
+        "data_volume_id": "vol-0d05f75b1ee702957",
+        "provider_id": "i-builder-1"
+      },
+      "builder-2": {
+        "address": "203.0.113.10",
+        "admin_user": "w3irdrobot",
+        "data_volume_id": "vol-b177f56968fdfe39a",
+        "provider_id": "i-builder-2"
+      }
+    }
+  }
+}

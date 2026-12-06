@@ -115,5 +115,8 @@ jobs:
       - name: Apply the base role twice and require a no-change second run
         run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role base
 
+      - name: Replay keel-configure's vars payload through the base role
+        run: sudo env "KEEL_TOOLS=$PWD/result" ./result/bin/python -m unittest tests.test_base_data_volume.ConfigurePayloadReplayTest -v
+
       - name: Apply the git role twice and require a no-change second run
         run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role git

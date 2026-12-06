@@ -26,7 +26,8 @@ def _load_keel_modules():
     saved = {}
     loaded = {}
     try:
-        for name in ("fleet", "fleet_secrets", "configure", "verify"):
+        for name in ("fleet", "fleet_secrets", "create", "configure",
+                     "verify"):
             saved[name] = sys.modules.get(name)
             spec = importlib.util.spec_from_file_location(name, LIB / f"{name}.py")
             module = importlib.util.module_from_spec(spec)

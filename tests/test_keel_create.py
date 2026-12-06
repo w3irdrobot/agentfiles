@@ -89,13 +89,16 @@ PROXMOX_NODE = (EXAMPLE_FLEET / "nodes/proxmox-1.yaml").read_text()
 PROXMOX_FLEET = (EXAMPLE_FLEET / "fleet.yaml").read_text()
 
 # The tofu stub records every call and stands in for the plan file tofu
-# would write, so the discard after apply or decline is observable.
+# would write, so the discard after apply or decline is observable. Its
+# `output` answers from TOFU_OUTPUT (default: nothing created yet), in the
+# wrapped form the real `tofu output -json` uses.
 TOFU_STUB = """\
 #!/usr/bin/env python3
 import json, os, sys
 
+arguments = [argument for argument in sys.argv[1:] if argument != "-no-color"]
 record = {
-    "argv": sys.argv[1:],
+    "argv": arguments,
     "cwd": os.getcwd(),
     "passphrase_ok": (os.environ.get("TF_VAR_state_passphrase")
                       == os.environ["EXPECTED_PASSPHRASE"]),
@@ -105,11 +108,13 @@ record = {
 with open(os.environ["TOFU_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps(record) + "\\n")
 
-if os.environ.get("TOFU_FAIL") == sys.argv[1]:
-    print("tofu " + sys.argv[1] + " failed", file=sys.stderr)
+if os.environ.get("TOFU_FAIL") == arguments[0]:
+    print("tofu " + arguments[0] + " failed", file=sys.stderr)
     sys.exit(1)
 
-if sys.argv[1] == "plan":
+if arguments[0] == "output":
+    print(os.environ.get("TOFU_OUTPUT", "{}"))
+elif arguments[0] == "plan":
     with open("keel.tfplan", "w", encoding="utf-8") as plan:
         plan.write("plan")
 sys.exit(0)
@@ -588,12 +593,13 @@ class CreateTestCase(FleetTestCase):
             env=self.env, cwd=ROOT, timeout=120, start_new_session=True)
         self.assertEqual(0, result.returncode, result.stderr)
 
-    def run_create(self, node="builder-1", answer="y\n", env=None):
+    def run_create(self, node="builder-1", answer="y\n", env=None,
+                   extra=()):
         environment = self.env.copy()
         if env:
             environment.update(env)
         return subprocess.run(
-            [*CREATE_COMMAND, str(self.fleet), node],
+            [*CREATE_COMMAND, str(self.fleet), node, *extra],
             input=answer,
             capture_output=True, text=True,
             env=environment, cwd=ROOT, timeout=120, start_new_session=True)
@@ -623,7 +629,8 @@ class FlowTests(CreateTestCase):
         self.assertIn("Apply this plan?", result.stdout)
         calls = self.tofu_calls()
         self.assertEqual(
-            [["init", "-input=false"],
+            [["output", "-json"],
+             ["init", "-input=false"],
              ["plan", "-input=false", "-out=keel.tfplan"],
              ["apply", "keel.tfplan"]],
             [call["argv"] for call in calls])
@@ -657,7 +664,8 @@ class FlowTests(CreateTestCase):
         result = self.run_create_ok(answer="n\n")
 
         self.assertEqual(
-            [["init", "-input=false"],
+            [["output", "-json"],
+             ["init", "-input=false"],
              ["plan", "-input=false", "-out=keel.tfplan"]],
             [call["argv"] for call in self.tofu_calls()])
         self.assertIn("nothing applied", result.stdout)
@@ -668,7 +676,7 @@ class FlowTests(CreateTestCase):
 
         self.assertNotEqual(0, result.returncode)
         self.assertIn("tofu plan failed", result.stderr)
-        self.assertEqual(["init", "plan"],
+        self.assertEqual(["output", "init", "plan"],
                          [call["argv"][0] for call in self.tofu_calls()])
 
     def test_a_fleet_that_does_not_validate_is_refused(self):
@@ -711,8 +719,12 @@ class FlowTests(CreateTestCase):
         })
 
         calls = self.tofu_calls()
-        self.assertEqual(["init", "plan", "apply"], [call["argv"][0] for call in calls])
+        self.assertEqual(["output", "init", "plan", "apply"],
+                         [call["argv"][0] for call in calls])
         for call in calls:
+            # `tofu output` only reads state; it runs without the token.
+            if call["argv"][0] == "output":
+                continue
             self.assertTrue(call["proxmox_token_ok"])
             for argument in call["argv"]:
                 self.assertNotIn(PROXMOX_TOKEN, argument)
@@ -749,6 +761,92 @@ class FlowTests(CreateTestCase):
         self.assertIn(
             "this machine isn't onboarded for fleet; run keel-onboard",
             result.stderr)
+        self.assertEqual([], self.tofu_calls())
+
+
+# What `tofu output -json` prints once builder-1 exists in state: the
+# recorded OpenTofu output fixture — the node keel-configure has already
+# closed the bootstrap rule for — wrapped the way the stub answers `output`.
+RECORDED_OUTPUT = json.loads(
+    (ROOT / "tests/fixtures/keel-tofu-output.json").read_text(
+        encoding="utf-8"))
+CREATED_OUTPUT = json.dumps({
+    "aws_nodes": {"value": {
+        "builder-1": RECORDED_OUTPUT["aws_nodes"]["value"]["builder-1"]}},
+})
+
+
+class ReopenTests(CreateTestCase):
+    def bootstrap_file(self):
+        return json.loads(
+            (self.fleet / "tofu/bootstrap.json").read_text(encoding="utf-8"))
+
+    def rendered_cidrs(self):
+        values = json.loads(
+            (self.fleet / "tofu/nodes.auto.tfvars.json").read_text(
+                encoding="utf-8"))
+        return values.get("bootstrap_cidrs")
+
+    def test_a_later_create_does_not_reopen_a_closed_port(self):
+        # A second aws node keeps its own entry; builder-1, already created
+        # and closed, must not get one back.
+        self.write_fleet(nodes={
+            "builder-1.yaml": AWS_NODE,
+            "builder-2.yaml": AWS_NODE.replace("builder-1", "builder-2"),
+            "mac-mini.yaml": ADOPT_NODE,
+        })
+        (self.fleet / "tofu").mkdir(exist_ok=True)
+        create.write_bootstrap(self.fleet / "tofu",
+                               {"builder-2": "198.51.100.9/32"})
+
+        self.run_create_ok(env={"TOFU_OUTPUT": CREATED_OUTPUT})
+
+        self.assertEqual(self.bootstrap_file(), {"builder-2": "198.51.100.9/32"})
+        self.assertEqual(self.rendered_cidrs(), {"builder-2": "198.51.100.9/32"})
+
+    def test_a_declined_apply_does_not_poison_the_bootstrap_state(self):
+        self.write_fleet(nodes={
+            "builder-1.yaml": AWS_NODE,
+            "builder-2.yaml": AWS_NODE.replace("builder-1", "builder-2"),
+            "mac-mini.yaml": ADOPT_NODE,
+        })
+        declined = self.run_create_ok(node="builder-1", answer="n\n")
+
+        self.assertIn("nothing applied", declined.stdout)
+        # bootstrap.json is the record of what AWS has; a declined apply
+        # changed nothing there, and the generated input goes back to
+        # saying no rule exists.
+        self.assertFalse((self.fleet / "tofu/bootstrap.json").exists())
+        self.assertEqual(self.rendered_cidrs(), {})
+
+        # So a later create for another node cannot reopen builder-1's port.
+        self.run_create_ok(node="builder-2")
+        self.assertEqual(self.bootstrap_file(),
+                         {"builder-2": BOOTSTRAP_CIDR})
+        self.assertEqual(self.rendered_cidrs(), {"builder-2": BOOTSTRAP_CIDR})
+
+    def test_a_failed_apply_restores_the_generated_input(self):
+        failed = self.run_create(env={"TOFU_FAIL": "apply"})
+
+        self.assertNotEqual(0, failed.returncode)
+        self.assertFalse((self.fleet / "tofu/bootstrap.json").exists())
+        self.assertEqual(self.rendered_cidrs(), {})
+
+    def test_reopen_ssh_opens_the_port_again(self):
+        self.run_create_ok(env={"TOFU_OUTPUT": CREATED_OUTPUT},
+                           extra=("--reopen-ssh",))
+
+        self.assertEqual(self.bootstrap_file(), {"builder-1": BOOTSTRAP_CIDR})
+        self.assertEqual(self.rendered_cidrs(), {"builder-1": BOOTSTRAP_CIDR})
+
+    def test_reopen_ssh_is_refused_for_proxmox_nodes(self):
+        (self.fleet / "nodes/builder-1.yaml").unlink()
+        self.write_fleet(PROXMOX_FLEET, nodes={"proxmox-1.yaml": PROXMOX_NODE})
+
+        result = self.run_create(node="proxmox-1", extra=("--reopen-ssh",))
+
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn("only aws nodes have one", result.stderr)
         self.assertEqual([], self.tofu_calls())
 
 

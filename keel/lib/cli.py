@@ -74,10 +74,14 @@ def create_command(argv):
                         help="the fleet directory to create the node in")
     parser.add_argument("node",
                         help="the node to create, by node file name")
+    parser.add_argument("--reopen-ssh", action="store_true",
+                        help="reopen the bootstrap SSH rule for this node "
+                             "after keel-configure closed it")
     args = parser.parse_args(argv)
 
     try:
-        return create.create(args.fleet_dir, args.node)
+        return create.create(args.fleet_dir, args.node,
+                             reopen_ssh=args.reopen_ssh)
     except (create.CreateError, fleet_secrets.SecretsError) as error:
         print(f"keel-create: {error}", file=sys.stderr)
         return 1

@@ -2,16 +2,30 @@
 - name: Create the execution user and authorize SSH keys
   ansible.builtin.import_tasks: user.yml
 
-# The data volume is optional at role level; keel-configure passes
-# --data-device when there is a device to prepare.
+# An AWS node's data volume arrives as an NVMe device with no stable name;
+# this resolves the EBS volume ID to the stable by-id link and records it
+# for the disk tasks.
+- name: Resolve the EBS data volume to its device
+  ansible.builtin.import_tasks: data_volume.yml
+  when: keel_data_volume_id | length > 0
+
+# The disk tasks work on the resolved device: the by-id link an AWS node's
+# volume resolved to, or the device keel-configure was given. It has to be
+# a fact of its own because extra vars outrank set_fact, and keel-configure
+# always passes keel_data_device — empty for a created node.
+- name: Settle on the data device for the disk tasks
+  ansible.builtin.set_fact:
+    keel_resolved_data_device: >-
+      {{ keel_resolved_data_device | default(keel_data_device) }}
+
 - name: Set up the data volume
   ansible.builtin.import_tasks: disk.yml
-  when: keel_data_device | length > 0
+  when: keel_resolved_data_device | length > 0
 
 - name: Note that the data volume was skipped
   ansible.builtin.debug:
-    msg: "keel_data_device is empty; skipping the data volume setup"
-  when: keel_data_device | length == 0
+    msg: "no data device; skipping the data volume setup"
+  when: keel_resolved_data_device | length == 0
 
 - name: Install automatic OS updates
   ansible.builtin.import_tasks: dnf_automatic.yml

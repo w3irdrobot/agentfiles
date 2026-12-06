@@ -1,0 +1,71 @@
+---
+# An AWS node's data volume has no stable device name: Nitro exposes it as
+# an NVMe device named by enumeration order. This resolves the EBS volume ID
+# to the stable /dev/disk/by-id link udev maintains, so the disk tasks never
+# have to guess which nvmeXnY to format.
+#
+# The link name follows systemd's 60-persistent-storage.rules (NVMe
+# section): nvme-<model>_<serial>, the model's spaces escaped to
+# underscores. AWS sets the NVMe serial to the volume ID without its dash
+# (EBS user guide, "Map Amazon EBS volumes to NVMe device names"), so
+# vol-0abc… is linked as nvme-Amazon_Elastic_Block_Store_vol0abc… — the
+# same name the EBS CSI driver resolves volumes by. Newer systemd adds a
+# second link with the namespace appended (…_1); both point at the same
+# device, so the matches are resolved and deduplicated before anything is
+# formatted. The naming is verified against the udev rule's source, not a
+# live Nitro node; a surprise there fails closed below, naming the volume.
+
+- name: Find the data volume's device links
+  ansible.builtin.find:
+    paths: "{{ keel_disk_by_id }}"
+    file_type: link
+    patterns: nvme-Amazon_Elastic_Block_Store_{{ keel_data_volume_id | replace("-", "") }}*
+  register: keel_volume_links
+
+- name: Resolve the links to their devices
+  ansible.builtin.command:
+    argv:
+      - realpath
+      - "{{ item.path }}"
+  loop: "{{ keel_volume_links.files }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  changed_when: false
+  # Read-only, and a check-mode run must still resolve the device.
+  check_mode: false
+  register: keel_volume_resolutions
+
+# Partition links (…-part1) match the glob too; the whole disk is what the
+# disk tasks format, so drop targets that are partitions of it.
+- name: Keep the whole-disk devices
+  ansible.builtin.set_fact:
+    keel_volume_devices: >-
+      {{ keel_volume_resolutions.results | map(attribute='stdout')
+         | reject('search', 'p[0-9]+$') | unique | list }}
+
+- name: Fail when the data volume has no device
+  ansible.builtin.fail:
+    msg: >-
+      no NVMe device for EBS volume {{ keel_data_volume_id }} appears under
+      {{ keel_disk_by_id }}; the volume is not attached, or its link is
+      named differently than expected. Compare the serials reported by
+      lsblk -o NAME,SERIAL with the volume ID before changing anything.
+  when: keel_volume_devices | length == 0
+
+- name: Fail when the data volume matches more than one device
+  ansible.builtin.fail:
+    msg: >-
+      EBS volume {{ keel_data_volume_id }} matches more than one device
+      ({{ keel_volume_devices | join(', ') }}); refusing to pick one to
+      format
+  when: keel_volume_devices | length > 1
+
+# Several links may point at the one device, with and without the
+# namespace suffix, and a partition's -part<n> link sorts before the
+# suffix one — so the link is chosen by what it resolves to, not by name.
+- name: Point the disk tasks at the volume's stable link
+  ansible.builtin.set_fact:
+    keel_resolved_data_device: >-
+      {{ keel_volume_resolutions.results
+         | selectattr('stdout', 'equalto', keel_volume_devices | first)
+         | map(attribute='item.path') | sort | first }}

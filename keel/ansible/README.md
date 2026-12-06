@@ -41,10 +41,14 @@ Rules for `tasks/verify.yml`:
 
 Both commands pass the same node variables to every role: `keel_node_name`,
 `keel_provider`, `keel_execution_user`, `keel_root_public_key`,
-`keel_execution_public_key`, `keel_data_device`, `keel_git_name`,
-`keel_git_email`, `keel_git_token_configured`, and `keel_roles`.
-`keel-configure` also passes fleet secrets through `KEEL_SECRET_*` environment
-variables; any task touching `KEEL_SECRET_*` must set `no_log: true`.
+`keel_execution_public_key`, `keel_data_device`, `keel_data_volume_id`,
+`keel_git_name`, `keel_git_email`, `keel_git_token_configured`, and
+`keel_roles`. `keel_data_volume_id` carries a created AWS node's EBS volume
+ID, which the base role resolves to the node's device; `keel-verify` always
+passes it empty, because reading the OpenTofu output needs the fleet's
+secrets. `keel-configure` also passes fleet secrets through `KEEL_SECRET_*`
+environment variables; any task touching `KEEL_SECRET_*` must set
+`no_log: true`.
 
 ## `keel.yml` contract
 

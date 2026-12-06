@@ -8,7 +8,9 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
+import create
 import fleet
 import fleet_secrets
 
@@ -29,6 +31,13 @@ SSH_ARGS = "-o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
 # Matches roles/base/defaults/main.yml; verify.py reuses this constant.
 DEFAULT_EXECUTION_USER = "w3irdrobot"
+
+# How long keel-configure waits after the playbook for the node to answer
+# SSH on its tailnet address before leaving the bootstrap rule alone (the
+# node has just joined, so the peer list and sshd need a moment).
+TAILNET_SSH_TIMEOUT_SECONDS = 120
+TAILNET_SSH_POLL_SECONDS = 5
+SSH_CONNECT_TIMEOUT_SECONDS = 15
 
 
 class ConfigureError(Exception):
@@ -67,22 +76,102 @@ def _secret_env(secrets):
     return env
 
 
-def node_connection(node, *, command="keel-configure"):
-    """How to reach the node. Returns (host, user)."""
+def tailnet_address(node_name):
+    """The node's tailnet IPv4 address as seen from this machine, or None.
+
+    The base role logs nodes in with --hostname <node name>, so the peer's
+    HostName is the Keel node name. Any local tailscale problem (not
+    installed, not logged in) also counts as "not found": without this
+    machine on the tailnet, the node has no reachable tailnet address.
+    Node names must be unique across every fleet sharing the tailnet for
+    the lookup to be unambiguous.
+    """
+    try:
+        tailscale = fleet_secrets.find_tool("tailscale")
+    except fleet_secrets.SecretsError:
+        return None
+    result = subprocess.run(
+        [tailscale, "status", "--json"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    if result.returncode != 0:
+        return None
+    try:
+        status = json.loads(result.stdout)
+    except ValueError:
+        return None
+    for peer in (status.get("Peer") or {}).values():
+        hostname = str(peer.get("HostName") or "").lower()
+        if hostname != node_name.lower():
+            continue
+        ipv4 = [address for address in (peer.get("TailscaleIPs") or [])
+                if "." in address]
+        if ipv4:
+            return ipv4[0]
+    return None
+
+
+def node_connection(node, *, command):
+    """How to reach the node without unlocking secrets. Returns (host, user).
+
+    Adopted machines use their file's address. Created nodes are reached
+    over the tailnet (D-009); their OpenTofu output needs the fleet's
+    secrets, so bootstrap-phase addressing is keel-configure's job. The
+    command names itself in errors, so it is required — a caller that
+    forgets it cannot tell the operator to run keel-configure from inside
+    keel-configure.
+    """
     provider = node.get("provider")
+    name = node.get("name")
     if provider == "adopt":
         adopt = node.get("adopt") or {}
         host = adopt.get("address")
         user = adopt.get("user") or "root"
         if not host:
             raise ConfigureError(
-                f"node {node.get('name')!r} has no adopt.address")
+                f"node {name!r} has no adopt.address")
         return host, user
+    if provider in fleet.CREATED_PROVIDERS:
+        address = tailnet_address(name)
+        if address is None:
+            raise ConfigureError(
+                f"node {name!r} is not on this tailnet; {command} reaches "
+                "created nodes over the tailnet — run keel-configure first, "
+                "and make sure this machine is logged in to the tailnet")
+        return address, DEFAULT_EXECUTION_USER
     raise ConfigureError(
-        f"node {node.get('name')!r} has provider {provider!r}: addresses of "
-        f"created nodes come from OpenTofu output, which {command} "
-        "does not read yet (ticket 014); only provider 'adopt' is "
-        "supported today")
+        f"node {name!r} has provider {provider!r}: expected one of "
+        f"{', '.join(fleet.PROVIDERS)}")
+
+
+def created_node_connection(fleet_dir, node_name, provider, secrets):
+    """(host, user, data_device, data_volume_id) for a node keel-create made.
+
+    The address and admin user come from the fleet root's OpenTofu output;
+    once the node is on this tailnet, that address wins from then on
+    (D-009). A node with no state entry was never created. A Proxmox node
+    carries its attachment's stable by-id path as the data device; an AWS
+    node carries its EBS volume ID, which the base role resolves to a
+    device on the node, because Nitro guests have no stable device name.
+    """
+    passphrase = secrets.get(create.STATE_SECRET)
+    if not passphrase:
+        raise ConfigureError(
+            f"the fleet's secrets have no {create.STATE_SECRET!r}; add it "
+            "to fleet.yaml's secrets list and to the Bitwarden project")
+    outputs = create.root_outputs(fleet_dir, passphrase)
+    entry = (outputs.get(f"{provider}_nodes") or {}).get(node_name)
+    if not isinstance(entry, dict):
+        raise ConfigureError(
+            f"no OpenTofu state entry for {node_name!r}; run keel-create first")
+    host = tailnet_address(node_name) or entry.get("address")
+    if not isinstance(host, str) or not host:
+        raise ConfigureError(
+            f"the OpenTofu state entry for {node_name!r} has no address; "
+            "run keel-create again")
+    user = entry.get("admin_user") or DEFAULT_EXECUTION_USER
+    data_device = entry.get("data_device") or ""
+    data_volume_id = entry.get("data_volume_id") or ""
+    return host, user, data_device, data_volume_id
 
 
 def inventory(node_name, host, user):
@@ -127,6 +216,81 @@ def _run_playbook(ansible_playbook, inventory, extra_vars, secret_env):
         return result.returncode
 
 
+def _ssh_check(user, address):
+    """Whether the node answers SSH on this tailnet address, batch mode.
+
+    Uses the operator's own SSH setup, like the Ansible run does: the fleet
+    keys in the node file are the operator's keys.
+    """
+    try:
+        ssh = fleet_secrets.find_tool("ssh")
+    except fleet_secrets.SecretsError:
+        return False
+    result = subprocess.run(
+        [ssh,
+         "-o", "BatchMode=yes",
+         "-o", "StrictHostKeyChecking=accept-new",
+         "-o", f"ConnectTimeout={SSH_CONNECT_TIMEOUT_SECONDS}",
+         f"{user}@{address}", "true"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    return result.returncode == 0
+
+
+def _wait_for_tailnet_ssh(node_name, user):
+    """Wait for the node to answer SSH on its tailnet address.
+
+    Returns the address, or None when it never answers within the timeout:
+    the bootstrap rule must not close on anything short of a working
+    tailnet connection (D-009).
+    """
+    deadline = time.monotonic() + TAILNET_SSH_TIMEOUT_SECONDS
+    while True:
+        address = tailnet_address(node_name)
+        if address is not None and _ssh_check(user, address):
+            return address
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(TAILNET_SSH_POLL_SECONDS)
+
+
+def _close_bootstrap(fleet_dir, node_name, nodes, user, secrets):
+    """Close the node's bootstrap rule once it answers over the tailnet.
+
+    The port 22 rule comes out only after SSH to the node's tailnet address
+    works from this machine (D-009); otherwise it stays open and the run
+    says so. The plan is shown and applied only on a confirmation, and a
+    declined apply puts the recorded bootstrap state back as it was.
+    """
+    tofu_dir = Path(fleet_dir) / create.TOFU_DIR
+    bootstrap = create.read_bootstrap(tofu_dir)
+    if node_name not in bootstrap:
+        return 0
+
+    address = _wait_for_tailnet_ssh(node_name, user)
+    if address is None:
+        print(f"keel-configure: {node_name} does not answer over the tailnet "
+              "yet (this machine must be logged in to the tailnet too); the "
+              "bootstrap SSH rule stays open. Finish the node's Tailscale "
+              "login and rerun keel-configure.", file=sys.stderr)
+        return 1
+
+    print(f"keel-configure: {node_name} answers over the tailnet at {address}; "
+          "rendering the bootstrap rule off")
+    closed = {name: cidr for name, cidr in bootstrap.items()
+              if name != node_name}
+    create.write_input(fleet_dir, closed)
+    applied = create.plan_and_apply(
+        tofu_dir, secrets[create.STATE_SECRET],
+        proxmox_token=create.proxmox_token(nodes, secrets))
+    if not applied:
+        # bootstrap.json still says the rule is open — it was never touched —
+        # so only the generated input has to go back to what it said.
+        create.write_input(fleet_dir, bootstrap)
+    else:
+        create.write_bootstrap(tofu_dir, closed)
+    return 0
+
+
 def configure(argv):
     parser = argparse.ArgumentParser(
         prog="keel-configure",
@@ -137,9 +301,10 @@ def configure(argv):
     parser.add_argument("--role", metavar="NAME",
                         help="run only this role instead of the selection")
     parser.add_argument("--data-device", metavar="PATH",
-                        help="block device for the Btrfs data volume "
-                             "(for example /dev/sdb); without it the data "
-                             "volume tasks are skipped")
+                        help="block device for the Btrfs data volume of an "
+                             "adopted machine (for example /dev/sdb); "
+                             "created nodes take theirs from OpenTofu, and "
+                             "without one the data volume tasks are skipped")
     args = parser.parse_args(argv)
 
     if args.role is not None and not ROLE_NAME.fullmatch(args.role):
@@ -191,24 +356,52 @@ def configure(argv):
         return 1
 
     try:
-        host, user = node_connection(node)
-    except ConfigureError as error:
+        secrets = fleet_secrets.unlock(args.fleet_dir)
+        secret_env = _secret_env(secrets)
+        ansible_playbook = fleet_secrets.find_tool("ansible-playbook")
+    except fleet_secrets.SecretsError as error:
         print(f"keel-configure: {error}", file=sys.stderr)
         return 1
 
-    if args.data_device is None:
-        print("keel-configure: no --data-device given; the base role will "
-              "skip the data volume", file=sys.stderr)
+    provider = node.get("provider")
+    data_device = args.data_device or ""
+    data_volume_id = ""
+    if provider == "adopt":
+        try:
+            host, user = node_connection(node, command="keel-configure")
+        except ConfigureError as error:
+            print(f"keel-configure: {error}", file=sys.stderr)
+            return 1
+        if args.data_device is None:
+            print("keel-configure: no --data-device given; the base role "
+                  "will skip the data volume", file=sys.stderr)
+    else:
+        if args.data_device is not None:
+            print("keel-configure: --data-device is for adopted machines; "
+                  "created nodes take their data volume from OpenTofu",
+                  file=sys.stderr)
+            return 2
+        try:
+            host, user, data_device, data_volume_id = created_node_connection(
+                args.fleet_dir, args.node, provider, secrets)
+        except (ConfigureError, create.CreateError) as error:
+            print(f"keel-configure: {error}", file=sys.stderr)
+            return 1
+        if not data_device and not data_volume_id:
+            print("keel-configure: the OpenTofu state entry has no data "
+                  "device; the base role will skip the data volume",
+                  file=sys.stderr)
 
     node_git = node.get("git") or {}
     fleet_secret_names = fleet_file.get("secrets") or []
     extra_vars = {
         "keel_node_name": args.node,
-        "keel_provider": node.get("provider"),
+        "keel_provider": provider,
         "keel_execution_user": DEFAULT_EXECUTION_USER,
         "keel_root_public_key": fleet_file["ssh_keys"]["root"],
         "keel_execution_public_key": fleet_file["ssh_keys"]["execution"],
-        "keel_data_device": args.data_device or "",
+        "keel_data_device": data_device,
+        "keel_data_volume_id": data_volume_id,
         "keel_git_name": node_git.get("name", ""),
         "keel_git_email": node_git.get("email", ""),
         "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,
@@ -217,16 +410,21 @@ def configure(argv):
     node_inventory = inventory(args.node, host, user)
 
     try:
-        secrets = fleet_secrets.unlock(args.fleet_dir)
-        secret_env = _secret_env(secrets)
-        ansible_playbook = fleet_secrets.find_tool("ansible-playbook")
-    except fleet_secrets.SecretsError as error:
+        returncode = _run_playbook(ansible_playbook, node_inventory,
+                                   extra_vars, secret_env)
+    except ConfigureError as error:
         print(f"keel-configure: {error}", file=sys.stderr)
         return 1
+    if returncode != 0:
+        return returncode
 
+    # The bootstrap rule closes only after the playbook logged the node
+    # into the tailnet and the node answers there (D-009).
+    if provider != "aws":
+        return returncode
     try:
-        return _run_playbook(ansible_playbook, node_inventory, extra_vars,
-                             secret_env)
-    except ConfigureError as error:
+        return _close_bootstrap(args.fleet_dir, args.node, nodes, user,
+                                secrets)
+    except (ConfigureError, create.CreateError) as error:
         print(f"keel-configure: {error}", file=sys.stderr)
         return 1
