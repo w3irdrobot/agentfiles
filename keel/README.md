@@ -4,8 +4,9 @@ Keel stands up coding nodes: create the machine, install the same tools on it
 every time, and say what's left to log into. It's built in stages; see
 [the design](../docs/designs/keel/design.md). Today it ships `keel-check`, the
 validator later commands build on; `keel-onboard`, which stores a fleet's
-Bitwarden token on this machine; and `keel-create`, which plans AWS and
-Proxmox nodes with OpenTofu and applies on confirmation.
+Bitwarden token on this machine; `keel-create`, which plans AWS and Proxmox
+nodes with OpenTofu and applies on confirmation; and `keel-configure`, which
+applies a node's Ansible roles.
 
 ## keel-check
 
@@ -74,6 +75,51 @@ Rules worth knowing:
 - Created nodes run Fedora, and their `data_gb` is at least 1: every created
   node has a data volume
   ([D-008](../docs/designs/keel/decisions.md)).
+
+## keel-configure
+
+```sh
+keel-configure <fleet directory> <node> [--role <name>] [--data-device <device>]
+```
+
+Validates the fleet, then connects to the node and applies its roles with
+Ansible. Roles live in `keel/ansible/roles/`; each selected role must have a
+directory there or nothing runs. The roles every node gets, in order:
+`base`, `nix`, `runtime`, `git`, then the agent-tool roles the node's `tools`
+select (`codex`, `claude`, `agy`, `maple`, `paseo`), then `agentfiles`.
+`--role <name>` limits the run to one of those roles.
+
+Only `provider: adopt` nodes are supported so far; created nodes get their
+address from Keel's OpenTofu state, which lands later. The inventory uses
+`adopt.address` and `adopt.user` (default `root`). The connection uses your
+own SSH setup, not the fleet's SSH keys; the `base` role installs those on
+the node.
+
+`--data-device` names the block device for the node's Btrfs data volume
+(for example `/dev/sdb`). Without it the `base` role skips the data volume
+setup, and you see a note saying so. With it, the role formats the device as
+Btrfs only when it has no filesystem, creates the `@projects`, `@cache`,
+`@cargo`, `@nix`, and `@containers` subvolumes, and mounts them as on
+`agent-node`. Created nodes will get their data device from OpenTofu state
+instead.
+
+Secrets come from the fleet's `secrets` list, decrypted with one touch at
+the start of the run and passed to Ansible as `KEEL_SECRET_<NAME>`
+environment variables (names upper-cased, non-alphanumerics become `_`).
+Values never appear in the command line, and roles must use `no_log: true`
+on tasks that handle them.
+
+### The base role and the role tests
+
+`keel/ansible/roles/base` sets up the execution user (no sudo), the SSH
+keys from `fleet.yaml`, the data volume, `dnf-automatic` (installs updates,
+never reboots), and Tailscale (installed and enabled, not logged in).
+
+`keel/ansible/tests/run-role <role>` runs a role against a throwaway Fedora
+container with systemd under Podman, applies it twice, and fails if the
+second run changes anything. It needs podman; the image is built from
+`keel/ansible/tests/Containerfile` on first use. CI runs it for every role
+that has a scenario.
 
 ## keel-onboard
 
@@ -157,8 +203,8 @@ tfvars file, or an argument — and no secret is a module input or output.
 An AWS node comes up with port 22 open to this machine's current public IPv4
 address only (detected at run time; set `KEEL_PUBLIC_IP` to skip the
 lookup — the bootstrap rule needs IPv4), recorded in
-`<fleet>/tofu/bootstrap.json`. `keel-configure`, once built, will clear the
-node's entry when it answers over the tailnet, and the rule disappears from
+`<fleet>/tofu/bootstrap.json`. `keel-configure` will clear the node's entry
+when it answers over the tailnet (ticket 014), and the rule disappears from
 the next plan ([D-009](../docs/designs/keel/decisions.md)).
 
 The root's modules come from the agentfiles origin, pinned to the pushed
@@ -230,8 +276,8 @@ on a booted VM, and the guest disk path remain unverified.
 
 ## Running it
 
-`keel-check`, `keel-onboard`, and `keel-create` run with the Python from
-Keel's pinned tools:
+`keel-check`, `keel-onboard`, `keel-create`, and `keel-configure` run with
+the Python from Keel's pinned tools:
 
 ```sh
 nix build .#keel-tools --out-link ~/.local/state/keel/tools
@@ -239,8 +285,10 @@ nix build .#keel-tools --out-link ~/.local/state/keel/tools
 
 `./link.py --keel` links them into `~/.local/bin` (the `keel-command` shim
 itself is not linked). Set `KEEL_TOOLS` to use a different tools build. The
-commands find `age`, `bws`, and `age-plugin-yubikey` on `PATH` first, then in
-the pinned tools, so a test can put a stub `bws` or `tofu` on `PATH`.
+commands find `age`, `bws`, `age-plugin-yubikey`, and the rest of their
+tools in the pinned tools first, falling back to `PATH` only when the
+pinned build is missing a tool; tests point `KEEL_TOOLS` at a directory of
+stubs to stand in for them.
 
 `bws` 2.1.0 writes `~/.config/bws/state/<access-token-id>` by default. Keel
 runs it with a temporary config that sets `state_opt_out = "true"` on every

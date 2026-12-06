@@ -1,0 +1,155 @@
+---
+# The data volume: one Btrfs filesystem on keel_data_device with a subvolume
+# per workspace area, mounted the way agent-node has it. The format step is the
+# only destructive one, and it runs only when the probe says the device is
+# blank. A device holding anything but Btrfs, or one blkid cannot read, stops
+# the play first.
+
+- name: Install btrfs-progs
+  ansible.builtin.package:
+    name: btrfs-progs
+    state: present
+
+- name: Check that the data device exists
+  ansible.builtin.stat:
+    path: "{{ keel_data_device }}"
+  register: keel_data_device_stat
+
+- name: Fail when the data device does not exist
+  ansible.builtin.fail:
+    msg: >-
+      data device {{ keel_data_device }} does not exist; pass
+      --data-device with the right device
+  when: not keel_data_device_stat.stat.exists
+
+- name: Probe the data device for a filesystem
+  ansible.builtin.command: blkid -s TYPE -o value {{ keel_data_device }}
+  register: keel_device_probe
+  changed_when: false
+  failed_when: false
+  # A probe in check mode must still run so the format guard sees reality.
+  check_mode: false
+
+# blkid exits 0 when it detects a filesystem, 2 when the device is blank,
+# anything else on error (unreadable device, missing binary, no permissions).
+- name: Refuse a device that already holds a non-Btrfs filesystem
+  ansible.builtin.fail:
+    msg: >-
+      {{ keel_data_device }} already holds a
+      {{ keel_device_probe.stdout | trim or 'unknown' }} filesystem; refusing
+      to format it
+  when:
+    - keel_device_probe.rc == 0
+    - keel_device_probe.stdout | trim != 'btrfs'
+
+- name: Refuse to continue when blkid cannot probe the device
+  ansible.builtin.fail:
+    msg: >-
+      blkid could not probe {{ keel_data_device }} (exit
+      {{ keel_device_probe.rc }}); refusing to touch it
+  when: keel_device_probe.rc not in [0, 2]
+
+- name: Record whether the device already holds a filesystem
+  ansible.builtin.set_fact:
+    keel_device_has_filesystem: "{{ keel_device_probe.rc == 0 }}"
+
+- name: Format the data device as Btrfs
+  community.general.filesystem:
+    fstype: btrfs
+    dev: "{{ keel_data_device }}"
+  # The module also refuses to format a device that already has a
+  # filesystem; the probe above is the readable version of the same promise.
+  when: not keel_device_has_filesystem
+
+- name: Read the filesystem UUID
+  ansible.builtin.command: blkid -s UUID -o value {{ keel_data_device }}
+  register: keel_device_uuid
+  changed_when: false
+  # Empty on a device with no filesystem yet (a check-mode run on a blank
+  # device); the mount tasks are then skipped.
+  failed_when: false
+  check_mode: false
+
+- name: Record the filesystem UUID
+  ansible.builtin.set_fact:
+    keel_data_uuid: "{{ keel_device_uuid.stdout | trim }}"
+
+- name: Work out the parent directories of the user-owned mount points
+  ansible.builtin.set_fact:
+    keel_user_mount_parents: >-
+      {{ keel_subvolumes | selectattr('owner') | map(attribute='path')
+         | map('dirname') | unique | sort
+         | reject('equalto', keel_execution_user_home) | list }}
+
+# Created owned by the execution user so nothing under their home is
+# root-owned on a fresh node.
+- name: Create the parent directories of the user-owned mount points
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_execution_user }}"
+    group: "{{ keel_execution_user }}"
+    mode: "0755"
+  loop: "{{ keel_user_mount_parents }}"
+
+- name: Create the mount points
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  loop: >-
+    {{ [keel_data_top_mount]
+       + (keel_subvolumes | map(attribute='path') | list) }}
+
+- name: Fail when the device has no filesystem to mount
+  ansible.builtin.fail:
+    msg: "no filesystem detected on {{ keel_data_device }}"
+  when:
+    - not ansible_check_mode
+    - keel_data_uuid == ''
+
+- name: Mount the top level of the data volume
+  ansible.posix.mount:
+    path: "{{ keel_data_top_mount }}"
+    src: "UUID={{ keel_data_uuid }}"
+    fstype: btrfs
+    opts: defaults,subvolid=5
+    state: mounted
+  when: keel_data_uuid != ''
+
+- name: Create the subvolumes
+  community.general.btrfs_subvolume:
+    name: "/{{ subvolume.name }}"
+    filesystem_uuid: "{{ keel_data_uuid }}"
+    state: present
+  # The module cannot inspect an unmounted filesystem, so check mode (and a
+  # blank device) skips it; it needs a real formatted device either way.
+  when:
+    - keel_data_uuid != ''
+    - not ansible_check_mode
+  loop: "{{ keel_subvolumes }}"
+  loop_control:
+    loop_var: subvolume
+
+- name: Mount the subvolumes
+  ansible.posix.mount:
+    path: "{{ subvolume.path }}"
+    src: "UUID={{ keel_data_uuid }}"
+    fstype: btrfs
+    opts: "defaults,subvol={{ subvolume.name }}"
+    state: mounted
+  when: keel_data_uuid != ''
+  loop: "{{ keel_subvolumes }}"
+  loop_control:
+    loop_var: subvolume
+
+- name: Give the user-owned subvolumes to the execution user
+  ansible.builtin.file:
+    path: "{{ subvolume.path }}"
+    state: directory
+    mode: "0755"
+    owner: "{{ keel_execution_user }}"
+    group: "{{ keel_execution_user }}"
+  loop: "{{ keel_subvolumes | selectattr('owner') | list }}"
+  loop_control:
+    loop_var: subvolume

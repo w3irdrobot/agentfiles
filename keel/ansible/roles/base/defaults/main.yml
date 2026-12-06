@@ -1,0 +1,31 @@
+---
+# The user that runs agents on the node. Alex's nodes all use this name;
+# override with keel_execution_user if a fleet ever differs.
+keel_execution_user: w3irdrobot
+keel_execution_user_home: "/home/{{ keel_execution_user }}"
+
+# Data volume to format and mount. Empty skips the whole disk setup, which
+# is what adopt nodes pass when they have no spare device.
+keel_data_device: ""
+
+# The top of the data filesystem, mounted read/write with subvolid=5, and
+# the subvolumes under it. Paths and names match agent-node:
+#   /srv/agent-data            btrfs top level
+#   ~/projects, ~/.cache, ~/.cargo, ~/.local/share/containers, /nix
+keel_data_top_mount: /srv/agent-data
+keel_subvolumes:
+  - name: "@projects"
+    path: "{{ keel_execution_user_home }}/projects"
+    owner: true
+  - name: "@cache"
+    path: "{{ keel_execution_user_home }}/.cache"
+    owner: true
+  - name: "@cargo"
+    path: "{{ keel_execution_user_home }}/.cargo"
+    owner: true
+  - name: "@nix"
+    path: /nix
+    owner: false
+  - name: "@containers"
+    path: "{{ keel_execution_user_home }}/.local/share/containers"
+    owner: true

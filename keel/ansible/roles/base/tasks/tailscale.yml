@@ -1,0 +1,21 @@
+---
+# Tailscale is installed and the service is enabled, but the node is not on
+# any tailnet yet: logging in prints a URL a human has to open. Keel reports
+# the login as a manual step (keel-verify); never `tailscale up` here.
+- name: Install Tailscale
+  ansible.builtin.package:
+    name: tailscale
+    state: present
+
+- name: Enable tailscaled
+  ansible.builtin.systemd_service:
+    name: tailscaled
+    enabled: true
+
+# Containers usually cannot create a TUN device, so tailscaled cannot run
+# there; real nodes can.
+- name: Start tailscaled
+  ansible.builtin.systemd_service:
+    name: tailscaled
+    state: started
+  when: ansible_facts.virtualization_type != 'container'

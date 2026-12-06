@@ -1,0 +1,83 @@
+---
+# Applies the base role to a throwaway Fedora container and then asserts the
+# postconditions, so a passing run means the role actually worked, not just
+# that it exited 0. The SSH keys are the example fleet's throwaway keys.
+- name: Apply and verify the base role
+  hosts: all
+  gather_facts: true
+  vars:
+    keel_execution_user: w3irdrobot
+    keel_root_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKynvMoNdUKv+6iPMbMm7Bs8WxC3MoVk8P2XfUJyG5sr keel-example-root"
+    keel_execution_public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIASPNPn5kCKNgHZOJcnPITkSfaN5IyCPEPRpxNLbOXau keel-example-execution"
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/base  # noqa role-name[path]
+
+  post_tasks:
+    - name: Check the execution user exists
+      ansible.builtin.command: id "{{ keel_execution_user }}"
+      changed_when: false
+
+    - name: Check the execution user is not in wheel
+      ansible.builtin.command: id -nG "{{ keel_execution_user }}"
+      register: keel_test_groups
+      changed_when: false
+
+    - name: Assert the execution user has no sudo group
+      ansible.builtin.assert:
+        that:
+          - "'wheel' not in keel_test_groups.stdout.split()"
+        fail_msg: "{{ keel_execution_user }} is in wheel"
+
+    - name: Read the authorized keys
+      ansible.builtin.slurp:
+        src: "{{ item }}"
+      register: keel_test_keys
+      loop:
+        - /root/.ssh/authorized_keys
+        - "/home/{{ keel_execution_user }}/.ssh/authorized_keys"
+
+    - name: Assert both fleet keys are in place
+      ansible.builtin.assert:
+        that:
+          - keel_root_public_key in (keel_test_keys.results[0].content | b64decode)
+          - keel_execution_public_key in (keel_test_keys.results[1].content | b64decode)
+
+    - name: Gather package facts
+      ansible.builtin.package_facts:
+        manager: rpm
+
+    - name: Assert automatic updates and Tailscale are installed
+      ansible.builtin.assert:
+        that:
+          - "'dnf5-plugin-automatic' in ansible_facts.packages
+             or 'dnf-automatic' in ansible_facts.packages"
+          - "'tailscale' in ansible_facts.packages"
+
+    - name: Read the automatic updates configuration
+      ansible.builtin.slurp:
+        src: /etc/dnf/automatic.conf
+      register: keel_test_automatic_conf
+
+    - name: Assert automatic updates install and never reboot
+      ansible.builtin.assert:
+        that:
+          - "'apply_updates = yes' in (keel_test_automatic_conf.content | b64decode)"
+          - "'reboot = never' in (keel_test_automatic_conf.content | b64decode)"
+
+    # On systemd, "enabled" is a symlink in the target's .wants directory.
+    - name: Check the enablement symlinks
+      ansible.builtin.stat:
+        path: "{{ item.path }}"
+      register: keel_test_enabled
+      loop:
+        - path: /etc/systemd/system/timers.target.wants/dnf5-automatic.timer
+        - path: /etc/systemd/system/multi-user.target.wants/tailscaled.service
+
+    - name: Assert the automatic updates timer and tailscaled are enabled
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists and item.stat.islnk
+        fail_msg: "{{ item.item.path }} is not enabled"
+      loop: "{{ keel_test_enabled.results }}"

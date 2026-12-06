@@ -15,12 +15,18 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # The Keel secrets tests use real age; bws is stubbed.
-      - name: Install age
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq age
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
 
+      - name: Build the Keel tools
+        run: nix build .#keel-tools
+
+      # KEEL_TOOLS lets the tests find tofu, ansible-playbook, and age in the
+      # flake build; bws stays stubbed by the tests themselves.
       - name: Tests
         run: python3 -m unittest discover -s tests -v
+        env:
+          KEEL_TOOLS: ${{ github.workspace }}/result
 
       # Provider home overrides for the runner don't apply to the scratch home.
       - name: Rehearse provider, gitignore, Capstan, and Keel links
@@ -57,3 +63,54 @@ jobs:
             echo 'The second run changed links.' >&2
             exit 1
           fi
+
+  # Keel's tools come from the flake (D-013), so CI builds them instead of
+  # copying versions by hand. DeterminateSystems/nix-installer-action is
+  # pinned to the v23 tag's commit.
+  ansible:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Build the Keel tools
+        run: nix build .#keel-tools
+
+      - name: Install e2fsprogs
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq e2fsprogs
+
+      - name: Lint the Ansible roles
+        run: ./result/bin/ansible-lint keel/ansible
+
+      - name: Check the data device is never formatted over an existing filesystem
+        run: ./result/bin/python -m unittest tests.test_base_disk -v
+        env:
+          KEEL_TOOLS: ${{ github.workspace }}/result
+
+      - name: Check secrets cannot reach Ansible's output
+        run: ./result/bin/python -m unittest tests.test_ansible_no_log -v
+        env:
+          KEEL_TOOLS: ${{ github.workspace }}/result
+
+  role-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install Nix
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
+
+      - name: Build the Keel tools
+        run: nix build .#keel-tools
+
+      - name: Install Podman
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq podman
+
+      # Add a step for each new keel/ansible/tests/<role>.yml scenario. The
+      # Nix store is world-readable, so root can use the tools built above.
+      - name: Apply the base role twice and require a no-change second run
+        run: sudo env "KEEL_TOOLS=$PWD/result" ./keel/ansible/tests/run-role base

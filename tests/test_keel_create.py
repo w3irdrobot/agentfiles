@@ -1,7 +1,8 @@
 """keel-create: rendering, root generation, and the plan-then-confirm flow.
 
-The flow tests run the real command with a real age key and a stub bws and
-tofu on PATH, so the unlock path is real and the tofu calls are recorded.
+The flow tests run the real command with a real age key and stub bws and
+tofu in a KEEL_TOOLS directory, so the unlock path is real and the tofu
+calls are recorded.
 """
 
 import importlib.util
@@ -151,7 +152,7 @@ if not (AGE and AGE_KEYGEN):
     raise unittest.SkipTest(message)
 
 # Use the linked commands when the pinned tools exist (as on a Keel node);
-# CI installs age but not the Nix tools, so run the CLI module directly.
+# otherwise run the CLI module directly with this Python.
 if (TOOLS / "bin" / "python3").is_file():
     CREATE_COMMAND = [str(KEEL_CREATE)]
     ONBOARD_COMMAND = [str(KEEL_ONBOARD)]
@@ -529,7 +530,7 @@ class PublicIpTests(unittest.TestCase):
 
 
 class CreateTestCase(FleetTestCase):
-    """A temp home, onboarded for the fleet, with stub bws and tofu on PATH."""
+    """A temp home, onboarded for the fleet, with stub bws and tofu."""
 
     def setUp(self):
         super().setUp()
@@ -545,20 +546,21 @@ class CreateTestCase(FleetTestCase):
             capture_output=True, text=True)
         self.assertEqual(0, generated.returncode, generated.stderr)
 
-        self.stub_bin = root / "bin"
-        self.stub_bin.mkdir()
-        write_executable(self.stub_bin / "bws", BWS_STUB)
-        write_executable(self.stub_bin / "tofu", TOFU_STUB)
+        self.tools_bin = root / "tools" / "bin"
+        self.tools_bin.mkdir(parents=True)
+        for name, real in (("age", AGE), ("age-keygen", AGE_KEYGEN)):
+            os.symlink(real, self.tools_bin / name)
+        pinned_python = TOOLS / "bin" / "python3"
+        if pinned_python.is_file():
+            os.symlink(pinned_python, self.tools_bin / "python3")
+        write_executable(self.tools_bin / "bws", BWS_STUB)
+        write_executable(self.tools_bin / "tofu", TOFU_STUB)
         self.tofu_log = root / "tofu-calls.jsonl"
 
         self.env = {
             "HOME": str(self.home),
-            "PATH": ":".join([
-                str(self.stub_bin),
-                str(Path(AGE).parent),
-                os.environ.get("PATH", ""),
-            ]),
-            "KEEL_TOOLS": str(TOOLS),
+            "PATH": os.environ.get("PATH", ""),
+            "KEEL_TOOLS": str(root / "tools"),
             "KEEL_AGE_IDENTITY": str(self.key),
             "KEEL_MODULE_CHECKOUT": str(ROOT),
             "KEEL_PUBLIC_IP": PUBLIC_IP,

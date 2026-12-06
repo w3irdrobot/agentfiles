@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Apply a role to a throwaway Fedora container with systemd, twice, and fail
+# if the second run changes anything. Usage:
+#
+#   keel/ansible/tests/run-role <role>
+#
+# Every role with a test scenario (tests/<role>.yml) can be run this way.
+# The container is built from ./Containerfile on first use; set
+# KEEL_ROLE_TEST_REBUILD=1 to rebuild it. KEEL_ROLE_TEST_IMAGE overrides the
+# image name. ansible-playbook comes from KEEL_TOOLS, then PATH.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+SYSTEMD_TIMEOUT_SECONDS=60
+
+# Globals so the EXIT trap can still see them after main returns.
+container=""
+work_dir=""
+
+usage() {
+	printf 'usage: %s <role>\n' "${0##*/}" >&2
+	exit 2
+}
+
+fail() {
+	printf 'run-role: %s\n' "$1" >&2
+	exit "${2:-1}"
+}
+
+cleanup() {
+	podman rm -f "$container" >/dev/null 2>&1 || true
+	rm -rf "$work_dir"
+}
+
+find_ansible_playbook() {
+	local tools="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
+	if [[ -x "$tools/bin/ansible-playbook" ]]; then
+		printf '%s\n' "$tools/bin/ansible-playbook"
+	elif ! command -v ansible-playbook; then
+		fail 'ansible-playbook not found; build the keel tools first'
+	fi
+}
+
+start_container() {
+	local tests_dir="$1"
+	local image="${KEEL_ROLE_TEST_IMAGE:-localhost/keel-role-test:fedora-43}"
+
+	# Rootless podman defaults to pasta for networking; use slirp4netns on
+	# hosts that only have that. Rootful podman needs no flag.
+	local network_args=()
+	if [[ "$(id -u)" -ne 0 ]] && ! command -v pasta >/dev/null && command -v slirp4netns >/dev/null; then
+		network_args=(--network slirp4netns)
+	fi
+
+	if [[ "${KEEL_ROLE_TEST_REBUILD:-0}" == "1" ]] || ! podman image exists "$image"; then
+		podman build "${network_args[@]}" -t "$image" -f "$tests_dir/Containerfile" "$tests_dir"
+	fi
+
+	podman run -d --name "$container" --systemd=always "${network_args[@]}" "$image" >/dev/null
+}
+
+# Wait for systemd so the first Ansible run doesn't race service activation.
+# 'degraded' counts as up: some units fail in a container, and the roles only
+# need local services.
+wait_for_systemd() {
+	local deadline=$((SECONDS + SYSTEMD_TIMEOUT_SECONDS))
+	local state
+	while :; do
+		state="$(podman exec "$container" systemctl is-system-running 2>/dev/null || true)"
+		case "$state" in
+		running | degraded)
+			return
+			;;
+		esac
+		if ((SECONDS >= deadline)); then
+			fail "systemd did not come up in the container (state: ${state:-unknown})"
+		fi
+		sleep 2
+	done
+}
+
+run_playbook() {
+	local ansible_playbook="$1" ansible_dir="$2" scenario="$3"
+	ANSIBLE_CONFIG="$work_dir/ansible.cfg" ANSIBLE_ROLES_PATH="$ansible_dir/roles" \
+		"$ansible_playbook" -i "$container," -c containers.podman.podman \
+		"$scenario"
+}
+
+# Fail unless the play recap in the given output reports no changes.
+require_no_changes() {
+	local output="$1"
+	local changed
+	changed="$(grep -oE 'changed=[0-9]+' <<<"$output" | tail -1 | cut -d= -f2 || true)"
+	if [[ -z "$changed" ]]; then
+		fail 'could not find the changed= count in the second run output'
+	fi
+	if [[ "$changed" != "0" ]]; then
+		fail "second run changed $changed task(s); the role is not idempotent"
+	fi
+}
+
+main() {
+	[[ $# -eq 1 ]] || usage
+	local role="$1"
+	if [[ ! "$role" =~ ^[a-z][a-z0-9-]*$ ]]; then
+		fail "$(printf '%q' "$role") is not a role name" 2
+	fi
+
+	local tests_dir ansible_dir
+	tests_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+	ansible_dir="$(cd "$tests_dir/.." && pwd)"
+	local scenario="$tests_dir/$role.yml"
+
+	if [[ ! -d "$ansible_dir/roles/$role" ]]; then
+		fail "no such role: $role (expected $ansible_dir/roles/$role)" 2
+	fi
+	if [[ ! -f "$scenario" ]]; then
+		fail "role $role has no test scenario (expected $scenario)" 2
+	fi
+	if ! command -v podman >/dev/null; then
+		fail 'podman is required'
+	fi
+	local ansible_playbook
+	ansible_playbook="$(find_ansible_playbook)"
+
+	container="keel-role-test-$role-$$"
+	work_dir="$(mktemp -d)"
+	trap cleanup EXIT
+	printf '[defaults]\ninterpreter_python = auto_silent\n' >"$work_dir/ansible.cfg"
+
+	start_container "$tests_dir"
+	wait_for_systemd
+
+	printf '== first run: apply role %s ==\n' "$role"
+	run_playbook "$ansible_playbook" "$ansible_dir" "$scenario"
+
+	printf '== second run: role %s must change nothing ==\n' "$role"
+	local second_output
+	second_output="$(run_playbook "$ansible_playbook" "$ansible_dir" "$scenario" 2>&1)" || {
+		printf '%s\n' "$second_output"
+		fail 'second run failed'
+	}
+	printf '%s\n' "$second_output"
+	require_no_changes "$second_output"
+
+	printf 'run-role: %s is idempotent\n' "$role"
+}
+
+main "$@"

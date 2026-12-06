@@ -1,0 +1,7 @@
+# Test image for role scenarios: systemd so services behave like a real
+# Fedora node, plus Python for Ansible's modules. Nothing else; the roles
+# install what they need.
+FROM registry.fedoraproject.org/fedora:43
+RUN dnf install -y systemd python3 && dnf clean all
+STOPSIGNAL SIGRTMIN+3
+CMD ["/usr/lib/systemd/systemd"]

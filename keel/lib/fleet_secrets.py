@@ -86,14 +86,14 @@ def fleet_name(fleet_dir):
 
 
 def find_tool(name):
-    """Prefer a tool on PATH (so tests can stub it), then the pinned tools."""
-    found = shutil.which(name)
-    if found:
-        return found
+    """Prefer the pinned tools; fall back to PATH for one they do not have."""
     tools = Path(os.environ.get(TOOLS_VARIABLE, Path.home() / DEFAULT_TOOLS))
     candidate = tools / "bin" / name
     if candidate.is_file() and os.access(candidate, os.X_OK):
         return str(candidate)
+    found = shutil.which(name)
+    if found:
+        return found
     raise SecretsError(
         f"{name} not found; build keel-tools or put {name} on PATH")
 

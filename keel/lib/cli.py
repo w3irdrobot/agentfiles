@@ -5,6 +5,7 @@ import getpass
 from pathlib import Path
 import sys
 
+import configure
 import create
 import fleet
 import fleet_secrets
@@ -83,8 +84,9 @@ def create_command(argv):
 
 COMMANDS = {
     "keel-check": check,
-    "keel-onboard": onboard,
+    "keel-configure": configure.configure,
     "keel-create": create_command,
+    "keel-onboard": onboard,
 }
 
 

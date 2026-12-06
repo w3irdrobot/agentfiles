@@ -81,7 +81,7 @@ if not (AGE and AGE_KEYGEN):
     raise unittest.SkipTest(message)
 
 # Use the linked command when the pinned tools exist (as on a Keel node);
-# CI installs age but not the Nix tools, so run the CLI module directly.
+# otherwise run the CLI module directly with this Python.
 if (TOOLS / "bin" / "python3").is_file():
     ONBOARD_COMMAND = [str(KEEL_ONBOARD)]
 else:
@@ -96,6 +96,45 @@ spec.loader.exec_module(fleet_secrets)
 def write_executable(path, text):
     path.write_text(text)
     path.chmod(0o755)
+
+
+class FindToolTest(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        root = Path(self.temporary.name)
+        self.tools = root / "tools"
+        (self.tools / "bin").mkdir(parents=True)
+        self.path_bin = root / "path"
+        self.path_bin.mkdir()
+
+    def make_executable(self, path, text="#!/bin/sh\nexit 0\n"):
+        write_executable(path, text)
+        return str(path)
+
+    def test_keel_tools_win_over_path(self):
+        self.make_executable(self.tools / "bin" / "keel-fake-tool")
+        self.make_executable(self.path_bin / "keel-fake-tool")
+        with mock.patch.dict(os.environ, {
+                "KEEL_TOOLS": str(self.tools),
+                "PATH": str(self.path_bin)}):
+            self.assertEqual(
+                fleet_secrets.find_tool("keel-fake-tool"),
+                str(self.tools / "bin" / "keel-fake-tool"))
+
+    def test_path_is_used_when_keel_tools_lack_the_tool(self):
+        expected = self.make_executable(self.path_bin / "keel-fake-tool")
+        with mock.patch.dict(os.environ, {
+                "KEEL_TOOLS": str(self.tools),
+                "PATH": str(self.path_bin)}):
+            self.assertEqual(fleet_secrets.find_tool("keel-fake-tool"), expected)
+
+    def test_a_missing_tool_is_an_error(self):
+        with mock.patch.dict(os.environ, {
+                "KEEL_TOOLS": str(self.tools),
+                "PATH": str(self.path_bin)}):
+            with self.assertRaises(fleet_secrets.SecretsError):
+                fleet_secrets.find_tool("keel-fake-tool")
 
 
 class OnboardTests(unittest.TestCase):
@@ -121,18 +160,24 @@ class OnboardTests(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(0, generated.returncode, generated.stderr)
 
+        self.tools_bin = root / "tools" / "bin"
+        self.tools_bin.mkdir(parents=True)
+        for name, real in (("age", AGE), ("age-keygen", AGE_KEYGEN)):
+            os.symlink(real, self.tools_bin / name)
+        pinned_python = TOOLS / "bin" / "python3"
+        if pinned_python.is_file():
+            os.symlink(pinned_python, self.tools_bin / "python3")
+        write_executable(self.tools_bin / "bws", BWS_STUB)
         self.stub_bin = root / "bin"
         self.stub_bin.mkdir()
-        write_executable(self.stub_bin / "bws", BWS_STUB)
         path = os.pathsep.join([
             str(self.stub_bin),
-            str(Path(AGE).parent),
             os.environ.get("PATH", ""),
         ])
         self.env = {
             "HOME": str(self.home),
             "PATH": path,
-            "KEEL_TOOLS": str(TOOLS),
+            "KEEL_TOOLS": str(root / "tools"),
             "KEEL_AGE_IDENTITY": str(self.key),
             "BWS_ARGV_LOG": str(self.argv_log),
             "BWS_VALUES": json.dumps(self.values),
@@ -327,7 +372,7 @@ class OnboardTests(unittest.TestCase):
     def test_a_plugin_list_failure_names_the_fix(self):
         write_executable(self.stub_bin / "systemctl", "#!/bin/sh\nexit 0\n")
         write_executable(
-            self.stub_bin / "age-plugin-yubikey", "#!/bin/sh\nexit 1\n")
+            self.tools_bin / "age-plugin-yubikey", "#!/bin/sh\nexit 1\n")
 
         result = self.run_onboard(unset=("KEEL_AGE_IDENTITY",))
 
@@ -394,7 +439,7 @@ class OnboardTests(unittest.TestCase):
     def test_an_absent_yubikey_names_the_fix(self):
         write_executable(self.stub_bin / "systemctl", "#!/bin/sh\nexit 0\n")
         write_executable(
-            self.stub_bin / "age-plugin-yubikey", "#!/bin/sh\nexit 0\n")
+            self.tools_bin / "age-plugin-yubikey", "#!/bin/sh\nexit 0\n")
         result = self.run_onboard(unset=("KEEL_AGE_IDENTITY",))
 
         self.assertNotEqual(0, result.returncode)
