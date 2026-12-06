@@ -206,6 +206,16 @@ def inventory(node_name, host, user):
     return {"all": {"hosts": {node_name: connection}}}
 
 
+def ansible_playbook_env():
+    """ansible-playbook's environment, minus operator settings that expose task output."""
+    env = os.environ.copy()
+    for setting in ("ANSIBLE_VERBOSITY", "ANSIBLE_DEBUG",
+                    "ANSIBLE_LOG_PATH", "ANSIBLE_LOG_VERBOSITY"):
+        env.pop(setting, None)
+    env["ANSIBLE_CONFIG"] = str(ANSIBLE_CFG)
+    return env
+
+
 def _run_playbook(ansible_playbook, inventory, extra_vars, secret_env):
     """Run site.yml and return ansible-playbook's exit status."""
     with tempfile.TemporaryDirectory(prefix="keel-configure-") as staging:
@@ -216,15 +226,8 @@ def _run_playbook(ansible_playbook, inventory, extra_vars, secret_env):
         os.chmod(inventory_path, 0o600)
         os.chmod(vars_path, 0o600)
 
-        env = os.environ.copy()
-        # Verbose Ansible output prints task arguments, including any
-        # environment block; drop the operator's verbosity knobs so a
-        # stray ANSIBLE_VERBOSITY in the shell cannot echo secrets into
-        # the log. keel-configure never passes -v itself.
-        env.pop("ANSIBLE_VERBOSITY", None)
-        env.pop("ANSIBLE_DEBUG", None)
+        env = ansible_playbook_env()
         env.update(secret_env)
-        env["ANSIBLE_CONFIG"] = str(ANSIBLE_CFG)
         command = [
             ansible_playbook, str(PLAYBOOK),
             "-i", str(inventory_path),

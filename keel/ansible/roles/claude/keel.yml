@@ -1,0 +1,6 @@
+---
+manual_steps:
+  - name: claude-login
+    description: Log {execution_user} on {node} into Claude Code
+    command: ssh -t {execution_user}@{host} /usr/local/bin/claude auth login
+    check: sudo -H -u {execution_user} -- /usr/local/bin/claude auth status --text

@@ -1,0 +1,17 @@
+---
+- name: Check for the pinned Claude Code installation
+  ansible.builtin.stat:
+    path: "{{ keel_claude_binary }}"
+  register: keel_claude_binary_stat
+
+- name: Install the pinned Claude Code release
+  ansible.builtin.include_tasks: install.yml
+  when: not keel_claude_binary_stat.stat.exists
+
+- name: Install the managed Claude Code launcher
+  ansible.builtin.template:
+    src: claude.j2
+    dest: /usr/local/bin/claude
+    owner: root
+    group: root
+    mode: "0755"

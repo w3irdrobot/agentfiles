@@ -1,0 +1,28 @@
+---
+- name: Create the Codex package directory
+  ansible.builtin.file:
+    path: /opt/keel/codex
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# The output link keeps the entire Nix closure rooted across garbage
+# collection. A new pin gets its own link before the launcher is replaced.
+- name: Build the pinned Codex package
+  ansible.builtin.command:
+    argv:
+      - /nix/var/nix/profiles/default/bin/nix
+      - build
+      - --out-link
+      - "{{ keel_codex_package }}"
+      - "github:NixOS/nixpkgs/{{ keel_codex_nixpkgs_revision }}#codex"
+    creates: "{{ keel_codex_package }}/bin/codex"
+
+- name: Install the managed Codex launcher
+  ansible.builtin.template:
+    src: codex.j2
+    dest: /usr/local/bin/codex
+    owner: root
+    group: root
+    mode: "0755"

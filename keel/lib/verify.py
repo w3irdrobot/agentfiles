@@ -396,10 +396,7 @@ def _run_verify_playbook(ansible_playbook, node_inventory, extra_vars):
         os.chmod(inventory_path, 0o600)
         os.chmod(vars_path, 0o600)
 
-        env = os.environ.copy()
-        env.pop("ANSIBLE_VERBOSITY", None)
-        env.pop("ANSIBLE_DEBUG", None)
-        env["ANSIBLE_CONFIG"] = str(configure.ANSIBLE_CFG)
+        env = configure.ansible_playbook_env()
         env["ANSIBLE_STDOUT_CALLBACK"] = JSON_CALLBACK
         command = [
             ansible_playbook, str(VERIFY_PLAYBOOK),

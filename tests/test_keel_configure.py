@@ -344,11 +344,15 @@ class ConfigureTest(FleetRolesTest):
             captured = self.fake_ansible_run()
             with mock.patch.dict(os.environ, {
                     "ANSIBLE_VERBOSITY": "6",
-                    "ANSIBLE_DEBUG": "1"}):
+                    "ANSIBLE_DEBUG": "1",
+                    "ANSIBLE_LOG_PATH": "/operator/ansible.log",
+                    "ANSIBLE_LOG_VERBOSITY": "4"}):
                 code, _, _ = run_configure([str(self.fleet), "adopt-1"])
         self.assertEqual(code, 0)
         self.assertNotIn("ANSIBLE_VERBOSITY", captured["env"])
         self.assertNotIn("ANSIBLE_DEBUG", captured["env"])
+        self.assertNotIn("ANSIBLE_LOG_PATH", captured["env"])
+        self.assertNotIn("ANSIBLE_LOG_VERBOSITY", captured["env"])
 
     def test_inventory_uses_the_adopt_address_and_user(self):
         with self.patch_roles_dir():

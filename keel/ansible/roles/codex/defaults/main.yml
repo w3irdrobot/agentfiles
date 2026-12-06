@@ -1,0 +1,6 @@
+---
+# Codex and its runtime helpers come from one nixpkgs revision so their
+# versions match.
+keel_codex_version: "0.172.0"
+keel_codex_nixpkgs_revision: "478c8314389ef60a6286b825d8ab363ab62f73bd"
+keel_codex_package: "/opt/keel/codex/{{ keel_codex_version }}-{{ keel_codex_nixpkgs_revision }}"

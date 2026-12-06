@@ -1,0 +1,157 @@
+---
+- name: Check that Anthropic publishes a native binary for this platform
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.system == 'Linux'
+      - ansible_facts.architecture in keel_claude_platforms
+    fail_msg: Claude Code requires x86_64 or aarch64 Linux on Keel nodes
+
+- name: Install Claude Code verification and unpacking tools
+  ansible.builtin.package:
+    name:
+      - gnupg2
+      - zstd
+    state: present
+
+- name: Verify and install the Claude Code binary
+  vars:
+    keel_claude_version_url: "{{ keel_claude_release_url }}/{{ keel_claude_version }}"
+    # Anthropic signs this manifest for the zstd-compressed assets
+    # separately from manifest.json, which describes the raw binaries.
+    keel_claude_manifest_name: manifest.zst.json
+    keel_claude_platform: "{{ keel_claude_platforms[ansible_facts.architecture] }}"
+  block:
+    # Agents run as the execution user, so stage root-owned files in a
+    # fresh private directory rather than a predictable path under /tmp.
+    - name: Create a private Claude Code staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: keel-claude-
+      register: keel_claude_staging
+
+    - name: Stage the Anthropic release signing key
+      ansible.builtin.copy:
+        src: claude-code.asc
+        dest: "{{ keel_claude_staging.path }}/claude-code.asc"
+        mode: "0600"
+
+    - name: Import the Anthropic key into an isolated keyring
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --no-options
+          - --batch
+          - --homedir
+          - "{{ keel_claude_staging.path }}"
+          - --status-fd
+          - "1"
+          - --import
+          - "{{ keel_claude_staging.path }}/claude-code.asc"
+      register: keel_claude_key_import
+      changed_when: false
+
+    - name: Check the imported Claude Code signing key fingerprint
+      vars:
+        # GnuPG emits one IMPORT_OK record per imported primary key.
+        keel_claude_import_ok_pattern: '^\[GNUPG:\] IMPORT_OK [0-9]+ ([0-9A-F]+)$'
+        keel_claude_imported_fingerprints: >-
+          {{ keel_claude_key_import.stdout
+             | regex_findall(keel_claude_import_ok_pattern, multiline=true) }}
+        keel_claude_expected_fingerprint: "{{ keel_claude_signing_key_fingerprint | replace(' ', '') }}"
+      ansible.builtin.assert:
+        that:
+          - keel_claude_imported_fingerprints == [keel_claude_expected_fingerprint]
+        fail_msg: >-
+          the imported Claude Code signing key does not match the pinned fingerprint
+          {{ keel_claude_signing_key_fingerprint }} for {{ keel_claude_signing_key_url }}
+
+    - name: Download the pinned version's manifest and detached signature
+      ansible.builtin.get_url:
+        url: "{{ keel_claude_version_url }}/{{ keel_claude_manifest_asset }}"
+        dest: "{{ keel_claude_staging.path }}/{{ keel_claude_manifest_asset }}"
+        mode: "0600"
+      loop:
+        - "{{ keel_claude_manifest_name }}"
+        - "{{ keel_claude_manifest_name }}.sig"
+      loop_control:
+        loop_var: keel_claude_manifest_asset
+
+    - name: Verify the Claude Code manifest signature
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --no-options
+          - --batch
+          - --no-auto-key-retrieve
+          - --homedir
+          - "{{ keel_claude_staging.path }}"
+          - --verify
+          - "{{ keel_claude_staging.path }}/{{ keel_claude_manifest_name }}.sig"
+          - "{{ keel_claude_staging.path }}/{{ keel_claude_manifest_name }}"
+      register: keel_claude_signature
+      changed_when: false
+      failed_when: false
+
+    - name: Require a valid Claude Code manifest signature
+      ansible.builtin.assert:
+        that:
+          - keel_claude_signature.rc == 0
+        fail_msg: the Claude Code manifest signature did not verify
+
+    - name: Read the verified manifest
+      ansible.builtin.slurp:
+        src: "{{ keel_claude_staging.path }}/{{ keel_claude_manifest_name }}"
+      register: keel_claude_manifest_file
+
+    - name: Decode the release manifest
+      ansible.builtin.set_fact:
+        keel_claude_manifest: "{{ keel_claude_manifest_file.content | b64decode | from_json }}"
+
+    - name: Check the manifest identifies the pinned release and asset
+      ansible.builtin.assert:
+        that:
+          - keel_claude_manifest.version == keel_claude_version
+          - keel_claude_platform in keel_claude_manifest.platforms
+          - keel_claude_manifest.platforms[keel_claude_platform].binary == 'claude.zst'
+        fail_msg: The signed Claude Code manifest does not describe the pinned platform release
+
+    - name: Download the compressed Claude Code binary and verify its checksum
+      ansible.builtin.get_url:
+        url: "{{ keel_claude_version_url }}/{{ keel_claude_platform }}/claude.zst"
+        dest: "{{ keel_claude_staging.path }}/claude.zst"
+        checksum: "sha256:{{ keel_claude_manifest.platforms[keel_claude_platform].checksum }}"
+        mode: "0600"
+
+    - name: Decompress the verified Claude Code binary
+      ansible.builtin.command:
+        argv:
+          - zstd
+          - --decompress
+          - "{{ keel_claude_staging.path }}/claude.zst"
+          - -o
+          - "{{ keel_claude_staging.path }}/claude"
+      changed_when: true
+
+    - name: Create the pinned Claude Code release directory
+      ansible.builtin.file:
+        path: "{{ keel_claude_binary | dirname }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Publish the verified Claude Code binary
+      ansible.builtin.copy:
+        src: "{{ keel_claude_staging.path }}/claude"
+        dest: "{{ keel_claude_binary }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: "0755"
+
+  always:
+    - name: Remove the Claude Code staging directory
+      ansible.builtin.file:
+        path: "{{ keel_claude_staging.path }}"
+        state: absent
+      when: keel_claude_staging.path is defined

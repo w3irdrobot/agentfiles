@@ -1,0 +1,5 @@
+---
+# The execution user for the codex role container test; keel-configure and
+# keel-verify pass the same variable on a real node. Loaded by both
+# tests/codex.yml and the verify pass in run-role.
+keel_execution_user: w3irdrobot

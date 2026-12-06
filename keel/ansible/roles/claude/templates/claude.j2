@@ -1,0 +1,6 @@
+#!/bin/sh
+# Managed by Keel. Updates come from the version pinned in the Claude role.
+export DISABLE_UPDATES=1
+export DISABLE_TELEMETRY=1
+export DISABLE_ERROR_REPORTING=1
+exec {{ keel_claude_binary | quote }} "$@"

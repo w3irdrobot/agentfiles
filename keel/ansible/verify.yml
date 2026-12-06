@@ -27,17 +27,22 @@
       loop_control:
         loop_var: keel_verify_role
 
+    # Provider status commands may print account details. The summary only
+    # needs their exit codes.
     - name: Run manual step checks
       ansible.builtin.command:
         cmd: "{{ keel_manual_check.command }}"
+        chdir: /
       register: keel_manual_check_runs
       changed_when: false
       failed_when: false
+      no_log: true
       loop: "{{ keel_manual_checks | default([]) }}"
       loop_control:
         loop_var: keel_manual_check
         label: "{{ keel_manual_check.role }}/{{ keel_manual_check.step }}"
 
+    # Ansible attaches the loop input to each result, including check output.
     - name: Record manual step check results
       ansible.builtin.set_fact:
         keel_manual_check_results: >-
@@ -49,6 +54,7 @@
           {{ keel_manual_run.keel_manual_check.role ~ '/'
              ~ keel_manual_run.keel_manual_check.step }}
       loop: "{{ keel_manual_check_runs.results | default([]) }}"
+      no_log: true
       loop_control:
         loop_var: keel_manual_run
         label: "{{ keel_manual_run.keel_manual_check.role }}/{{ keel_manual_run.keel_manual_check.step }}"

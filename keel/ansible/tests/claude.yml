@@ -1,0 +1,22 @@
+---
+# Applies the claude role to a throwaway Fedora container. The role expects
+# the base role to have created the execution user, so the scenario creates
+# it; postconditions live in roles/claude/tasks/verify.yml, which run-role
+# executes after the idempotence pass with the same variables from
+# claude.vars.yml.
+- name: Apply the claude role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - claude.vars.yml
+  pre_tasks:
+    - name: Create the execution user the base role normally provides
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/claude  # noqa role-name[path]

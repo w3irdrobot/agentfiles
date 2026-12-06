@@ -1,0 +1,40 @@
+---
+- name: Read the Codex version as the execution user
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -H
+      - -u
+      - "{{ keel_execution_user }}"
+      - --
+      - /usr/local/bin/codex
+      - --version
+    chdir: /
+  register: keel_codex_installed
+  changed_when: false
+
+- name: Check that Codex reports the pinned version
+  ansible.builtin.assert:
+    that:
+      - (keel_codex_installed.stdout | trim) == ('codex-cli ' ~ keel_codex_version)
+    fail_msg: >-
+      expected Codex {{ keel_codex_version }},
+      got {{ keel_codex_installed.stdout | trim }}
+
+- name: Check the pinned Codex runtime helpers are executable by the execution user
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -H
+      - -u
+      - "{{ keel_execution_user }}"
+      - --
+      - test
+      - -x
+      - "{{ keel_codex_package }}/{{ item }}"
+  loop:
+    - bin/codex-code-mode-host
+    - codex-resources/bwrap
+    - codex-resources/voice/bin/codex-voice-host
+    - codex-path/rg
+  changed_when: false

@@ -1,0 +1,6 @@
+---
+manual_steps:
+  - name: codex-login
+    description: Log {execution_user} on {node} into Codex using the device flow
+    command: ssh -t {execution_user}@{host} /usr/local/bin/codex login --device-auth
+    check: sudo -H -u {execution_user} -- /usr/local/bin/codex login status

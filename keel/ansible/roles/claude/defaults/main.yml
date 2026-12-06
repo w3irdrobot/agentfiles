@@ -1,0 +1,15 @@
+---
+# Claude Code's stable native release. The signed manifest supplies the
+# platform checksum for the selected version.
+keel_claude_version: "2.1.332"
+keel_claude_release_url: https://downloads.claude.ai/claude-code-releases
+keel_claude_binary: "/opt/keel/claude/{{ keel_claude_version }}/claude"
+
+# Source and primary fingerprint of the key in files/claude-code.asc.
+keel_claude_signing_key_url: https://downloads.claude.ai/keys/claude-code.asc
+keel_claude_signing_key_fingerprint: "31DD DE24 DDFA B679 F42D  7BD2 BAA9 29FF 1A7E CACE"
+
+# Anthropic's platform names for each supported architecture.
+keel_claude_platforms:
+  x86_64: linux-x64
+  aarch64: linux-arm64

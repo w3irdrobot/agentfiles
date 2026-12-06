@@ -1,0 +1,23 @@
+---
+# Applies the codex role to a throwaway Fedora container on top of nix, which
+# provides the Nix daemon. The roles expect the base role to have created the
+# execution user, so the scenario creates it; postconditions live in
+# roles/codex/tasks/verify.yml, which run-role executes after the idempotence
+# pass with the same variables from codex.vars.yml.
+- name: Apply the codex role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - codex.vars.yml
+  pre_tasks:
+    - name: Create the execution user the base role normally provides
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/nix  # noqa role-name[path]
+    - role: ../roles/codex  # noqa role-name[path]

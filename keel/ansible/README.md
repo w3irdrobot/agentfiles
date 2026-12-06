@@ -124,6 +124,26 @@ status command.
 [agy-updates]: https://antigravity.google/docs/cli/troubleshooting/#resolve-self-updater-locks-and-failures
 [agy-settings]: https://antigravity.google/docs/cli/settings/
 
+## Codex and Claude Code
+
+The Fedora roles install launchers at `/usr/local/bin/codex` and
+`/usr/local/bin/claude`. The execution user signs in through the commands
+reported by `keel-verify`.
+
+- Codex uses `keel_codex_version` and `keel_codex_nixpkgs_revision`. Nix
+  keeps the whole package rooted, including its helpers. The launcher
+  disables update checks and OpenAI analytics using the
+  [Codex configuration keys](https://github.com/openai/codex/blob/rust-v0.172.0/codex-rs/config/src/config_toml.rs).
+- Claude Code uses `keel_claude_version`. The role checks the
+  [Anthropic release signature](https://code.claude.com/docs/en/setup#verify-the-manifest-signature)
+  on the compressed-asset manifest and verifies the asset's SHA-256 before
+  decompressing it. The launcher sets `DISABLE_UPDATES`, `DISABLE_TELEMETRY`,
+  and `DISABLE_ERROR_REPORTING` as described in the
+  [Claude Code environment reference](https://code.claude.com/docs/en/env-vars).
+
+Rerun `keel-configure` after changing a pin. Both roles install the new
+version alongside the old one before switching the launcher.
+
 ## Testing a role
 
 Add a scenario playbook at `tests/<role>.yml` (and optional test variables at

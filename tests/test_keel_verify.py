@@ -509,7 +509,9 @@ class VerifyCliTest(unittest.TestCase):
             captured = self.stub_ansible(stdout)
             with mock.patch.dict(os.environ, {
                     "ANSIBLE_VERBOSITY": "4",
-                    "ANSIBLE_DEBUG": "1"}):
+                    "ANSIBLE_DEBUG": "1",
+                    "ANSIBLE_LOG_PATH": "/operator/ansible.log",
+                    "ANSIBLE_LOG_VERBOSITY": "4"}):
                 code, out, _ = run_verify(
                     [str(self.fleet), "adopt-1", "--role", "base"])
         self.assertEqual(code, 0)
@@ -517,6 +519,8 @@ class VerifyCliTest(unittest.TestCase):
                          "ansible.posix.json")
         self.assertNotIn("ANSIBLE_VERBOSITY", captured["env"])
         self.assertNotIn("ANSIBLE_DEBUG", captured["env"])
+        self.assertNotIn("ANSIBLE_LOG_PATH", captured["env"])
+        self.assertNotIn("ANSIBLE_LOG_VERBOSITY", captured["env"])
         self.assertEqual(captured["vars"]["keel_roles"], ["base"])
         self.assertEqual(captured["vars"]["keel_execution_user"], "w3irdrobot")
         self.assertEqual(captured["vars"]["keel_git_name"], "Alex Example")
@@ -584,45 +588,60 @@ class RealAnsibleVerifyTest(unittest.TestCase):
             for step in manual_steps
             if step.check is not None
         ]
-        vars_path = self.tmpdir / "vars.json"
-        vars_path.write_text(json.dumps({
+        stdout = self.run_verify_playbook(selected_roles, manual_checks)
+        return verify.parse_ansible_output(
+            stdout, "localhost", selected_roles, manual_steps)
+
+    def run_verify_playbook(self, selected_roles, manual_checks):
+        extra_vars = {
             "keel_node_name": "localhost",
             "keel_roles": selected_roles,
             "keel_manual_checks": manual_checks,
-        }), encoding="utf-8")
+        }
+        inventory = {"all": {"hosts": {"localhost": {
+            "ansible_connection": "local",
+            "ansible_become": False,
+        }}}}
+        with mock.patch.dict(os.environ, {"ANSIBLE_ROLES_PATH": str(self.roles)}):
+            rc, stdout, stderr = verify._run_verify_playbook(
+                _ANSIBLE_PLAYBOOK, inventory, extra_vars)
+        self.assertEqual(rc, 0, stdout + stderr)
+        return stdout
 
-        inventory_path = self.tmpdir / "inventory.json"
-        inventory_path.write_text(json.dumps({
-            "all": {
-                "hosts": {
-                    "localhost": {
-                        "ansible_connection": "local",
-                        "ansible_become": False,
-                    },
-                },
-            },
-        }), encoding="utf-8")
+    def run_manual_check(self, sentinel):
+        write_role(self.roles, "alpha", verify_tasks="""\
+- name: Check alpha passes
+  ansible.builtin.assert:
+    that: true
+""")
+        check = self.tmpdir / "manual-check"
+        check.write_text(f"#!/bin/sh\nprintf '%s\\n' '{sentinel}'\n"
+                         f"printf '%s\\n' '{sentinel}' >&2\n", encoding="utf-8")
+        check.chmod(0o700)
+        stdout = self.run_verify_playbook(
+            ["alpha"], [{"role": "alpha", "step": "login", "command": str(check)}])
+        self.assertIn('"alpha/login": true', stdout)
+        return stdout
 
-        env = os.environ.copy()
-        env.pop("ANSIBLE_VERBOSITY", None)
-        env.pop("ANSIBLE_DEBUG", None)
-        env["ANSIBLE_CONFIG"] = str(configure.ANSIBLE_CFG)
-        env["ANSIBLE_ROLES_PATH"] = str(self.roles)
-        env["ANSIBLE_STDOUT_CALLBACK"] = verify.JSON_CALLBACK
+    def test_manual_check_output_stays_out_of_json_and_ansible_log(self):
+        sentinel = "PRIVATE-MANUAL-CHECK-OUTPUT"
+        log = self.tmpdir / "ansible.log"
+        cfg = self.tmpdir / "ansible.cfg"
+        cfg.write_text(f"[defaults]\nlog_path = {log}\nlog_verbosity = 4\n",
+                       encoding="utf-8")
+        with mock.patch.object(configure, "ANSIBLE_CFG", cfg):
+            stdout = self.run_manual_check(sentinel)
+        self.assertNotIn(sentinel, stdout)
+        self.assertNotIn(sentinel, log.read_text(encoding="utf-8"))
 
-        result = subprocess.run(
-            [_ANSIBLE_PLAYBOOK, str(verify.VERIFY_PLAYBOOK),
-             "-i", str(inventory_path),
-             "-e", f"@{vars_path}"],
-            cwd=verify.VERIFY_PLAYBOOK.parent,
-            env=env,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        return verify.parse_ansible_output(
-            result.stdout, "localhost", selected_roles, manual_steps)
+    def test_operator_log_path_does_not_receive_manual_check_output(self):
+        sentinel = "PRIVATE-MANUAL-CHECK-OUTPUT"
+        log = self.tmpdir / "operator.log"
+        with mock.patch.dict(os.environ, {
+                "ANSIBLE_LOG_PATH": str(log), "ANSIBLE_LOG_VERBOSITY": "4"}):
+            stdout = self.run_manual_check(sentinel)
+        self.assertNotIn(sentinel, stdout)
+        self.assertFalse(log.exists())
 
     def test_passing_role_with_done_and_pending_manual_steps(self):
         write_role(self.roles, "alpha", verify_tasks="""\

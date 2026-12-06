@@ -1,0 +1,22 @@
+---
+- name: Read the Claude Code version as the execution user
+  ansible.builtin.command:
+    argv:
+      - sudo
+      - -H
+      - -u
+      - "{{ keel_execution_user }}"
+      - --
+      - /usr/local/bin/claude
+      - --version
+    chdir: /
+  register: keel_claude_installed
+  changed_when: false
+
+- name: Check that Claude Code reports the pinned version
+  ansible.builtin.assert:
+    that:
+      - (keel_claude_installed.stdout | trim) == (keel_claude_version ~ ' (Claude Code)')
+    fail_msg: >-
+      expected Claude Code {{ keel_claude_version }},
+      got {{ keel_claude_installed.stdout | trim }}

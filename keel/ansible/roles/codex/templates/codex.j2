@@ -1,0 +1,5 @@
+#!/bin/sh
+# Managed by Keel. Codex lives in an immutable Nix closure.
+exec {{ (keel_codex_package ~ '/bin/codex') | quote }} \
+  -c check_for_update_on_startup=false \
+  -c analytics.enabled=false "$@"
