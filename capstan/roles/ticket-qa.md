@@ -19,7 +19,8 @@ missed.
 - For every acceptance criterion, show the evidence: a file and line, a test
   name and its result, or a command and its output. A criterion without
   evidence fails.
-- Run the tests yourself. Write your own probes in scratch outside the
+- Run the tests yourself: the quick tests, then the slow integration or
+  end-to-end tests once on the commit you review. Write your own probes in scratch outside the
   repository: for each rule the ticket sets, show an input that should be
   refused is refused and one that should pass does. Look for hand-built fixtures
   standing in for real producer output.

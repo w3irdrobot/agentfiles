@@ -9,8 +9,9 @@ comments, docs, and commit messages.
   `git merge-base HEAD origin/feat/<feature>` (or `origin/<default branch>` if
   no feature branch exists yet).
 - Fix what you find, in place. Keep behavior the same: a cleanup that needs a
-  behavior change goes in your report instead. Run the tests the ticket names
-  after your edits, and say which ones.
+  behavior change goes in your report instead. After your edits, run only the
+  project's quick checks (formatter, linter, unit tests) and say which ones.
+  Don't run integration, container, or end-to-end tests; QA runs those.
 - Don't rework the design or widen the scope. Readability, not correctness, is
   your job; QA comes after you.
 - Commit your edits. If the ticket sets `preserve_commits: true`, fold each edit

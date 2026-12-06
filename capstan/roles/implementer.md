@@ -12,6 +12,10 @@ the design and decisions beside it explain why. Read all three before you start.
 - Test what the acceptance criteria name. Push real producer output through the
   real consumer; don't stand in hand-built fixtures for it. Before calling
   something tested, run the real tool on input of the real size once.
+- Iterate on quick tests (unit tests, linter). Run slow integration or
+  end-to-end tests once, when the change is ready, not after every edit. New
+  tests belong in the quick tier unless they need a real system to mean
+  anything; keep end-to-end tests few.
 - When it's done, push your branch and report.
 
 When Hamster sends you QA findings, that's a new round: fix what's real, and
