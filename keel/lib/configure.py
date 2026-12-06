@@ -11,6 +11,8 @@ import tempfile
 import time
 
 import create
+import yaml
+
 import fleet
 import fleet_secrets
 
@@ -29,8 +31,6 @@ ANSIBLE_CFG = ANSIBLE_DIR / "ansible.cfg"
 
 SSH_ARGS = "-o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
-# Matches roles/base/defaults/main.yml; verify.py reuses this constant.
-DEFAULT_EXECUTION_USER = "w3irdrobot"
 
 # How long keel-configure waits after the playbook for the node to answer
 # SSH on its tailnet address before leaving the bootstrap rule alone (the
@@ -58,6 +58,29 @@ def missing_roles(role_names):
         if not tasks.is_file():
             missing.append(name)
     return missing
+
+
+def execution_user_default():
+    """Return the execution user from the base role's defaults.
+
+    keel-configure and keel-verify pass this one value to every role, so
+    no role keeps a copy of its own.
+    """
+    path = ROLES_DIR / "base" / "defaults" / "main.yml"
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        raise ConfigureError(
+            f"could not read {path}: {error.strerror or error}") from None
+    except yaml.YAMLError as error:
+        raise ConfigureError(f"{path}: invalid YAML: {error}") from None
+    if not isinstance(data, dict):
+        raise ConfigureError(f"{path}: expected a mapping at the top level")
+    name = data.get("keel_execution_user")
+    if not isinstance(name, str) or not name.strip():
+        raise ConfigureError(
+            f"{path}: keel_execution_user: missing or not a string")
+    return name
 
 
 def _secret_env(secrets):
@@ -137,7 +160,7 @@ def node_connection(node, *, command):
                 f"node {name!r} is not on this tailnet; {command} reaches "
                 "created nodes over the tailnet — run keel-configure first, "
                 "and make sure this machine is logged in to the tailnet")
-        return address, DEFAULT_EXECUTION_USER
+        return address, execution_user_default()
     raise ConfigureError(
         f"node {name!r} has provider {provider!r}: expected one of "
         f"{', '.join(fleet.PROVIDERS)}")
@@ -168,7 +191,7 @@ def created_node_connection(fleet_dir, node_name, provider, secrets):
         raise ConfigureError(
             f"the OpenTofu state entry for {node_name!r} has no address; "
             "run keel-create again")
-    user = entry.get("admin_user") or DEFAULT_EXECUTION_USER
+    user = entry.get("admin_user") or execution_user_default()
     data_device = entry.get("data_device") or ""
     data_volume_id = entry.get("data_volume_id") or ""
     return host, user, data_device, data_volume_id
@@ -394,10 +417,16 @@ def configure(argv):
 
     node_git = node.get("git") or {}
     fleet_secret_names = fleet_file.get("secrets") or []
+
+    try:
+        execution_user = execution_user_default()
+    except ConfigureError as error:
+        print(f"keel-configure: {error}", file=sys.stderr)
+        return 1
+
     extra_vars = {
         "keel_node_name": args.node,
         "keel_provider": provider,
-        "keel_execution_user": DEFAULT_EXECUTION_USER,
         "keel_root_public_key": fleet_file["ssh_keys"]["root"],
         "keel_execution_public_key": fleet_file["ssh_keys"]["execution"],
         "keel_data_device": data_device,
@@ -406,6 +435,8 @@ def configure(argv):
         "keel_git_email": node_git.get("email", ""),
         "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,
         "keel_roles": selected,
+        "keel_execution_user": execution_user,
+        "keel_kache": node.get("kache") or {},
     }
     node_inventory = inventory(args.node, host, user)
 

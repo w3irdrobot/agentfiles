@@ -89,7 +89,20 @@ aws:
 tools: [codex]
 """
 
+KACHE_NODE = """\
+name: kache-1
+provider: adopt
+adopt:
+  address: kache-1.example.ts.net
+  user: root
+tools: [codex]
+kache:
+  bucket: example-build-cache
+  region: us-east-2
+"""
+
 ALWAYS_ROLES = ["base", "nix", "runtime", "git", "agentfiles"]
+TEST_EXECUTION_USER = "keel-test-user"
 
 
 def write_fleet(root, nodes):
@@ -106,6 +119,12 @@ def make_role_tree(root, names):
         tasks = root / name / "tasks"
         tasks.mkdir(parents=True)
         (tasks / "main.yml").write_text("---\n", encoding="utf-8")
+
+    # configure.execution_user_default() reads the base role's defaults.
+    defaults = root / "base" / "defaults"
+    defaults.mkdir(parents=True, exist_ok=True)
+    (defaults / "main.yml").write_text(
+        f"---\nkeel_execution_user: {TEST_EXECUTION_USER}\n", encoding="utf-8")
 
 
 class SelectRolesTest(unittest.TestCase):
@@ -135,7 +154,8 @@ class FleetRolesTest(unittest.TestCase):
         self.tmpdir = Path(self.tmp.name)
         self.fleet = self.tmpdir / "fleet"
         write_fleet(self.fleet, {"adopt-1.yaml": ADOPT_NODE,
-                                 "aws-1.yaml": AWS_NODE})
+                                 "aws-1.yaml": AWS_NODE,
+                                 "kache-1.yaml": KACHE_NODE})
         self.roles = self.tmpdir / "roles"
         make_role_tree(self.roles, ALWAYS_ROLES + ["codex"])
 
@@ -340,7 +360,8 @@ class ConfigureTest(FleetRolesTest):
         self.assertEqual(host["ansible_host"], "adopt-1.example.ts.net")
         self.assertEqual(host["ansible_user"], "w3irdrobot")
         self.assertEqual(captured["vars"]["keel_data_device"], "/dev/sdb")
-        self.assertEqual(captured["vars"]["keel_execution_user"], "w3irdrobot")
+        self.assertEqual(captured["vars"]["keel_execution_user"],
+                         TEST_EXECUTION_USER)
         self.assertEqual(captured["vars"]["keel_git_name"], "Alex Example")
         self.assertEqual(captured["vars"]["keel_git_email"], "alex@example.com")
         self.assertTrue(captured["vars"]["keel_git_token_configured"])
@@ -359,6 +380,38 @@ class ConfigureTest(FleetRolesTest):
         self.assertEqual(captured["vars"]["keel_git_name"], "Alex Example")
         self.assertEqual(captured["vars"]["keel_git_email"], "adopt@example.com")
         self.assertFalse(captured["vars"]["keel_git_token_configured"])
+
+    def test_execution_user_and_kache_settings_reach_the_playbook(self):
+        with self.patch_roles_dir():
+            captured = self.fake_ansible_run()
+            code, _, _ = run_configure([str(self.fleet), "kache-1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["vars"]["keel_execution_user"],
+                         TEST_EXECUTION_USER)
+        self.assertEqual(captured["vars"]["keel_kache"],
+                         {"bucket": "example-build-cache",
+                          "region": "us-east-2"})
+
+    def test_a_node_without_kache_passes_an_empty_mapping(self):
+        with self.patch_roles_dir():
+            captured = self.fake_ansible_run()
+            code, _, _ = run_configure([str(self.fleet), "adopt-1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(captured["vars"]["keel_kache"], {})
+
+    def test_a_missing_base_defaults_file_stops_before_ansible(self):
+        (self.roles / "base" / "defaults" / "main.yml").unlink()
+        with self.patch_roles_dir():
+            with mock.patch.object(configure.fleet_secrets, "unlock",
+                                   lambda _fleet_dir: {
+                                       "github-token": "secret-value",
+                                   }):
+                with mock.patch.object(configure.subprocess, "run") as run:
+                    code, _, stderr = run_configure([str(self.fleet), "adopt-1"])
+        self.assertEqual(code, 1)
+        self.assertIn("could not read", stderr)
+        self.assertIn("roles/base/defaults/main.yml", stderr)
+        run.assert_not_called()
 
     def test_unlock_failure_stops_before_ansible(self):
         def fail_unlock(_fleet_dir):

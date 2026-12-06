@@ -1,0 +1,192 @@
+---
+# Nix with the daemon (multi-user) and flakes, the way agent-node runs it:
+# the store under /nix (the base role mounts the @nix subvolume there), the
+# execution user allowed to use the daemon but never trusted, and the build
+# limits as variables. Fedora runs SELinux enforcing, and Nix's official
+# shell installer refuses that, so the role installs through the pinned
+# nix-installer -- the installer Nix adopted alongside the script in 2.36
+# -- and keeps the SELinux policy for /nix in place itself.
+
+# The selinuxfs probe, not the ansible_selinux fact, decides whether the
+# SELinux tasks run: the fact needs Python bindings a minimal node may not
+# have. nix-installer requires sestatus, semodule, and restorecon when it
+# sees SELinux, and keel-verify's report wants the fact, so the tools come
+# before the installer runs.
+- name: Check whether SELinux is enabled in the kernel
+  ansible.builtin.stat:
+    path: "{{ keel_nix_selinuxfs_path }}"
+  register: keel_nix_selinux_sysfs
+
+- name: Record whether SELinux is enabled
+  ansible.builtin.set_fact:
+    keel_nix_selinux_enabled: "{{ keel_nix_selinux_sysfs.stat.exists | bool }}"
+
+- name: Install the SELinux management tools
+  ansible.builtin.package:
+    name:
+      - policycoreutils
+      - python3-libselinux
+    state: present
+  when: keel_nix_selinux_enabled
+
+- name: Provision the SELinux policy for the Nix store
+  ansible.builtin.import_tasks: selinux.yml
+
+- name: Check whether Nix is already installed
+  ansible.builtin.stat:
+    path: /nix/var/nix/profiles/default/bin/nix
+  register: keel_nix_installed
+
+- name: Install Nix with the daemon
+  when: not keel_nix_installed.stat.exists
+  block:
+    - name: Select the release assets for this architecture
+      ansible.builtin.set_fact:
+        keel_nix_installer_asset: "{{ keel_nix_releases[ansible_facts.architecture].installer }}"
+        keel_nix_installer_asset_sha256: "{{ keel_nix_releases[ansible_facts.architecture].installer_sha256 }}"
+        keel_nix_tarball_asset: "{{ keel_nix_releases[ansible_facts.architecture].tarball }}"
+        keel_nix_tarball_asset_sha256: "{{ keel_nix_releases[ansible_facts.architecture].tarball_sha256 }}"
+      when: ansible_facts.architecture in keel_nix_releases
+
+    - name: Refuse an architecture without release assets
+      ansible.builtin.fail:
+        msg: >-
+          no nix-installer or Nix release asset for architecture
+          {{ ansible_facts.architecture }}; extend keel_nix_releases
+      when: ansible_facts.architecture not in keel_nix_releases
+
+    # Agents run arbitrary code as the execution user, so nothing under a
+    # world-writable directory like /tmp can be trusted: a symlink planted
+    # at a guessable staging path would be followed by Ansible's own file
+    # operations, even with protected_symlinks. mkdtemp creates a fresh,
+    # unpredictable, root-owned 0700 directory under the connection's temp
+    # root -- a path no unprivileged user could have pre-created or
+    # pre-filled -- and the always section below removes it afterwards,
+    # however the install went.
+    - name: Create the staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: keel-nix-
+      register: keel_nix_staging
+
+    - name: Download the pinned nix-installer
+      ansible.builtin.get_url:
+        url: "{{ keel_nix_installer_base_url }}/{{ keel_nix_installer_asset }}"
+        dest: "{{ keel_nix_staging.path }}/nix-installer"
+        mode: "0700"
+
+    - name: Download the pinned Nix tarball
+      ansible.builtin.get_url:
+        url: "{{ keel_nix_tarball_base_url }}/{{ keel_nix_tarball_asset }}"
+        dest: "{{ keel_nix_staging.path }}/{{ keel_nix_tarball_asset }}"
+        mode: "0600"
+
+    # Ownership and mode are forced before anything verifies or runs the
+    # downloads, so the file the checksums approve is the file the
+    # installer executes and unpacks.
+    - name: Lock the staged downloads to root
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: "{{ keel_nix_staging.path }}/nix-installer"
+          mode: "0700"
+        - path: "{{ keel_nix_staging.path }}/{{ keel_nix_tarball_asset }}"
+          mode: "0600"
+
+    - name: Check the staged installer's checksum
+      ansible.builtin.stat:
+        path: "{{ keel_nix_staging.path }}/nix-installer"
+        checksum_algorithm: sha256
+      register: keel_nix_installer_stat
+
+    - name: Assert the installer matches its pinned checksum
+      ansible.builtin.assert:
+        that:
+          - keel_nix_installer_stat.stat.checksum == keel_nix_installer_asset_sha256
+        fail_msg: >-
+          the staged nix-installer does not match its pinned SHA-256; a
+          mismatch must fail the role before the installer runs
+
+    - name: Check the staged tarball's checksum
+      ansible.builtin.stat:
+        path: "{{ keel_nix_staging.path }}/{{ keel_nix_tarball_asset }}"
+        checksum_algorithm: sha256
+      register: keel_nix_tarball_stat
+
+    - name: Assert the tarball matches its pinned checksum
+      ansible.builtin.assert:
+        that:
+          - keel_nix_tarball_stat.stat.checksum == keel_nix_tarball_asset_sha256
+        fail_msg: >-
+          the staged Nix tarball does not match its pinned SHA-256; a
+          mismatch must fail the role before the installer unpacks it
+
+    # The installer builds the multi-user setup (the nixbld users, /nix,
+    # and the nix-daemon systemd units) and provisions the SELinux policy
+    # itself. v3.24.3 defaults to Determinate Nix -- its own daemon and
+    # in-memory tarball -- so the role asks for upstream Nix and hands it
+    # the tarball it just verified (the installer would fetch its default
+    # tarball with no checksum otherwise). --no-confirm keeps it
+    # unattended.
+    #
+    # DETSYS_IDS_TELEMETRY=disabled is what actually stops the
+    # installer's install reporting: detsys-ids-client turns reporting off
+    # entirely for that value (src/lib.rs, is_telemetry_enabled; its
+    # builder then uses Transports::none, src/builder.rs, transport).
+    # --diagnostic-endpoint "" does not -- a failed endpoint makes the
+    # builder fall back to its default HTTPS transport (src/builder.rs,
+    # transport_or_default) -- so the role does not pass it.
+    - name: Run the pinned installer
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_nix_staging.path }}/nix-installer"
+          - install
+          - --prefer-upstream-nix
+          - --nix-package-url
+          - "{{ keel_nix_staging.path }}/{{ keel_nix_tarball_asset }}"
+          - --no-confirm
+      environment:
+        DETSYS_IDS_TELEMETRY: disabled
+      changed_when: true
+
+  always:
+    - name: Remove the staging directory
+      ansible.builtin.file:
+        path: "{{ keel_nix_staging.path }}"
+        state: absent
+      when: keel_nix_staging.path is defined
+
+# The installer writes a minimal /etc/nix/nix.conf; this is the managed,
+# complete one. trusted-users = root means the execution user can build
+# through the daemon but cannot, for example, add unsigned substituters;
+# allowed-users = * is what lets them build at all.
+- name: Manage /etc/nix/nix.conf
+  ansible.builtin.template:
+    src: nix.conf.j2
+    dest: /etc/nix/nix.conf
+    mode: "0644"
+  notify: Restart the Nix daemon
+
+- name: Enable and start the Nix daemon
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - nix-daemon.socket
+    - nix-daemon.service
+
+- name: Create the smoke-build flake directory
+  ansible.builtin.file:
+    path: /usr/local/share/keel/nix-smoke
+    state: directory
+    mode: "0755"
+
+- name: Install the smoke-build flake
+  ansible.builtin.copy:
+    src: nix-smoke/flake.nix
+    dest: /usr/local/share/keel/nix-smoke/flake.nix
+    mode: "0644"

@@ -1,0 +1,10 @@
+# Managed by Keel (the nix role). Local edits will be overwritten.
+# Flakes and the new CLI are first-class on every node; the build limits
+# mirror agent-node (two derivations at four cores each); the execution
+# user is allowed to build through the daemon but not trusted.
+build-users-group = nixbld
+experimental-features = nix-command flakes
+trusted-users = root
+allowed-users = *
+cores = {{ keel_nix_build_cores }}
+max-jobs = {{ keel_nix_max_jobs }}

@@ -1,0 +1,74 @@
+---
+# The SELinux policy for Nix: file contexts for the store (bin_t for
+# /nix/store/*/bin, lib_t for lib, and so on) plus the one rule systemd
+# needs to read the profile symlinks. The module is the one nix-installer
+# embeds, pinned in this role so the role re-applies it on every run
+# instead of only at install time.
+#
+# The labels live as extended attributes on the @nix subvolume, so they
+# survive unmounts and reboots, and restorecon re-applies them from the
+# module's file contexts. A context= mount option would be the wrong
+# tool here: it forces one label over the whole subvolume, but the policy
+# needs different labels per path under /nix.
+
+- name: Create the SELinux packages directory
+  ansible.builtin.file:
+    path: "{{ keel_nix_selinux_policy_path | dirname }}"
+    state: directory
+    mode: "0755"
+  when: keel_nix_selinux_enabled
+
+- name: Install the Nix SELinux policy module file
+  ansible.builtin.copy:
+    src: nix.pp
+    dest: "{{ keel_nix_selinux_policy_path }}"
+    mode: "0644"
+  register: keel_nix_selinux_policy_file
+  when: keel_nix_selinux_enabled
+
+- name: List the installed SELinux policy modules
+  ansible.builtin.command:
+    argv:
+      - semodule
+      - --list
+  register: keel_nix_selinux_modules
+  changed_when: false
+  when: keel_nix_selinux_enabled
+
+- name: Install the Nix SELinux policy module
+  ansible.builtin.command:
+    argv:
+      - semodule
+      - --install
+      - "{{ keel_nix_selinux_policy_path }}"
+  when:
+    - keel_nix_selinux_enabled
+    - >-
+      keel_nix_selinux_modules.stdout_lines
+      | select('match', '^nix(\\s|$)') | list | length == 0
+      or keel_nix_selinux_policy_file is changed
+  changed_when: true
+
+# First run: /nix does not exist yet, and nix-installer labels it as it
+# creates it. Every run after that, the role re-applies the labels so a
+# relabeled or restored store converges back.
+- name: Check whether the Nix store exists yet
+  ansible.builtin.stat:
+    path: /nix
+  register: keel_nix_selinux_store
+  when: keel_nix_selinux_enabled
+
+- name: Relabel /nix from the policy's file contexts
+  ansible.builtin.command:
+    argv:
+      - restorecon
+      - -FR
+      - -v
+      - /nix
+  register: keel_nix_selinux_relabel
+  # restorecon -v prints a line per file it relabels, so its output is
+  # the change signal.
+  changed_when: keel_nix_selinux_relabel.stdout_lines | length > 0
+  when:
+    - keel_nix_selinux_enabled
+    - keel_nix_selinux_store.stat.exists

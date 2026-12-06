@@ -1,0 +1,45 @@
+---
+# Kache pin. The tarball's SHA-256 is pinned per architecture, and the
+# detached signature is verified against the vendor key in
+# files/kache-signing-key.asc (pinned from https://r2.kunobi.com/kache/apt/gpg.key,
+# fingerprint 6069 18FD A7F1 854E 78B6 83CE 9A99 0E6B CBCC A73B) before the
+# archive is unpacked. A wrong checksum fails the role before the binary runs.
+keel_kache_version: "2.4.0"
+keel_kache_base_url: >-
+  https://github.com/kunobi-ninja/kache/releases/download/v{{ keel_kache_version }}
+keel_kache_releases:
+  x86_64:
+    asset: kache-x86_64-unknown-linux-musl.tar.gz
+    sha256: 6dc5feb2fdcc982538869bc0d0f63ad0da2c8f1a2c22649e7707ff4eb4dbaab7
+  aarch64:
+    asset: kache-aarch64-unknown-linux-musl.tar.gz
+    sha256: 061e02232ba1b5f64a0bb3b8e1cdb97cd2dff12932a1522666e32671f8182aae
+keel_kache_bin_dir: /usr/local/bin
+
+# The Kache store mirrors agent-node: a 50 GiB budget under ~/.cache/kache,
+# cache-internal GC on, automatic target cleanup and scheduling off.
+keel_kache_store_size: "50GiB"
+
+# Cargo build jobs, matching agent-node.
+keel_cargo_jobs: 4
+
+# The profile in the execution user's ~/.aws/credentials that holds the
+# bucket credentials on nodes without an instance profile.
+keel_kache_aws_profile: keel
+
+# Subordinate ID range for rootless Podman, matching Fedora's useradd
+# default allocation. Only used when the execution user has none.
+keel_runtime_subuid_range: "100000-165535"
+
+# The node's Kache settings from its node file; keel-configure and
+# keel-verify pass keel_kache (bucket, region). Empty means local-only.
+keel_kache: {}
+
+# The node's provider, passed by keel-configure and keel-verify; 'aws' means
+# the node gets its cache credentials from its instance profile.
+keel_provider: ""
+
+# The execution user's home. The name itself arrives as keel_execution_user
+# from keel-configure and keel-verify; its default lives in the base role's
+# defaults, the one place the name is written.
+keel_execution_user_home: "/home/{{ keel_execution_user }}"

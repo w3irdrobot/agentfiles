@@ -1,0 +1,172 @@
+---
+# Read-only verification checks for the nix role. The smoke build really
+# builds a derivation through the daemon as the execution user; it writes
+# only to the Nix store, which is the check the ticket asks for.
+
+- name: Check the Nix daemon socket is enabled
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-enabled
+      - nix-daemon.socket
+  register: keel_verify_nix_socket_enabled
+  changed_when: false
+  failed_when: false
+
+- name: Assert the Nix daemon socket is enabled
+  ansible.builtin.assert:
+    that:
+      - keel_verify_nix_socket_enabled.rc == 0
+    fail_msg: nix-daemon.socket is not enabled
+
+- name: Check the Nix daemon is active
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-active
+      - nix-daemon.service
+  register: keel_verify_nix_daemon_active
+  changed_when: false
+  failed_when: false
+
+- name: Assert the Nix daemon is active
+  ansible.builtin.assert:
+    that:
+      - keel_verify_nix_daemon_active.rc == 0
+    fail_msg: nix-daemon.service is not active
+
+- name: Read /etc/nix/nix.conf
+  ansible.builtin.slurp:
+    src: /etc/nix/nix.conf
+  register: keel_verify_nix_conf
+
+- name: Parse /etc/nix/nix.conf lines
+  ansible.builtin.set_fact:
+    keel_verify_nix_conf_lines: >-
+      {{ (keel_verify_nix_conf.content | b64decode).splitlines()
+         | map('trim') | reject('equalto', '') | reject('search', '^#')
+         | list }}
+
+- name: Assert nix.conf enables flakes and the build limits
+  ansible.builtin.assert:
+    that:
+      - "'experimental-features = nix-command flakes' in keel_verify_nix_conf_lines"
+      - "'build-users-group = nixbld' in keel_verify_nix_conf_lines"
+      - "'trusted-users = root' in keel_verify_nix_conf_lines"
+      - "'allowed-users = *' in keel_verify_nix_conf_lines"
+      - "'cores = ' ~ keel_nix_build_cores in keel_verify_nix_conf_lines"
+      - "'max-jobs = ' ~ keel_nix_max_jobs in keel_verify_nix_conf_lines"
+    fail_msg: >-
+      /etc/nix/nix.conf must enable nix-command and flakes, keep the
+      execution user allowed but untrusted (trusted-users = root,
+      allowed-users = *), and set the build limits
+
+- name: Check the smoke flake is installed
+  ansible.builtin.stat:
+    path: /usr/local/share/keel/nix-smoke/flake.nix
+  register: keel_verify_nix_flake_stat
+
+- name: Assert the smoke flake is installed
+  ansible.builtin.assert:
+    that:
+      - keel_verify_nix_flake_stat.stat.exists
+    fail_msg: >-
+      the smoke flake is missing from /usr/local/share/keel/nix-smoke
+
+- name: Build the smoke flake as the execution user
+  ansible.builtin.command:
+    argv:
+      - /nix/var/nix/profiles/default/bin/nix
+      - build
+      - --no-link
+      - --print-out-paths
+      - /usr/local/share/keel/nix-smoke
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  register: keel_verify_nix_build
+  changed_when: false
+  failed_when: false
+
+- name: Assert the execution user can build through the daemon
+  ansible.builtin.assert:
+    that:
+      - keel_verify_nix_build.rc == 0
+      - keel_verify_nix_build.stdout_lines
+        | select('match', '^/nix/store/.*-keel-nix-smoke$') | list | length > 0
+    fail_msg: >-
+      the execution user could not build the smoke flake through the Nix
+      daemon (exit {{ keel_verify_nix_build.rc }});
+      {{ keel_verify_nix_build.stderr | default('') | trim }}
+
+# The SELinux checks run only where SELinux is enabled. The probe is the
+# same one the role uses (selinuxfs, not the ansible_selinux fact, which
+# needs Python bindings a minimal node may not have).
+- name: Check whether SELinux is enabled in the kernel
+  ansible.builtin.stat:
+    path: "{{ keel_nix_selinuxfs_path }}"
+  register: keel_verify_nix_selinux_sysfs
+
+- name: List the installed SELinux policy modules
+  ansible.builtin.command:
+    argv:
+      - semodule
+      - --list
+  register: keel_verify_nix_selinux_modules
+  changed_when: false
+  when: keel_verify_nix_selinux_sysfs.stat.exists
+
+- name: Assert the Nix SELinux policy module is installed
+  ansible.builtin.assert:
+    that:
+      - keel_verify_nix_selinux_modules.stdout_lines
+        | select('match', '^nix(\\s|$)') | list | length > 0
+    fail_msg: >-
+      SELinux is enabled but the Nix policy module is not installed;
+      re-run keel-configure so the role installs it
+  when: keel_verify_nix_selinux_sysfs.stat.exists
+
+# The labels prove the module's file contexts are actually applied: the
+# daemon socket directory must be var_run_t and the Nix binary bin_t,
+# the contexts the policy assigns them.
+- name: Read the label of the Nix daemon socket directory
+  ansible.builtin.command:
+    argv:
+      - stat
+      - -c
+      - "%C"
+      - /nix/var/nix/daemon-socket
+  register: keel_verify_nix_socket_label
+  changed_when: false
+  when: keel_verify_nix_selinux_sysfs.stat.exists
+
+- name: Assert the daemon socket directory is labeled var_run_t
+  ansible.builtin.assert:
+    that:
+      - keel_verify_nix_socket_label.stdout.split(':')[2] == 'var_run_t'
+    fail_msg: >-
+      /nix/var/nix/daemon-socket is labeled
+      {{ keel_verify_nix_socket_label.stdout | trim }} instead of
+      var_run_t; re-run keel-configure so the role relabels /nix
+  when: keel_verify_nix_selinux_sysfs.stat.exists
+
+- name: Read the label of the Nix binary
+  ansible.builtin.command:
+    argv:
+      - stat
+      - -L
+      - -c
+      - "%C"
+      - /nix/var/nix/profiles/default/bin/nix
+  register: keel_verify_nix_binary_label
+  changed_when: false
+  when: keel_verify_nix_selinux_sysfs.stat.exists
+
+- name: Assert the Nix binary is labeled bin_t
+  ansible.builtin.assert:
+    that:
+      - keel_verify_nix_binary_label.stdout.split(':')[2] == 'bin_t'
+    fail_msg: >-
+      /nix/var/nix/profiles/default/bin/nix is labeled
+      {{ keel_verify_nix_binary_label.stdout | trim }} instead of bin_t;
+      re-run keel-configure so the role relabels /nix
+  when: keel_verify_nix_selinux_sysfs.stat.exists

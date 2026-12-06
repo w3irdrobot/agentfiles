@@ -1,0 +1,364 @@
+---
+# Read-only verification checks for the runtime role. The one live check
+# that cannot run here is `podman info` as the execution user: rootless
+# Podman needs subordinate user namespaces that a nested test container
+# cannot grant, so that check skips in containers (the same pattern the
+# base role uses for tailscaled) and runs everywhere else, including real
+# nodes.
+
+- name: Read the node's Kache settings
+  ansible.builtin.set_fact:
+    keel_kache_bucket: "{{ keel_kache.bucket | default('') }}"
+    keel_kache_uses_profile: >-
+      {{ (keel_kache.bucket | default('')) | length > 0
+         and keel_provider != 'aws' }}
+
+- name: Gather installed package facts
+  ansible.builtin.package_facts:
+    manager: rpm
+
+- name: Assert rootless Podman is installed
+  ansible.builtin.assert:
+    that:
+      - "'podman' in ansible_facts.packages"
+      - "'podman-compose' in ansible_facts.packages"
+    fail_msg: packages podman and podman-compose are not both installed
+
+- name: Check for the execution user's subordinate UID range
+  ansible.builtin.command:
+    argv:
+      - grep
+      - "^{{ keel_execution_user }}:"
+      - /etc/subuid
+  register: keel_verify_runtime_subuid
+  changed_when: false
+  failed_when: false
+
+- name: Assert the execution user has subordinate UIDs
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_subuid.rc == 0
+    fail_msg: >-
+      {{ keel_execution_user }} has no subordinate UID range in /etc/subuid;
+      rootless Podman cannot run without one
+
+- name: Check for the execution user's subordinate GID range
+  ansible.builtin.command:
+    argv:
+      - grep
+      - "^{{ keel_execution_user }}:"
+      - /etc/subgid
+  register: keel_verify_runtime_subgid
+  changed_when: false
+  failed_when: false
+
+- name: Assert the execution user has subordinate GIDs
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_subgid.rc == 0
+    fail_msg: >-
+      {{ keel_execution_user }} has no subordinate GID range in /etc/subgid;
+      rootless Podman cannot run without one
+
+- name: Check the container storage directory
+  ansible.builtin.stat:
+    path: "{{ keel_execution_user_home }}/.local/share/containers"
+  register: keel_verify_runtime_containers_stat
+
+- name: Assert the container storage directory belongs to the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_containers_stat.stat.exists
+      - keel_verify_runtime_containers_stat.stat.isdir
+      - keel_verify_runtime_containers_stat.stat.pw_name == keel_execution_user
+      - keel_verify_runtime_containers_stat.stat.gr_name == keel_execution_user
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.local/share/containers is missing or
+      not owned by {{ keel_execution_user }}:{{ keel_execution_user }}
+
+- name: Check rootless Podman runs as the execution user
+  ansible.builtin.command:
+    argv:
+      - podman
+      - --version
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  register: keel_verify_runtime_podman
+  changed_when: false
+  failed_when: false
+
+- name: Assert rootless Podman runs as the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_podman.rc == 0
+    fail_msg: >-
+      podman --version failed as {{ keel_execution_user }} (exit
+      {{ keel_verify_runtime_podman.rc }})
+
+# `podman info` actually starts rootless Podman: it creates the user's
+# container storage and fails when subordinate user namespaces or storage
+# are broken. It cannot run in a nested test container, so it skips there
+# and runs on every real node.
+- name: Check rootless Podman works as the execution user
+  ansible.builtin.command:
+    argv:
+      - podman
+      - info
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  register: keel_verify_runtime_podman_info
+  changed_when: false
+  failed_when: false
+  when: ansible_facts['virtualization_type'] | default('') != 'container'
+
+- name: Assert rootless Podman works as the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_podman_info.rc == 0
+    fail_msg: >-
+      podman info failed as {{ keel_execution_user }} (exit
+      {{ keel_verify_runtime_podman_info.rc }}); rootless Podman is
+      broken on this node
+  when: ansible_facts['virtualization_type'] | default('') != 'container'
+
+- name: Check the installed Kache version as the execution user
+  ansible.builtin.command:
+    argv:
+      - "{{ keel_kache_bin_dir }}/kache"
+      - --version
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  register: keel_verify_runtime_kache_version
+  changed_when: false
+  failed_when: false
+
+- name: Assert the pinned Kache version is installed
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_kache_version.rc == 0
+      - keel_verify_runtime_kache_version.stdout | trim == "kache " ~ keel_kache_version
+    fail_msg: >-
+      expected kache {{ keel_kache_version }} at {{ keel_kache_bin_dir }}/kache,
+      got '{{ keel_verify_runtime_kache_version.stdout | default("") | trim }}'
+
+- name: Check the Kache configuration file
+  ansible.builtin.stat:
+    path: "{{ keel_execution_user_home }}/.config/kache/config.toml"
+  register: keel_verify_runtime_kache_conf_stat
+
+- name: Assert the Kache configuration is private to the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_kache_conf_stat.stat.exists
+      - keel_verify_runtime_kache_conf_stat.stat.pw_name == keel_execution_user
+      - keel_verify_runtime_kache_conf_stat.stat.mode == '0600'
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.config/kache/config.toml is missing,
+      not owned by {{ keel_execution_user }}, or not mode 0600
+
+- name: Read the Kache configuration
+  ansible.builtin.slurp:
+    src: "{{ keel_execution_user_home }}/.config/kache/config.toml"
+  register: keel_verify_runtime_kache_conf
+
+- name: Parse the Kache configuration lines
+  ansible.builtin.set_fact:
+    keel_verify_runtime_kache_conf_lines: >-
+      {{ (keel_verify_runtime_kache_conf.content | b64decode).splitlines()
+         | map('trim') | reject('equalto', '') | reject('search', '^#')
+         | list }}
+
+- name: Assert the Kache store lives under ~/.cache/kache
+  ansible.builtin.assert:
+    that:
+      - keel_verify_expected_local_store in keel_verify_runtime_kache_conf_lines
+    fail_msg: >-
+      the Kache configuration does not set local_store to
+      {{ keel_execution_user_home }}/.cache/kache
+  vars:
+    keel_verify_expected_local_store: 'local_store = "{{ keel_execution_user_home }}/.cache/kache"'
+
+- name: Assert a local-only cache stays local-only
+  ansible.builtin.assert:
+    that:
+      - "'local_only = true' in keel_verify_runtime_kache_conf_lines"
+      - "'[cache.remote]' not in keel_verify_runtime_kache_conf_lines"
+    fail_msg: >-
+      the Kache configuration must set local_only = true and configure no
+      remote when the node has no kache.bucket
+  when: keel_kache_bucket | length == 0
+
+- name: Assert a node with a bucket points Kache at it
+  ansible.builtin.assert:
+    that:
+      - "'local_only = false' in keel_verify_runtime_kache_conf_lines"
+      - "'[cache.remote]' in keel_verify_runtime_kache_conf_lines"
+      - keel_verify_expected_bucket in keel_verify_runtime_kache_conf_lines
+    fail_msg: >-
+      the Kache configuration must set local_only = false and name the
+      bucket {{ keel_kache_bucket }} under [cache.remote]
+  vars:
+    keel_verify_expected_bucket: 'bucket = "{{ keel_kache_bucket }}"'
+  when: keel_kache_bucket | length > 0
+
+- name: Assert a node without an instance profile selects the credentials profile
+  ansible.builtin.assert:
+    that:
+      - keel_verify_expected_profile in keel_verify_runtime_kache_conf_lines
+    fail_msg: >-
+      the Kache configuration must select the {{ keel_kache_aws_profile }}
+      profile, which holds the bucket credentials on a node without an
+      instance profile
+  vars:
+    keel_verify_expected_profile: 'profile = "{{ keel_kache_aws_profile }}"'
+  when: keel_kache_uses_profile
+
+- name: Assert an EC2 node selects no credentials profile
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_kache_conf_lines
+        | select('match', '^profile\s*=') | list | length == 0
+    fail_msg: >-
+      the Kache configuration must select no profile on EC2, where the
+      instance profile supplies the credentials
+  when:
+    - keel_kache_bucket | length > 0
+    - keel_provider == 'aws'
+
+- name: Ask Kache for its configured store as the execution user
+  ansible.builtin.command:
+    argv:
+      - "{{ keel_kache_bin_dir }}/kache"
+      - config
+      - get
+      - cache.local_store
+  become: true
+  become_user: "{{ keel_execution_user }}"
+  register: keel_verify_runtime_kache_store
+  changed_when: false
+  failed_when: false
+
+- name: Assert Kache reports the configured store
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_kache_store.rc == 0
+      - keel_verify_runtime_kache_store.stdout | trim
+        == keel_execution_user_home ~ '/.cache/kache'
+    fail_msg: >-
+      kache config get cache.local_store did not report
+      {{ keel_execution_user_home }}/.cache/kache as {{ keel_execution_user }}
+      (exit {{ keel_verify_runtime_kache_store.rc }},
+      got '{{ keel_verify_runtime_kache_store.stdout | default("") | trim }}')
+
+- name: Check the Cargo configuration file
+  ansible.builtin.stat:
+    path: "{{ keel_execution_user_home }}/.cargo/config.toml"
+  register: keel_verify_runtime_cargo_stat
+
+- name: Assert the Cargo configuration belongs to the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_cargo_stat.stat.exists
+      - keel_verify_runtime_cargo_stat.stat.pw_name == keel_execution_user
+      - keel_verify_runtime_cargo_stat.stat.mode == '0644'
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.cargo/config.toml is missing, not owned
+      by {{ keel_execution_user }}, or not mode 0644
+
+- name: Read the Cargo configuration
+  ansible.builtin.slurp:
+    src: "{{ keel_execution_user_home }}/.cargo/config.toml"
+  register: keel_verify_runtime_cargo_conf
+
+- name: Assert Cargo uses Kache as its wrapper with the build limit
+  ansible.builtin.assert:
+    that:
+      - keel_verify_expected_wrapper in cargo_lines
+      - keel_verify_expected_jobs in cargo_lines
+      - keel_verify_expected_kache_config in cargo_lines
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.cargo/config.toml must set
+      rustc-wrapper to {{ keel_kache_bin_dir }}/kache, jobs to
+      {{ keel_cargo_jobs }}, and KACHE_CONFIG to the managed config file
+  vars:
+    cargo_lines: >-
+      {{ (keel_verify_runtime_cargo_conf.content | b64decode).splitlines()
+         | map('trim') | list }}
+    keel_verify_expected_wrapper: 'rustc-wrapper = "{{ keel_kache_bin_dir }}/kache"'
+    keel_verify_expected_jobs: 'jobs = {{ keel_cargo_jobs }}'
+    keel_verify_expected_kache_config: >-
+      KACHE_CONFIG = { value = "{{ keel_execution_user_home }}/.config/kache/config.toml", force = false }
+
+# The credentials file is checked by mode, owner, and the shape of the
+# cache profile -- header plus both credential keys -- never by the values
+# themselves: they never enter any task output.
+- name: Check the cache credentials file
+  ansible.builtin.stat:
+    path: "{{ keel_execution_user_home }}/.aws/credentials"
+  register: keel_verify_runtime_credentials_stat
+  when: keel_kache_uses_profile
+
+- name: Assert the cache credentials file is private to the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_credentials_stat.stat.exists
+      - keel_verify_runtime_credentials_stat.stat.pw_name == keel_execution_user
+      - keel_verify_runtime_credentials_stat.stat.mode == '0600'
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.aws/credentials is missing, not owned
+      by {{ keel_execution_user }}, or not mode 0600
+  when: keel_kache_uses_profile
+
+- name: Check the credentials file names the cache profile
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -F
+      - -q
+      - "[{{ keel_kache_aws_profile }}]"
+      - "{{ keel_execution_user_home }}/.aws/credentials"
+  register: keel_verify_runtime_credentials_profile
+  changed_when: false
+  failed_when: false
+  when: keel_kache_uses_profile
+
+- name: Assert the credentials file names the cache profile
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_credentials_profile.rc == 0
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.aws/credentials has no
+      [{{ keel_kache_aws_profile }}] profile for the cache credentials
+  when: keel_kache_uses_profile
+
+# A file with the profile header but no keys in it is broken, not done --
+# and so is a profile whose keys are present but blank. The section must
+# carry both credential keys with non-empty values. The awk program prints
+# nothing, so the values stay out of any task output.
+- name: Check the cache profile carries both credential keys
+  ansible.builtin.command:
+    argv:
+      - awk
+      - |
+        /^\[{{ keel_kache_aws_profile }}\][[:space:]]*$/ { in_profile = 1; next }
+        /^\[/ { in_profile = 0 }
+        in_profile && /^aws_access_key_id[[:space:]]*=[[:space:]]*[^[:space:]]/ { have_id = 1 }
+        in_profile && /^aws_secret_access_key[[:space:]]*=[[:space:]]*[^[:space:]]/ { have_key = 1 }
+        END { exit !(have_id && have_key) }
+      - "{{ keel_execution_user_home }}/.aws/credentials"
+  register: keel_verify_runtime_credentials_keys
+  changed_when: false
+  failed_when: false
+  when: keel_kache_uses_profile
+
+- name: Assert the cache profile carries both credential keys
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_credentials_keys.rc == 0
+    fail_msg: >-
+      the [{{ keel_kache_aws_profile }}] profile in
+      {{ keel_execution_user_home }}/.aws/credentials is missing its
+      aws_access_key_id or aws_secret_access_key line, or the value is
+      blank; re-run keel-configure so the role writes the credentials
+      again
+  when: keel_kache_uses_profile

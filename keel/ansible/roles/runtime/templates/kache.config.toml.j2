@@ -1,0 +1,35 @@
+# Managed by Keel (the runtime role). Local edits will be overwritten.
+[cache]
+local_store = "{{ keel_execution_user_home }}/.cache/kache"
+local_only = {{ 'false' if keel_kache_bucket else 'true' }}
+local_max_size = "{{ keel_kache_store_size }}"
+
+# Cache-internal GC is allowed; project outputs stay out of the cache's
+# automatic cleanup, matching agent-node.
+auto_gc = true
+auto_clean_orphaned_targets = false
+auto_clean_idle_targets_days = 0
+auto_clean_unused_units_days = 0
+auto_clean_superseded_executables = 0
+auto_clean_outdated_units = false
+auto_recover_targets = false
+auto_share_target_files = false
+
+# Keep the cache focused on artifact caching, not scheduling or seeding.
+scheduler = false
+seed_new_targets = false
+seed_incremental = false
+{% if keel_kache_bucket %}
+
+[cache.remote]
+type = "s3"
+bucket = "{{ keel_kache_bucket }}"
+{% if keel_kache_region %}
+region = "{{ keel_kache_region }}"
+{% endif %}
+{% if keel_provider != 'aws' %}
+# Credentials come from the {{ keel_kache_aws_profile }} profile in
+# ~/.aws/credentials; EC2 nodes use their instance profile instead.
+profile = "{{ keel_kache_aws_profile }}"
+{% endif %}
+{% endif %}

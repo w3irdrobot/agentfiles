@@ -1,0 +1,7 @@
+# Managed by Keel (the runtime role). Local edits will be overwritten.
+[build]
+jobs = {{ keel_cargo_jobs }}
+rustc-wrapper = "{{ keel_kache_bin_dir }}/kache"
+
+[env]
+KACHE_CONFIG = { value = "{{ keel_execution_user_home }}/.config/kache/config.toml", force = false }

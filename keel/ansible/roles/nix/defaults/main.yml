@@ -1,0 +1,43 @@
+---
+# Nix version and installer pin. Nix 2.36.0's official shell installer
+# refuses to run under enforcing SELinux, and Keel nodes are Fedora with
+# SELinux enforcing, so the role installs through the pinned nix-installer
+# release instead -- the installer Nix adopted alongside the script in
+# 2.36, which provisions the SELinux policy for /nix. nix-installer fetches
+# its default Nix tarball without a checksum, so the role downloads the
+# upstream tarball itself and hands it over; get_url checks both downloads
+# against the pinned SHA-256 values before anything runs.
+keel_nix_version: "2.36.0"
+keel_nix_installer_version: "3.24.3"
+keel_nix_installer_base_url: "https://github.com/DeterminateSystems/nix-installer/releases/download/v{{ keel_nix_installer_version }}"
+keel_nix_tarball_base_url: "https://releases.nixos.org/nix/nix-{{ keel_nix_version }}"
+
+# Per-architecture release assets and their SHA-256: the nix-installer
+# binary (digest published on its GitHub release) and the upstream Nix
+# binary tarball (digest pinned by Nix's own install script).
+keel_nix_releases:
+  x86_64:
+    installer: nix-installer-x86_64-linux
+    installer_sha256: 795f001c671068eabb3e4d321419fbd4f290531f01b3220ca7661061cfcd39ec
+    tarball: nix-2.36.0-x86_64-linux.tar.xz
+    tarball_sha256: c4d1aed088f62aa729823cffa3269e880de6ce6102fecb8909f2821eedb2f2eb
+  aarch64:
+    installer: nix-installer-aarch64-linux
+    installer_sha256: 9f57d5948639498baca3f20fbc619ca22dc8ea6d101691761f20cc957d04a13c
+    tarball: nix-2.36.0-aarch64-linux.tar.xz
+    tarball_sha256: ee696971de946d311699f6dd639cccc8c6734aec9a061b8e205de0ce6515e5ae
+
+# Build limits, matching agent-node: two derivations at four cores each.
+keel_nix_build_cores: 4
+keel_nix_max_jobs: 2
+
+# The SELinux policy module the role installs: the one nix-installer
+# embeds (built by nix-community/nix-installers from the same .te/.fc the
+# role's copy is pinned from). The path matches nix-installer's, so both
+# writers agree on one location.
+keel_nix_selinux_policy_path: /usr/share/selinux/packages/nix.pp
+
+# The selinuxfs mount says SELinux is enabled in the running kernel. The
+# ansible_selinux fact would say the same, but only when the node has the
+# Python bindings for it, which a minimal node may not have.
+keel_nix_selinuxfs_path: /sys/fs/selinux

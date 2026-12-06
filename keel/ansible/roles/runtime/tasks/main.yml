@@ -1,0 +1,261 @@
+---
+# Rootless Podman, the Cargo build limits, and Kache as the Rust compiler
+# wrapper, mirroring agent-node's runtime. The Nix-side limits (cores and
+# max-jobs) live in the nix role, which owns /etc/nix/nix.conf.
+
+- name: Read the node's Kache settings
+  ansible.builtin.set_fact:
+    keel_kache_bucket: "{{ keel_kache.bucket | default('') }}"
+    keel_kache_region: "{{ keel_kache.region | default('') }}"
+
+- name: Install rootless Podman
+  ansible.builtin.package:
+    name:
+      - podman
+      - podman-compose
+    state: present
+
+# Fedora's useradd allocates subordinate ID ranges when the base role
+# creates the execution user; these two tasks only cover a node where
+# that did not happen, because rootless Podman cannot run without them.
+- name: Check for the execution user's subordinate UID range
+  ansible.builtin.command:
+    argv:
+      - grep
+      - "^{{ keel_execution_user }}:"
+      - /etc/subuid
+  register: keel_runtime_subuid_check
+  changed_when: false
+  failed_when: false
+
+- name: Give the execution user a subordinate UID range
+  ansible.builtin.command:
+    argv:
+      - usermod
+      - --add-subuids
+      - "{{ keel_runtime_subuid_range }}"
+      - "{{ keel_execution_user }}"
+  when: keel_runtime_subuid_check.rc != 0
+  changed_when: true
+
+- name: Check for the execution user's subordinate GID range
+  ansible.builtin.command:
+    argv:
+      - grep
+      - "^{{ keel_execution_user }}:"
+      - /etc/subgid
+  register: keel_runtime_subgid_check
+  changed_when: false
+  failed_when: false
+
+- name: Give the execution user a subordinate GID range
+  ansible.builtin.command:
+    argv:
+      - usermod
+      - --add-subgids
+      - "{{ keel_runtime_subuid_range }}"
+      - "{{ keel_execution_user }}"
+  when: keel_runtime_subgid_check.rc != 0
+  changed_when: true
+
+# On a real node this is the @containers subvolume the base role mounted;
+# in a container the directories simply do not exist yet.
+- name: Create the container storage directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_execution_user }}"
+    group: "{{ keel_execution_user }}"
+    mode: "0755"
+  loop:
+    - "{{ keel_execution_user_home }}/.local"
+    - "{{ keel_execution_user_home }}/.local/share"
+    - "{{ keel_execution_user_home }}/.local/share/containers"
+
+- name: Check the installed Kache version
+  ansible.builtin.command:
+    argv:
+      - "{{ keel_kache_bin_dir }}/kache"
+      - --version
+  register: keel_kache_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install the pinned Kache
+  when: >-
+    keel_kache_installed.rc != 0
+    or keel_kache_installed.stdout | trim != "kache " ~ keel_kache_version
+  block:
+    - name: Select the release asset for this architecture
+      ansible.builtin.set_fact:
+        keel_kache_asset: "{{ keel_kache_releases[ansible_facts.architecture].asset }}"
+        keel_kache_asset_sha256: "{{ keel_kache_releases[ansible_facts.architecture].sha256 }}"
+      when: ansible_facts.architecture in keel_kache_releases
+
+    - name: Refuse an architecture without a release asset
+      ansible.builtin.fail:
+        msg: >-
+          no Kache release asset for architecture
+          {{ ansible_facts.architecture }}; extend keel_kache_releases
+      when: ansible_facts.architecture not in keel_kache_releases
+
+    # Agents run arbitrary code as the execution user, so nothing under a
+    # world-writable directory like /tmp can be trusted: a symlink planted
+    # at a guessable staging path would be followed by Ansible's own file
+    # operations, even with protected_symlinks. mkdtemp creates a fresh,
+    # unpredictable, root-owned 0700 directory under the connection's temp
+    # root -- a path no unprivileged user could have pre-created or
+    # pre-filled -- and the always section below removes it afterwards,
+    # however the install went.
+    - name: Create the staging directory
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: keel-kache-
+      register: keel_kache_staging
+
+    - name: Download the Kache tarball
+      ansible.builtin.get_url:
+        url: "{{ keel_kache_base_url }}/{{ keel_kache_asset }}"
+        dest: "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}"
+        mode: "0600"
+
+    - name: Download the Kache tarball signature
+      ansible.builtin.get_url:
+        url: "{{ keel_kache_base_url }}/{{ keel_kache_asset }}.asc"
+        dest: "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}.asc"
+        mode: "0600"
+
+    # Ownership and mode are forced before anything verifies or unpacks
+    # the downloads, so the file the checks approve is the file the role
+    # unpacks.
+    - name: Lock the staged downloads to root
+      ansible.builtin.file:
+        path: "{{ item.path }}"
+        owner: root
+        group: root
+        mode: "{{ item.mode }}"
+      loop:
+        - path: "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}"
+          mode: "0600"
+        - path: "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}.asc"
+          mode: "0600"
+
+    - name: Check the staged tarball's checksum
+      ansible.builtin.stat:
+        path: "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}"
+        checksum_algorithm: sha256
+      register: keel_kache_tarball_stat
+
+    - name: Assert the tarball matches its pinned checksum
+      ansible.builtin.assert:
+        that:
+          - keel_kache_tarball_stat.stat.checksum == keel_kache_asset_sha256
+        fail_msg: >-
+          the staged Kache tarball does not match its pinned SHA-256; a
+          mismatch must fail the role before anything unpacks or runs it
+
+    - name: Stage the vendor signing key
+      ansible.builtin.copy:
+        src: kache-signing-key.asc
+        dest: "{{ keel_kache_staging.path }}/kache-signing-key.asc"
+        mode: "0600"
+
+    - name: Create the scratch GnuPG home
+      ansible.builtin.file:
+        path: "{{ keel_kache_staging.path }}/gnupg"
+        state: directory
+        owner: root
+        mode: "0700"
+
+    - name: Create the unpack directory
+      ansible.builtin.file:
+        path: "{{ keel_kache_staging.path }}/unpack"
+        state: directory
+        owner: root
+        mode: "0700"
+
+    - name: Import the vendor signing key
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - "{{ keel_kache_staging.path }}/gnupg"
+          - --import
+          - "{{ keel_kache_staging.path }}/kache-signing-key.asc"
+      changed_when: false
+
+    # The signature check runs on the locked file, after the checksum;
+    # a bad signature fails the role before the binary is ever placed on
+    # PATH.
+    - name: Verify the Kache tarball signature
+      ansible.builtin.command:
+        argv:
+          - gpg
+          - --homedir
+          - "{{ keel_kache_staging.path }}/gnupg"
+          - --verify
+          - "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}.asc"
+          - "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}"
+      changed_when: false
+
+    - name: Unpack the Kache tarball
+      ansible.builtin.unarchive:
+        src: "{{ keel_kache_staging.path }}/{{ keel_kache_asset }}"
+        dest: "{{ keel_kache_staging.path }}/unpack"
+        remote_src: true
+        mode: "0755"
+
+    - name: Install the Kache binaries
+      ansible.builtin.copy:
+        src: "{{ keel_kache_staging.path }}/unpack/{{ item }}"
+        dest: "{{ keel_kache_bin_dir }}/{{ item }}"
+        mode: "0755"
+        remote_src: true
+      loop:
+        - kache
+        - kache-engine
+
+  always:
+    - name: Remove the staging directory
+      ansible.builtin.file:
+        path: "{{ keel_kache_staging.path }}"
+        state: absent
+      when: keel_kache_staging.path is defined
+
+- name: Create ~/.config/kache
+  ansible.builtin.file:
+    path: "{{ keel_execution_user_home }}/.config/kache"
+    state: directory
+    owner: "{{ keel_execution_user }}"
+    group: "{{ keel_execution_user }}"
+    mode: "0700"
+
+- name: Write the Kache configuration
+  ansible.builtin.template:
+    src: kache.config.toml.j2
+    dest: "{{ keel_execution_user_home }}/.config/kache/config.toml"
+    owner: "{{ keel_execution_user }}"
+    group: "{{ keel_execution_user }}"
+    mode: "0600"
+
+- name: Create ~/.cargo
+  ansible.builtin.file:
+    path: "{{ keel_execution_user_home }}/.cargo"
+    state: directory
+    owner: "{{ keel_execution_user }}"
+    group: "{{ keel_execution_user }}"
+    mode: "0755"
+
+- name: Write the Cargo configuration
+  ansible.builtin.template:
+    src: cargo.config.toml.j2
+    dest: "{{ keel_execution_user_home }}/.cargo/config.toml"
+    owner: "{{ keel_execution_user }}"
+    group: "{{ keel_execution_user }}"
+    mode: "0644"
+
+# With kache.bucket set, Kache shares cache entries through S3; the
+# credentials live in tasks/credentials.yml, which tests also drive
+# directly with sentinel values.
+- name: Manage the cache credentials profile
+  ansible.builtin.import_tasks: credentials.yml

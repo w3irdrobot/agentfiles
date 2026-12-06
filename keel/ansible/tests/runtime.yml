@@ -1,0 +1,83 @@
+---
+# Applies the runtime role to a throwaway Fedora container. The role expects
+# the base role to have created the execution user, so the scenario creates
+# it; postconditions live in roles/runtime/tasks/verify.yml, which run-role
+# executes after the idempotence pass with the same variables from
+# runtime.vars.yml. No bucket is configured, so Kache stays local-only; the
+# bucket path is exercised separately because it needs secret values.
+#
+# Agents run arbitrary code as the execution user, so the scenario plants a
+# symlink at the old fixed staging path in /tmp, pointing at a directory
+# with a sentinel file: the role must never follow it. The before/after
+# stats prove the target's content and mode survive the role untouched.
+- name: Apply the runtime role
+  hosts: all
+  gather_facts: true
+  vars_files:
+    - runtime.vars.yml
+  pre_tasks:
+    - name: Create the execution user the base role normally provides
+      ansible.builtin.user:
+        name: "{{ keel_execution_user }}"
+        shell: /bin/bash
+        password: "!"
+        state: present
+
+    - name: Create the symlink target with a sentinel
+      ansible.builtin.file:
+        path: /tmp/keel-kache-target
+        state: directory
+        mode: "0755"
+
+    - name: Drop a sentinel in the symlink target
+      ansible.builtin.copy:
+        dest: /tmp/keel-kache-target/sentinel
+        content: "the role must never touch this\n"
+        mode: "0644"
+
+    - name: Record the symlink target's state before the role runs
+      ansible.builtin.stat:
+        path: /tmp/keel-kache-target/sentinel
+        checksum_algorithm: sha256
+      register: keel_runtime_target_before
+
+    - name: Plant a symlink at the old staging path
+      ansible.builtin.file:
+        src: /tmp/keel-kache-target
+        dest: /tmp/keel-kache-staging
+        state: link
+  roles:
+    # Resolved relative to this file so `ansible-lint keel/ansible` passes
+    # from the repository root without any extra configuration.
+    - role: ../roles/runtime  # noqa role-name[path]
+  tasks:
+    - name: Record the symlink target's state after the role ran
+      ansible.builtin.stat:
+        path: /tmp/keel-kache-target/sentinel
+        checksum_algorithm: sha256
+      register: keel_runtime_target_after
+
+    - name: Assert the role never touched the symlink target
+      ansible.builtin.assert:
+        that:
+          - keel_runtime_target_after.stat.exists
+          - keel_runtime_target_after.stat.checksum
+            == keel_runtime_target_before.stat.checksum
+          - keel_runtime_target_after.stat.mode == '0644'
+        fail_msg: >-
+          the role followed the symlink planted at /tmp/keel-kache-staging
+          and modified its target
+
+    - name: Check the planted symlink is still a symlink
+      ansible.builtin.stat:
+        path: /tmp/keel-kache-staging
+      register: keel_runtime_planted_link
+
+    - name: Assert the role left the planted symlink alone
+      ansible.builtin.assert:
+        that:
+          - keel_runtime_planted_link.stat.islnk
+          - keel_runtime_planted_link.stat.lnk_source == '/tmp/keel-kache-target'
+        fail_msg: >-
+          the role must not manage /tmp/keel-kache-staging; staging happens
+          in a fresh directory the role creates itself

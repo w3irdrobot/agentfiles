@@ -1,0 +1,7 @@
+---
+# Variables for the runtime role container test: the execution user, an
+# adopted node with no Kache bucket (local-only cache), and no secrets.
+# keel-configure and keel-verify pass the same variables on a real node.
+keel_execution_user: w3irdrobot
+keel_provider: adopt
+keel_kache: {}

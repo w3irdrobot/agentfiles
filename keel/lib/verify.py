@@ -20,7 +20,6 @@ ROLES_DIR = configure.ROLES_DIR
 VERIFY_PLAYBOOK = configure.ANSIBLE_DIR / "verify.yml"
 JSON_CALLBACK = "ansible.posix.json"
 SUMMARY_TASK_NAME = "Emit verification summary"
-DEFAULT_EXECUTION_USER = configure.DEFAULT_EXECUTION_USER
 
 STEP_NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
 KEEL_YAML_KEYS = {"manual_steps"}
@@ -488,11 +487,17 @@ def verify(argv):
         print(f"keel-verify: {error}", file=sys.stderr)
         return 1
 
+    try:
+        execution_user = configure.execution_user_default()
+    except configure.ConfigureError as error:
+        print(f"keel-verify: {error}", file=sys.stderr)
+        return 1
+
     context = {
         "node": args.node,
         "host": host,
         "user": user,
-        "execution_user": DEFAULT_EXECUTION_USER,
+        "execution_user": execution_user,
     }
     fleet_secret_names = fleet_file.get("secrets") or []
     manual_steps = []
@@ -514,7 +519,6 @@ def verify(argv):
     extra_vars = {
         "keel_node_name": args.node,
         "keel_provider": node.get("provider"),
-        "keel_execution_user": DEFAULT_EXECUTION_USER,
         "keel_root_public_key": fleet_file["ssh_keys"]["root"],
         "keel_execution_public_key": fleet_file["ssh_keys"]["execution"],
         "keel_data_device": args.data_device or "",
@@ -526,6 +530,8 @@ def verify(argv):
         "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,
         "keel_roles": selected,
         "keel_manual_checks": manual_checks,
+        "keel_execution_user": execution_user,
+        "keel_kache": node.get("kache") or {},
     }
     node_inventory = configure.inventory(args.node, host, user)
 

@@ -14,6 +14,42 @@ roles/<name>/
   keel.yml            # optional manual steps metadata read by keel-verify
 ```
 
+## The variable contract
+
+`keel-configure` and `keel-verify` pass the same variables to every role:
+
+| Variable | What it is |
+| --- | --- |
+| `keel_node_name` | The node's name from its file |
+| `keel_provider` | The node's provider (`aws`, `proxmox`, `adopt`) |
+| `keel_execution_user` | The execution user, read from the base role's `defaults/main.yml` (the one place the name lives) |
+| `keel_root_public_key` | The fleet's root SSH public key |
+| `keel_execution_public_key` | The fleet's execution SSH public key |
+| `keel_data_device` | The Btrfs data device, or empty to skip the data volume |
+| `keel_data_volume_id` | A created AWS node's EBS volume ID, which the base role resolves to the node's device; `keel-verify` always passes it empty, because reading the OpenTofu output needs the fleet's secrets |
+| `keel_git_name` | The node's `git.name`, with the fleet's `git` block merged under the node's |
+| `keel_git_email` | The node's `git.email` |
+| `keel_git_token_configured` | Whether the fleet names the `github-token` secret |
+| `keel_kache` | The node's `kache` mapping (`bucket`, `region`), or empty |
+| `keel_roles` | The roles selected for this run |
+
+`keel-verify` additionally passes `keel_manual_checks` (the `check`
+commands of manual steps, for the summary task). `keel-configure` also
+passes fleet secrets through `KEEL_SECRET_*` environment variables; any
+task touching `KEEL_SECRET_*` must set `no_log: true`.
+
+Because roles are applied through `include_role`, one role's defaults are
+not visible to another: a role that needs the execution user reads
+`keel_execution_user` instead of redefining the name. `tests/<role>.vars.yml`
+sets the same variables for `run-role`.
+
+A role that consumes a fleet secret reads it from the environment through
+`lookup('ansible.builtin.env', 'KEEL_SECRET_<NAME>')` — `keel-configure` maps
+every secret named in `fleet.yaml` to such a variable — and marks every task
+that touches it `no_log: true` (a test enforces this). The `runtime` role,
+for example, expects a fleet with a Kache bucket on a non-EC2 node to name
+the secrets `kache-s3-access-key` and `kache-s3-secret-key`.
+
 ## `tasks/verify.yml` contract
 
 `keel-verify` runs `tasks/verify.yml` for every selected role through
@@ -36,19 +72,6 @@ Rules for `tasks/verify.yml`:
 - **Manual step details.** A role may add entries to `keel_manual_details`
   (keyed by `<role>/<step>`) to display node-generated details such as an SSH
   signing public key under an awaiting manual step.
-
-## Variables passed by `keel-configure` and `keel-verify`
-
-Both commands pass the same node variables to every role: `keel_node_name`,
-`keel_provider`, `keel_execution_user`, `keel_root_public_key`,
-`keel_execution_public_key`, `keel_data_device`, `keel_data_volume_id`,
-`keel_git_name`, `keel_git_email`, `keel_git_token_configured`, and
-`keel_roles`. `keel_data_volume_id` carries a created AWS node's EBS volume
-ID, which the base role resolves to the node's device; `keel-verify` always
-passes it empty, because reading the OpenTofu output needs the fleet's
-secrets. `keel-configure` also passes fleet secrets through `KEEL_SECRET_*`
-environment variables; any task touching `KEEL_SECRET_*` must set
-`no_log: true`.
 
 ## `keel.yml` contract
 

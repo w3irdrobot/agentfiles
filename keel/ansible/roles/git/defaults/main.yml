@@ -1,6 +1,6 @@
 ---
-# Execution user defaults live in roles/base/defaults/main.yml (and
-# configure.DEFAULT_EXECUTION_USER); do not duplicate them here.
+# Execution user defaults live in roles/base/defaults/main.yml, where
+# keel-configure and keel-verify read the name; do not duplicate them here.
 keel_git_name: ""
 keel_git_email: ""
 keel_git_host: github.com
