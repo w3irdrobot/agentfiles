@@ -13,9 +13,50 @@
       ];
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
 
-      # Capstan's scripts run with this Python, Node, and pnpm, and capstan-guard
-      # with this gitleaks, so every node gets the versions in flake.lock without
-      # touching its Nix profile.
+      # Use upstream's patched release until nixpkgs ships the fix for CVE-2026-145650.
+      capstanPnpm =
+        pkgs:
+        let
+          version = "12.10.0";
+          asset = {
+            x86_64-linux = {
+              platform = "linux-x64";
+              hash = "sha256-VPcWfh1dA1zdg+zRqPTQbue7YsrwRjA8gRD7En+IEgc=";
+            };
+            aarch64-linux = {
+              platform = "linux-arm64";
+              hash = "sha256-W32pQGwGBO8/YnInjZESWa5gTXlSKvl+37uYuVRxbZk=";
+            };
+            aarch64-darwin = {
+              platform = "darwin-arm64";
+              hash = "sha256-s20q8nJC4ZCzDJv2IfunjkjxDMgw4gA+1dw+xuAQCvA=";
+            };
+          }.${pkgs.stdenv.hostPlatform.system};
+        in
+        pkgs.stdenv.mkDerivation {
+          pname = "pnpm";
+          inherit version;
+          src = pkgs.fetchurl {
+            url = "https://github.com/pnpm/pnpm/releases/download/v${version}/pnpm-${asset.platform}.tar.gz";
+            inherit (asset) hash;
+          };
+          nativeBuildInputs = [ pkgs.makeWrapper ]
+            ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.autoPatchelfHook ];
+          buildInputs = pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.stdenv.cc.cc.lib ];
+          dontUnpack = true;
+          dontStrip = true;
+          installPhase = ''
+            runHook preInstall
+            mkdir -p "$out/bin"
+            tar -xzf "$src" -C "$out/bin"
+            ln -s pnpm "$out/bin/pn"
+            makeWrapper "$out/bin/pnpm" "$out/bin/pnpx" --add-flags dlx
+            ln -s pnpx "$out/bin/pnx"
+            runHook postInstall
+          '';
+        };
+
+      # Provide the same pinned tools on every node without touching its Nix profile.
       capstanTools =
         pkgs:
         pkgs.buildEnv {
@@ -23,7 +64,7 @@
           paths = [
             (pkgs.python3.withPackages (python: [ python.pyyaml ]))
             pkgs.nodejs_22
-            pkgs.pnpm
+            (capstanPnpm pkgs)
             pkgs.gitleaks
           ];
         };
