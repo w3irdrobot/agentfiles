@@ -31,3 +31,6 @@ service-account*.json
 
 # Local clutter.
 .DS_Store
+_scratch
+.worktrees
+
