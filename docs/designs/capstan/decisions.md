@@ -537,3 +537,26 @@ placements to that node.
 **Tradeoff:** Capstan won't prepare a repo's own workspace on its own. A worker
 on a repo that needs one relies on the node's guidance to set it up inside its
 worktree.
+
+## D-030 — Skip Deslop on small tickets and use low thinking when it runs
+
+Amends [D-012](#d-012--model-pool-per-role) and
+[D-024](#d-024--small-fix-rounds-carry-deslops-pass).
+
+**Choice:** Hamster can use `capstan-gate ... deslop --commit <tip> --skip-small`
+when the ticket adds plus deletes fewer than 35 lines, adds no files, and
+changes no binary files. Git measures the full diff from the merge base with
+the feature branch on origin, or origin's default branch when the feature
+branch doesn't exist. Renames count as a deletion and an added path. The gate
+records the skipped commit and line count alongside the approval.
+QA must still pass the exact commit. If the tip changes, Hamster checks that
+the whole ticket still qualifies or runs Deslop. Carrying an approval requires
+an actual Deslop pass.
+
+`role_thinking` in `capstan/models.yaml` sets Deslop to `low`. GPT-6 Luna,
+GLM 5.3 Flash, and DeepSeek V4.1 Flash offer that option. Ergo has no thinking
+options, so its launch omits `thinkingOptionId`. Other roles use their
+models' configured thinking levels.
+
+**Why:** Small diffs can go straight to QA. A lower thinking setting keeps
+the readability pass cheaper on tickets that need it.
