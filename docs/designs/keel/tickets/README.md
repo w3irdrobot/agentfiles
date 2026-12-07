@@ -24,3 +24,4 @@ only.
 12. [012 — Paseo on a node, with its providers registered](012-paseo.md) — planned; depends on 009, 010, 011.
 13. [013 — Agentfiles installed on a node, with the pull timer](013-agentfiles.md) — planned; depends on 007.
 14. [014 — A created node goes from first boot to tailnet-only](014-created-node-bootstrap.md) — planned; depends on 004, 006.
+15. [015 — Final review hardening](015-hardening.md) — planned; depends on 005, 007, 013, 014.
