@@ -33,6 +33,10 @@ models:
   maple/deepseek-v4-1-flash: {family: deepseek, thinking: high}
   maple/deepseek-v4-1-flash-1017-uncensored: {family: deepseek, thinking: high}
 
+# Override the model's thinking level for these roles when it supports thinking.
+role_thinking:
+  deslop: low
+
 roles:
   architect:
     - claude/claude-fable-5-2

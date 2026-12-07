@@ -87,6 +87,35 @@ def feature_base(repo, feature):
     return symref.removeprefix("ref: refs/heads/").split("\t", 1)[0]
 
 
+DESLOP_SKIP_LIMIT = 35
+
+
+def check_deslop_skip(repo, feature, tip):
+    branch = feature_base(repo, feature)
+    base = f"refs/remotes/origin/{branch}"
+    git(repo, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{base}")
+    start = output(repo, "merge-base", base, tip)
+    # A rename introduces a new path. Count the delete and add separately.
+    diff = ("diff", "--no-renames", "--no-ext-diff", "--no-textconv")
+    stats = git(repo, *diff, "--numstat", "-z", start, tip).stdout
+    lines = 0
+    for entry in stats.split("\0")[:-1]:
+        added, deleted, _ = entry.split("\t", 2)
+        if added == "-":
+            lines += DESLOP_SKIP_LIMIT
+        else:
+            lines += int(added) + int(deleted)
+    added_paths = output(repo, *diff, "--name-only", "--diff-filter=A", start, tip)
+    if lines >= DESLOP_SKIP_LIMIT or added_paths:
+        reason = (f"Deslop skip requires fewer than {DESLOP_SKIP_LIMIT} changed lines "
+                  f"and no added files; found {lines} changed lines "
+                  f"(each binary counts as {DESLOP_SKIP_LIMIT})")
+        if added_paths:
+            reason += f"\nAdded paths:\n{added_paths}"
+        raise GitError(reason)
+    return lines
+
+
 @contextmanager
 def scratch_worktree(repo, start):
     with tempfile.TemporaryDirectory(prefix="capstan-merge-") as parent:

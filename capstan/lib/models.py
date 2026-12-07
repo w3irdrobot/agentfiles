@@ -18,7 +18,11 @@ def pool_problems(pool):
     for model, details in known.items():
         if not details.get("family"):
             problems.append(f"{model} has no family")
-    for role, models in pool.get("roles", {}).items():
+    roles = pool.get("roles", {})
+    for role in pool.get("role_thinking", {}):
+        if role not in roles:
+            problems.append(f"role_thinking lists unknown role {role}")
+    for role, models in roles.items():
         for model in models:
             if model in excluded:
                 problems.append(f"role {role} lists excluded model {model}")
@@ -61,5 +65,6 @@ def pick_model(pool, role, host_models, avoid_families=(), rng=random):
     details = pool["models"][model]
     choice = {"provider": model, "family": details["family"]}
     if details.get("thinking"):
-        choice["thinkingOptionId"] = details["thinking"]
+        role_thinking = pool.get("role_thinking", {})
+        choice["thinkingOptionId"] = role_thinking.get(role, details["thinking"])
     return choice

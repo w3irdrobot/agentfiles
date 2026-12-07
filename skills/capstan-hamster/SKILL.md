@@ -69,10 +69,16 @@ For each ticket `capstan-plan` lists as available, without asking:
    role for the ticket runs in the same one. It prints JSON with the agent ID,
    host, and server ID. "No free heavy slot" means try again on the next
    heartbeat, not a blocker.
-2. When the Implementer reports `done`, dispatch `--role deslop`.
+2. When the Implementer reports `done`, use
+   `capstan-gate <feature> <id> deslop --commit <its Commit:> --skip-small`
+   to skip Deslop if the whole ticket changes fewer than 35 lines, adds no
+   files, and has no binary changes (D-030). If the gate records the skip, go
+   straight to Ticket QA. Otherwise dispatch `--role deslop`. Deslop uses
+   `low` thinking on models with thinking options.
 3. When Deslop reports `passed`, run
-   `capstan-gate <feature> <id> deslop --commit <its Commit:>`, then dispatch
-   `--role ticket-qa`. Dispatch keeps QA off the Implementer's model family.
+   `capstan-gate <feature> <id> deslop --commit <its Commit:>`. Once the gate
+   records a pass or skip, dispatch `--role ticket-qa`. Dispatch keeps QA off
+   the Implementer's model family. Record whether Deslop ran or was skipped.
 4. When QA reports `pass` at the commit Deslop passed, run
    `capstan-gate <feature> <id> qa --commit <its Commit:>`, then
    `capstan-merge <feature> <id> --tickets <tickets>`. Several wip commits need
@@ -86,7 +92,9 @@ For each ticket `capstan-plan` lists as available, without asking:
    round, dispatch a fresh Deslop. After a small one, a few lines fixing QA's
    findings with no new files or rewritten history, carry the last pass
    instead: `capstan-gate <feature> <id> deslop --commit <new tip>
-   --carried-from <commit Deslop passed>`. Note which you chose in your record.
+   --carried-from <commit Deslop passed>`. After a skip, run `--skip-small`
+   again on the new tip or dispatch Deslop if the whole ticket no longer
+   qualifies. Note which you chose in your record.
    Send the next round to the same QA agent. After a third failed round, stop
    the ticket and bring Alex the open findings.
 
