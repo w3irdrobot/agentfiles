@@ -1,0 +1,47 @@
+---
+# Container storage verification for the runtime role, in its own file so
+# tests/test_runtime_verify.py can run just these tasks.
+#
+# The storage sits on the data volume: a symlink the execution user owns to a
+# directory they own. A node without a data volume keeps a plain directory
+# there instead, so both layouts pass.
+
+- name: Check the container storage directory
+  ansible.builtin.stat:
+    path: "{{ keel_execution_user_home }}/.local/share/containers"
+    follow: false
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
+  register: keel_verify_runtime_containers_stat
+
+- name: Check what the container storage path resolves to
+  ansible.builtin.stat:
+    path: "{{ keel_execution_user_home }}/.local/share/containers"
+    follow: true
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
+  register: keel_verify_runtime_containers_target_stat
+
+- name: Assert the container storage path is a directory or a link to one
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_containers_stat.stat.exists
+      - keel_verify_runtime_containers_stat.stat.isdir
+        or keel_verify_runtime_containers_stat.stat.islnk
+      - keel_verify_runtime_containers_target_stat.stat.exists
+      - keel_verify_runtime_containers_target_stat.stat.isdir
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.local/share/containers is missing, or
+      it is not a directory or a symlink to one
+
+- name: Assert the container storage belongs to the execution user
+  ansible.builtin.assert:
+    that:
+      - keel_verify_runtime_containers_stat.stat.pw_name == keel_execution_user
+      - keel_verify_runtime_containers_stat.stat.gr_name == keel_execution_user
+      - keel_verify_runtime_containers_target_stat.stat.pw_name == keel_execution_user
+      - keel_verify_runtime_containers_target_stat.stat.gr_name == keel_execution_user
+    fail_msg: >-
+      {{ keel_execution_user_home }}/.local/share/containers and the
+      directory it points to must belong to
+      {{ keel_execution_user }}:{{ keel_execution_user }}

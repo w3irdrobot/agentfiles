@@ -374,18 +374,28 @@ tools: [codex]
         problems = self.validate(nodes={"Builder-1.yaml": node})
         self.assert_problem(problems, "Builder-1.yaml: name:", "lowercase")
 
+    def test_node_name_accepts_a_single_letter(self):
+        node = AWS_NODE.replace("name: builder-1", "name: a")
+        self.check(nodes={"a.yaml": node})
+
+    def test_node_name_rejects_a_single_digit(self):
+        node = AWS_NODE.replace("name: builder-1", "name: '1'")
+        problems = self.validate(nodes={"1.yaml": node})
+        self.assert_problem(
+            problems, "1.yaml: name:", "starting with a letter")
+
     def test_node_name_rejects_a_leading_digit(self):
         node = AWS_NODE.replace("name: builder-1", "name: 1builder")
         problems = self.validate(nodes={"1builder.yaml": node})
         self.assert_problem(
-            problems, "1builder.yaml: name:", "starting and ending")
+            problems, "1builder.yaml: name:", "starting with a letter")
 
     def test_node_name_rejects_a_trailing_hyphen(self):
         node = AWS_NODE.replace("name: builder-1", "name: builder-")
         problems = self.validate(nodes={"builder-.yaml": node})
         self.assert_problem(
-            problems, "builder-.yaml: name:", "starting and ending",
-            "got 'builder-'")
+            problems, "builder-.yaml: name:", "starting with a letter",
+            "ending with a letter or digit", "got 'builder-'")
 
     def test_node_name_rejects_underscores(self):
         node = AWS_NODE.replace("name: builder-1", "name: builder_1")
@@ -397,10 +407,48 @@ tools: [codex]
         problems = self.validate(nodes={"a" * 64 + ".yaml": node})
         self.assert_problem(problems, "name:", "63")
 
-    def test_node_name_accepts_63_characters(self):
-        name = "a" * 61 + "-1"
+    def test_node_name_accepts_maximum_kache_role_length(self):
+        # Fleet directory "fleet" is 5 chars: 5 + 1 + 52 + 6 = 64.
+        name = "a" * 50 + "-1"
         node = AWS_NODE.replace("name: builder-1", f"name: {name}")
         self.check(nodes={f"{name}.yaml": node})
+
+    def test_node_name_rejects_kache_role_over_64_characters(self):
+        # One more character: 5 + 1 + 53 + 6 = 65.
+        name = "a" * 51 + "-1"
+        node = AWS_NODE.replace("name: builder-1", f"name: {name}")
+        problems = self.validate(nodes={f"{name}.yaml": node})
+        self.assert_problem(
+            problems, f"{name}.yaml: name:",
+            "IAM role name", "${fleet}-${node}-kache", "64")
+        self.assertTrue(
+            all("instance profile" not in problem for problem in problems),
+            problems)
+
+    def test_node_name_fits_a_45_character_fleet_directory(self):
+        # 45 + 1 + 12 + 6 ("-kache") = 64, the IAM role-name limit.
+        self.dir = Path(self.temp.name) / ("f" * 45)
+        name = "n" * 12
+        node = AWS_NODE.replace("name: builder-1", f"name: {name}")
+        self.check(nodes={f"{name}.yaml": node})
+
+    def test_node_name_rejects_a_role_one_character_too_long(self):
+        # The same fleet directory: 45 + 1 + 13 + 6 = 65.
+        self.dir = Path(self.temp.name) / ("f" * 45)
+        name = "n" * 13
+        node = AWS_NODE.replace("name: builder-1", f"name: {name}")
+        problems = self.validate(nodes={f"{name}.yaml": node})
+        self.assert_problem(
+            problems, f"{name}.yaml: name:", "-kache", "at most 12")
+
+    def test_overlong_fleet_directory_leaves_no_room_for_node_name(self):
+        # 58 + 1 + 1 + 6 = 66, so even a one-letter node name is too long.
+        self.dir = Path(self.temp.name) / ("f" * 58)
+        node = AWS_NODE.replace("name: builder-1", "name: a")
+        problems = self.validate(nodes={"a.yaml": node})
+        self.assert_problem(
+            problems, "a.yaml: name:", "-kache",
+            "leaves no room for a node name")
 
     def test_duplicate_names_across_extensions(self):
         self.check_fails("more than one node file",
@@ -671,6 +719,10 @@ CLI_CASES = [
      {"a" * 64 + ".yaml": AWS_NODE.replace(
          "name: builder-1", "name: " + "a" * 64)},
      None, ["name", "63"], []),
+    ("node name whose kache role exceeds 64 characters", FLEET,
+     {"a" * 52 + ".yaml": AWS_NODE.replace(
+         "name: builder-1", "name: " + "a" * 52)},
+     "a" * 52 + ".yaml", ["name", "-kache", "64"], []),
     ("node has an unknown key", FLEET,
      {"builder-1.yaml": AWS_NODE + "bogus: true\n"},
      "builder-1.yaml", ["bogus"], []),

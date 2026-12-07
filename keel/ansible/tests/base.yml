@@ -17,7 +17,7 @@
     keel_planted_login_log_path: /tmp/keel-tailscale-login.log
     keel_planted_login_log_link: "https://evil.example/planted-link\n"
   pre_tasks:
-    - name: Plant a fake login log at the old fixed path
+    - name: Plant a fake login log at the predictable /tmp path
       ansible.builtin.copy:
         dest: "{{ keel_planted_login_log_path }}"
         content: "{{ keel_planted_login_log_link }}"

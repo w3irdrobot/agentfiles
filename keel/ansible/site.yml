@@ -10,9 +10,8 @@
   gather_facts: true
   become: true
   tasks:
-    # The roles are written for Fedora (dnf, locked passwords, SELinux); a
-    # wrong OS used to fail deep inside the run, after some tasks had
-    # already touched the host.
+    # The roles are written for Fedora (dnf, locked passwords, SELinux); fail
+    # before any role runs so an unsupported OS is never half-configured.
     - name: Assert this host runs Fedora
       ansible.builtin.assert:
         that:

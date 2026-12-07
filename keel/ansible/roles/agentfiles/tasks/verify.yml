@@ -7,6 +7,8 @@
 - name: Check the agentfiles checkout exists
   ansible.builtin.stat:
     path: "{{ keel_agentfiles_checkout }}/.git"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_agentfiles_verify_checkout
 
 - name: Assert the agentfiles checkout exists
@@ -119,6 +121,8 @@
 - name: Check node.md exists
   ansible.builtin.stat:
     path: "{{ keel_agentfiles_node_md }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_agentfiles_verify_node_md
 
 - name: Assert node.md exists
@@ -131,6 +135,8 @@
 - name: Read node.md
   ansible.builtin.slurp:
     src: "{{ keel_agentfiles_node_md }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_agentfiles_verify_node_md_raw
 
 - name: Check the rendered node guidance
@@ -153,6 +159,8 @@
 - name: Check the pull timer units and wrapper
   ansible.builtin.stat:
     path: "{{ item }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
   loop:
     - "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.timer"
     - "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.service"

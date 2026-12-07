@@ -60,23 +60,8 @@
       {{ keel_execution_user }} has no subordinate GID range in /etc/subgid;
       rootless Podman cannot run without one
 
-- name: Check the container storage directory
-  ansible.builtin.stat:
-    path: "{{ keel_execution_user_home }}/.local/share/containers"
-  become: "{{ keel_runtime_become }}"
-  become_user: "{{ keel_execution_user }}"
-  register: keel_verify_runtime_containers_stat
-
-- name: Assert the container storage directory belongs to the execution user
-  ansible.builtin.assert:
-    that:
-      - keel_verify_runtime_containers_stat.stat.exists
-      - keel_verify_runtime_containers_stat.stat.isdir
-      - keel_verify_runtime_containers_stat.stat.pw_name == keel_execution_user
-      - keel_verify_runtime_containers_stat.stat.gr_name == keel_execution_user
-    fail_msg: >-
-      {{ keel_execution_user_home }}/.local/share/containers is missing or
-      not owned by {{ keel_execution_user }}:{{ keel_execution_user }}
+- name: Verify the container storage directory
+  ansible.builtin.import_tasks: verify_containers.yml
 
 - name: Check rootless Podman runs as the execution user
   ansible.builtin.command:

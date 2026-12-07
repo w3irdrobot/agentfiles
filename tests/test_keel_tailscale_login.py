@@ -20,8 +20,8 @@ REPO = Path(__file__).resolve().parents[1]
 ROLES = REPO / "keel/ansible/roles"
 LOGIN_URL = "https://login.tailscale.com/a/keel-test-link"
 
-# The predictable log path the login once wrote to, and the decoy link the
-# tests plant there.
+# A predictable /tmp log path the login must never read or write, and the
+# decoy link the tests plant there.
 FIXED_LOG_PATH = Path("/tmp/keel-tailscale-login.log")
 PLANTED_LINK = "https://evil.example/planted-link\n"
 
@@ -201,7 +201,7 @@ class TailscaleLoginTest(unittest.TestCase):
         self.assertIn("changed=0", result.stdout)
 
     def test_a_planted_fixed_log_path_has_no_effect(self):
-        # A fake link at the old predictable path must not reach the output;
+        # A fake link at a predictable /tmp path must not reach the output;
         # the role logs into a fresh, private directory instead.
         self.plant_fixed_login_log()
 
@@ -215,7 +215,7 @@ class TailscaleLoginTest(unittest.TestCase):
                          "the role must not touch the planted file")
 
     def plant_fixed_login_log(self):
-        """Put a decoy link at the old fixed path, restoring it after."""
+        """Put a decoy link at the predictable /tmp path, restoring it after."""
         try:
             previous = (FIXED_LOG_PATH.read_bytes()
                         if FIXED_LOG_PATH.exists() else None)

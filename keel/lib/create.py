@@ -245,8 +245,8 @@ def write_root(fleet_dir):
         files.extend((".gitignore", "variables.tf", ROOT_FILE))
 
     nodes = _read_node_files(fleet_dir)
-    # Roots generated before the AWS provider moved into aws.tf declare it
-    # inline in main.tf; adding aws.tf on top would declare it twice.
+    # Existing roots that declare provider "aws" inline in main.tf must not
+    # also get aws.tf, which would declare the provider twice.
     legacy_aws = main.is_file() and 'provider "aws" {' in main.read_text(encoding="utf-8")
     if _provider_nodes(nodes, "aws") and not legacy_aws:
         files.append("aws.tf")

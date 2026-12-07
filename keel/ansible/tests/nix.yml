@@ -5,7 +5,7 @@
 # after the idempotence pass with the same variables from nix.vars.yml.
 #
 # Agents run arbitrary code as the execution user, so the scenario plants a
-# symlink at the old fixed staging path in /tmp, pointing at a directory
+# symlink at a guessable staging path in /tmp, pointing at a directory
 # with a sentinel file: the role must never follow it. The before/after
 # stats prove the target's content and mode survive the role untouched.
 - name: Apply the nix role
@@ -39,7 +39,7 @@
         checksum_algorithm: sha256
       register: keel_nix_target_before
 
-    - name: Plant a symlink at the old staging path
+    - name: Plant a symlink at a guessable staging path
       ansible.builtin.file:
         src: /tmp/keel-nix-target
         dest: /tmp/keel-nix-staging

@@ -36,10 +36,15 @@ PROXMOX_VM_ID_MAX = 999999999
 # whitespace, and no leading dash git would read as an option.
 AGENTFILES_REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
 # Node names every provider and hostname accepts: lowercase letters,
-# digits, and hyphens, starting and ending with a letter or digit, at
-# most 63 characters — the shape of a DNS label, which is the narrowest
-# of AWS resource names, Proxmox VM names, and hostnames.
-NODE_NAME = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]")
+# digits, and hyphens, at most 63 characters, starting with a letter and
+# ending with a letter or digit unless the name is that single letter —
+# the shape of a DNS label, the narrowest of AWS resource names, Proxmox
+# VM names, and hostnames.
+NODE_NAME = re.compile(r"[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?")
+# AWS IAM role names are capped at 64 characters; aws-node names the node's
+# role `${fleet}-${node}-kache` (keel/tofu/modules/aws-node/main.tf).
+AWS_IAM_ROLE_NAME_MAX = 64
+KACHE_ROLE_SUFFIX = "-kache"
 # S3 bucket names: 3-63 characters of lowercase letters, digits, dots,
 # and hyphens, starting and ending with a letter or digit. Anything else —
 # including a glob — is not a bucket Keel would ever mean.
@@ -594,7 +599,36 @@ def _check_fleet(fleet_path, problems):
     return data, {key: defaults[key] for key in DEFAULTABLE_KEYS if key in defaults}
 
 
-def _check_node(node_path, file_stem, defaults, problems, fleet_git=None):
+def _fleet_name(fleet_dir):
+    """The fleet prefix tofu gets, taken from the directory name."""
+    path = Path(fleet_dir)
+    # `.` and `..` mean the directory the command ran in.
+    if path.name in {"", ".", ".."}:
+        path = path.resolve()
+    return path.name
+
+
+def _check_kache_role_length(fleet_name, node_name, file, problems):
+    """Catch a fleet and node pair whose AWS Kache role name is too long."""
+    role_name = f"{fleet_name}-{node_name}{KACHE_ROLE_SUFFIX}"
+    if len(role_name) <= AWS_IAM_ROLE_NAME_MAX:
+        return
+    # The separators and suffix are fixed, so only the node name can shrink.
+    room = AWS_IAM_ROLE_NAME_MAX - len(fleet_name) - 1 - len(KACHE_ROLE_SUFFIX)
+    if room < 1:
+        room_detail = "the fleet directory name leaves no room for a node name"
+    else:
+        room_detail = f"at most {room} characters are left for a node name"
+    problems.append(
+        f"{file}: name: AWS caps the IAM role name "
+        f"`${{fleet}}-${{node}}{KACHE_ROLE_SUFFIX}` at "
+        f"{AWS_IAM_ROLE_NAME_MAX} characters, and fleet "
+        f"{_describe(fleet_name)} plus this node name comes to "
+        f"{len(role_name)}; {room_detail}")
+
+
+def _check_node(node_path, file_stem, defaults, problems, fleet_name,
+                fleet_git=None):
     raw = _load_yaml(node_path, problems)
     if raw is None:
         return None
@@ -615,12 +649,15 @@ def _check_node(node_path, file_stem, defaults, problems, fleet_git=None):
     elif not NODE_NAME.fullmatch(name):
         problems.append(
             f"{file}: name: expected lowercase letters, digits, and "
-            "hyphens, starting and ending with a letter or digit, at most "
-            "63 characters — the narrowest of every provider's and a "
-            f"hostname's rules, got {_describe(name)}")
-    elif name != file_stem:
-        problems.append(f"{file}: name: {_describe(name)} does not match the file name "
-                        f"{_describe(file_stem)}")
+            "hyphens, starting with a letter and ending with a letter or "
+            "digit, at most 63 characters — the narrowest of every "
+            f"provider's and a hostname's rules, got {_describe(name)}")
+    else:
+        if name != file_stem:
+            problems.append(
+                f"{file}: name: {_describe(name)} does not match the file name "
+                f"{_describe(file_stem)}")
+        _check_kache_role_length(fleet_name, name, file, problems)
 
     provider = raw.get("provider")
     if not isinstance(provider, str) or provider not in PROVIDERS:
@@ -685,12 +722,13 @@ def validate_fleet_dir(fleet_dir):
     else:
         problems.append(f"{nodes_dir}: no such directory")
 
+    fleet_name = _fleet_name(fleet_dir)
     fleet_git = settings["git"] if isinstance(settings.get("git"), dict) else {}
     names = {}
     has_proxmox = False
     for node_path in node_files:
         raw = _check_node(node_path, node_path.stem, defaults, problems,
-                          fleet_git=fleet_git)
+                          fleet_name=fleet_name, fleet_git=fleet_git)
         if raw is None:
             continue
         has_proxmox |= raw.get("provider") == "proxmox"

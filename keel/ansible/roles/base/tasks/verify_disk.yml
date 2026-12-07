@@ -190,14 +190,16 @@
     loop_var: owner_check
     label: "{{ owner_check.subvolume.path }}"
 
-# The home paths must be symlinks the execution user owns, pointing at
-# their mounts: a real directory there means a node configured before the
-# mounts moved out of the home, and a missing link means an agent's
-# ~/projects is not the subvolume at all.
+# Each home path must be a symlink the execution user owns, pointing at
+# its mount under /srv/agent-data: a real directory or a missing link
+# means the user's workspace is on the root filesystem instead of the
+# subvolume.
 - name: Check the home paths are symlinks to their mounts
   ansible.builtin.stat:
     path: "{{ subvolume.home }}"
     follow: false
+  become: "{{ keel_base_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_home_links
   loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
   loop_control:
@@ -222,8 +224,7 @@
 # fstab is what root's boot reads. No mount point in it may sit under the
 # execution user's home: the user owns every component of such a path, and
 # systemd's fstab generator follows symlinks, so a renamed parent directory
-# could redirect the mount onto a system path. This also catches entries a
-# node configured before the mounts moved still carries.
+# could redirect the mount onto a system path.
 - name: Read the fstab
   ansible.builtin.slurp:
     src: "{{ keel_fstab }}"
