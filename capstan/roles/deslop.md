@@ -9,11 +9,16 @@ comments, docs, and commit messages.
   `git merge-base HEAD origin/feat/<feature>` (or `origin/<default branch>` if
   no feature branch exists yet).
 - Fix what you find, in place. Keep behavior the same: a cleanup that needs a
-  behavior change goes in your report instead. Run the tests the ticket names
-  after your edits, and say which ones.
+  behavior change goes in your report instead. Run the project's formatter and
+  linter first and let them fix what they can. After your edits, run only the
+  quick checks (formatter, linter, unit tests) and say which ones. Don't run
+  integration, container, or end-to-end tests; QA runs those.
+- Work fast. You're tidying code, tests, and docs, and pulling out an obvious
+  abstraction where it helps, not re-deriving the design.
 - Don't rework the design or widen the scope. Readability, not correctness, is
   your job; QA comes after you.
-- Commit your edits. If the ticket sets `preserve_commits: true`, fold each edit
+- Commit your edits on top. Rewrite history only when the ticket sets
+  `preserve_commits: true` or Hamster's notes ask for it; then fold each edit
   into the commit it belongs to (`git commit --fixup`, then
   `git -c sequence.editor=: rebase -i --autosquash <merge-base>`). Push with
   `--force-with-lease` if you rewrote history.

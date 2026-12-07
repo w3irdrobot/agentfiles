@@ -124,8 +124,26 @@ and move tickets along". Record its ID. Delete it with `delete_heartbeat` only
 when nothing of yours is running or waiting to start, such as while you wait on
 Alex or once the PR is open, so an idle Hamster costs nothing.
 
-On each tick, look for a worker that has sat busy far longer than its peers or
-gone idle without a report; nudge it once, then treat it as blocked.
+On each tick, look for a worker that has gone idle without a report; nudge it
+once, then treat it as blocked.
+
+### Time budgets
+
+A small change shouldn't take hours. Unless a ticket says otherwise, a role
+gets about this long per round: Implementer or Fixer 45 minutes, Deslop 15,
+Ticket QA 30, Cross-OS QA 30. When a worker runs past its budget, read its
+activity and step in with `send_agent_prompt`:
+
+- Repeating a slow test after a small fix, or rerunning one that already passed
+  on the same code: tell it to stop, push what it has, and list in its report
+  what it didn't rerun. QA covers the rest.
+- Running slow or end-to-end tests the ticket doesn't name: tell it to drop
+  them.
+- Stuck on one problem: ask for its report as `blocked`, with what it tried.
+
+Write each intervention in `<state>/hamster.md`. Your notes to a worker can
+narrow its checks up front too: name the slow checks QA must run and say the
+rest are out.
 
 ## Feature checks
 
@@ -137,6 +155,9 @@ Dispatch refuses these until every ticket in your working copy is `done` (or
 1. Dispatch `qa-linux` and `qa-macos` together:
    `capstan-dispatch <feature> qa-<os> --role cross-os-qa --tickets <tickets>`.
    Each gets a workspace on that OS branched from `origin/feat/<feature>`.
+   This is where the project's end-to-end suite runs, once per feature: name it
+   in the notes for the OS it targets. A rerun after a fix repeats only the
+   end-to-end tests that cover what the fix changed.
 2. A `fail` that looks specific to that OS gets a Fixer in the same workspace,
    with the report as notes:
    `capstan-dispatch <feature> qa-<os> --role fixer --tickets <tickets> --notes <report>`.
@@ -147,12 +168,14 @@ Dispatch refuses these until every ticket in your working copy is `done` (or
    plan: draft the fix ticket and bring it to Alex. So does an OS-specific
    failure on a host whose Git credentials can't push to this repo: dispatch
    refuses a Fixer there and says so.
-4. Every OS needs a `pass` whose `Commit:` is the current
-   `origin/feat/<feature>` tip, after `git fetch origin`. A pass on a Fixer's
-   wip commit, or from before another OS's fix merged, doesn't count, even with
-   the same files: builds can read Git metadata. Rerun that OS as `qa-<os>-2`
-   (then `-3`), which gets a fresh workspace off the new tip and goes through
-   the same loop.
+4. Every OS needs a `pass` on the code at the current
+   `origin/feat/<feature>` tip, after `git fetch origin`. Merging a Fixer's
+   commit makes a new commit, so compare trees: when
+   `git rev-parse <passed commit>^{tree} origin/feat/<feature>^{tree}` prints
+   the same hash twice, the pass covers the tip; record both commits in your
+   record. Otherwise, as when another OS's fix merged after the pass, rerun that
+   OS as `qa-<os>-2` (then `-3`), which gets a fresh workspace off the new tip
+   and goes through the same loop.
 5. Once every OS passes on the current tip,
    `capstan-dispatch <feature> final-review --role final-reviewer --tickets <tickets>`.
    Dispatch keeps it off the families that implemented the most tickets. A
@@ -178,6 +201,7 @@ Dispatch refuses these until every ticket in your working copy is `done` (or
 ## Keep it light
 
 Don't read diffs or rerun workers' checks yourself; that's what QA and the Final
-Reviewer are for. Your context should hold reports, gates, and decisions. If the
+Reviewer are for. Reading a worker's activity to keep it inside its budget is
+part of your job. Your context should hold reports, gates, and decisions. If the
 session grows long, write `<state>/hamster.md` and ask Alex to start a fresh
 Hamster from it.

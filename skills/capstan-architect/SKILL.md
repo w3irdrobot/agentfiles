@@ -54,7 +54,10 @@ and its field rules.
   review-only tickets so they don't hold a build slot.
 - Write acceptance criteria a QA agent from another model family can check
   against a file, a test, or a command. Name the real commands when you know
-  them, and the real inputs and sizes worth testing.
+  them. Most criteria should be provable by quick unit tests or integration
+  tests that mock outside systems. Name a slow or end-to-end check only when
+  nothing quicker proves the criterion, since QA runs exactly the slow checks
+  you name.
 - Put everything a worker needs in the ticket or link it: likely files, the
   decisions that apply, what's out of scope. A worker can't ask you.
 - Put anything only Alex can supply, such as a secret, an account, or a

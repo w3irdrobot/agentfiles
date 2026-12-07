@@ -58,11 +58,16 @@
 
 ## Testing and review
 
-- Before calling something tested, run the real pinned tool at least once on
-  input of the real size and shape. A fake of an external tool tests our
-  arguments, not the tool's limits; list what it did not cover.
-- Tests should push real producer output through real consumers. Hand-built
-  look-alike fixtures can pass while the real consumer breaks.
+- Most tests should be quick unit tests. Integration tests may use mocks or
+  stubs for outside systems such as databases, cloud APIs, or VMs. Keep the
+  end-to-end suite small and run it only when a change touches the boundary it
+  covers, not after every edit.
+- A mock only shows that our code calls the outside system the way we expect.
+  It doesn't show the system behaves the way the mock assumes. When a change
+  depends on that behavior, check it once against the real thing (one e2e run
+  or a manual check), and say what the mocks didn't cover.
+- Where a test needs another component's output, generate it from the real
+  producer rather than writing a look-alike by hand.
 - Weigh an edge case with two questions: can it happen with our real inputs, and
   if it did, would something bad be accepted or would it just fail? Fix the cases
   where the wrong thing is accepted. A fail-closed crash on input we will never

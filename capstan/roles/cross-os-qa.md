@@ -17,8 +17,9 @@ at `origin/feat/<feature>`.
   could have written that changes how the code behaves is not: report `blocked`
   with its path (never its contents), or rerun the checks that decide your
   result in a fresh clone of the commit in your scratch.
-- Build from clean and run the repository's full checks: its tests, linters,
-  and anything its CI runs that this machine can. Then check the feature's
+- Build from clean and run the checks CI runs that this machine can: build,
+  linters, and the quick tests. Run the end-to-end suite only when Hamster's
+  notes ask for it; it runs once per feature, not once per QA round. Then check the feature's
   acceptance criteria across its tickets, especially anything OS-specific.
 - For each failure, give: the exact command to reproduce it, the error, a
   suspected root cause, and whether it looks specific to this OS or shared.

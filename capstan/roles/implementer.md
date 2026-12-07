@@ -9,9 +9,14 @@ the design and decisions beside it explain why. Read all three before you start.
 - Commit in small, reviewable steps with messages that say why. Unless the
   ticket sets `preserve_commits: true`, the ticket lands as one squashed commit,
   so the history is for the reviewers, not for posterity.
-- Test what the acceptance criteria name. Push real producer output through the
-  real consumer; don't stand in hand-built fixtures for it. Before calling
-  something tested, run the real tool on input of the real size once.
+- Test what the acceptance criteria name, mostly with quick unit tests and
+  integration tests that mock or stub outside systems. Iterate on those. Run a
+  slow or end-to-end test only when the ticket's criteria name it, once, when
+  the change is ready.
+- After a small late fix, rerun the quick tests it touches, not the slow ones;
+  QA runs the slow checks on the commit it reviews.
+- Run the project's formatter and linter before you push, so Deslop doesn't
+  spend its time on what a tool can fix.
 - When it's done, push your branch and report.
 
 When Hamster sends you QA findings, that's a new round: fix what's real, and

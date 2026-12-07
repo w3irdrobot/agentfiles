@@ -49,13 +49,12 @@ roles:
     - maple/inkling-2-small
     - maple/glm-5-3
   fixer: *builders
+  # Readability cleanup on top of the formatter and linter: fast models only.
   deslop:
-    - claude/claude-sonnet-5-5
     - codex/gpt-6-luna
     - maple/ergo
     - maple/glm-5-3-flash
     - maple/deepseek-v4-1-flash
-    - maple/inkling-2-small
   ticket-qa: &qa
     - claude/claude-opus-5-5
     - codex/gpt-6.2-sol
