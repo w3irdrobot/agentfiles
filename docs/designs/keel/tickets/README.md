@@ -27,3 +27,4 @@ only.
 15. [015 — Final review hardening](015-hardening.md) — planned; depends on 005, 007, 013, 014.
 16. [016 — Second final review fixes](016-review-fixes.md) — planned; depends on 015.
 17. [017 — Data mounts outside the home, and input checks](017-mounts-and-input-checks.md) — planned; depends on 016.
+18. [018 — Verify after the mount move](018-verify-after-mount-move.md) — planned; depends on 017.
