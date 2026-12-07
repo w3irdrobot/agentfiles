@@ -657,14 +657,21 @@ def gate(argv):
     parser.add_argument("feature")
     parser.add_argument("ticket")
     parser.add_argument("gate", choices=("deslop", "qa"))
-    parser.add_argument("--commit", required=True, help="the commit the worker reported passing")
-    parser.add_argument("--carried-from", metavar="COMMIT",
-                        help="deslop only: carry the pass recorded at COMMIT to --commit, "
-                        "for a small fix round (D-024)")
+    parser.add_argument("--commit", required=True, help="the approved or skipped wip tip on origin")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--carried-from", metavar="COMMIT",
+                      help="Deslop only: carry the pass recorded at COMMIT to --commit "
+                      "for a small fix round (D-024)")
+    mode.add_argument("--skip-small", action="store_true",
+                      help=f"Deslop only: skip for fewer than {gitops.DESLOP_SKIP_LIMIT} "
+                      "changed lines and no added files")
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     args = parser.parse_args(argv)
-    if args.carried_from and args.gate != "deslop":
-        parser.error("--carried-from is only for the deslop gate")
+    if args.gate != "deslop":
+        if args.carried_from:
+            parser.error("--carried-from is only for the deslop gate")
+        if args.skip_small:
+            parser.error("--skip-small is only for the deslop gate")
 
     gitops.check_name("feature", args.feature)
     gitops.check_name("ticket id", args.ticket)
@@ -681,26 +688,40 @@ def gate(argv):
         raise fleet.FleetError(f"origin's {wip} is at {tips[0]}, not the passed "
                                f"{args.commit}; the pass doesn't cover what was pushed")
 
-    if args.carried_from:
-        # Fetched by name, so the ancestry check sees exactly what origin has.
+    if args.carried_from or args.skip_small:
+        # Make the origin commit available for the ancestry or diff check.
         gitops.git(repo, "fetch", "--quiet", "origin",
                    f"+{wip}:refs/remotes/origin/wip/{args.feature}/{args.ticket}")
-        if gitops.git(repo, "merge-base", "--is-ancestor", args.carried_from, args.commit,
-                      check=False).returncode != 0:
+    if args.carried_from:
+        ancestry = gitops.git(repo, "merge-base", "--is-ancestor",
+                              args.carried_from, args.commit, check=False)
+        if ancestry.returncode != 0:
             raise fleet.FleetError(f"{args.carried_from} isn't an ancestor of {args.commit}; "
                                    "a rewritten branch needs a fresh Deslop pass")
+
+    if args.skip_small:
+        lines = gitops.check_deslop_skip(repo, args.feature, args.commit)
 
     with state_lock("dispatch"):
         state = fleet.load_ticket_state(key, args.feature, args.ticket)
         if args.carried_from:
+            if state.get("deslop_skipped", {}).get("commit") == args.carried_from:
+                raise fleet.FleetError("a Deslop skip cannot be carried; "
+                                       "rerun --skip-small or get a Deslop pass")
             if state.get("deslop_passed") != args.carried_from:
                 raise fleet.FleetError(f"Deslop's recorded pass is {state.get('deslop_passed')}, "
                                        f"not {args.carried_from}; nothing to carry")
             state.setdefault("deslop_carried", []).append(
                 {"from": args.carried_from, "to": args.commit})
+        if args.skip_small:
+            state["deslop_skipped"] = {"commit": args.commit, "lines": lines}
+        elif args.gate == "deslop":
+            state.pop("deslop_skipped", None)
         state[f"{args.gate}_passed"] = args.commit
         fleet.save_ticket_state(key, args.feature, args.ticket, state)
     how = f"carried from {args.carried_from} to" if args.carried_from else "passed at"
+    if args.skip_small:
+        how = f"skipped ({lines} changed lines) at"
     print(f"capstan-gate: {args.gate} {how} {args.commit} for {args.feature} {args.ticket}")
     return 0
 

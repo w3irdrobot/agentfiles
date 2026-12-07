@@ -1,5 +1,7 @@
 """capstan-merge against real Git: a throwaway clone with a local bare origin."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import os
 from pathlib import Path
 import sys
@@ -9,6 +11,7 @@ from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
+import cli  # noqa: E402
 import gitops  # noqa: E402
 
 
@@ -23,6 +26,10 @@ ISOLATED_GIT = {
 
 
 class MergeTests(unittest.TestCase):
+    REMOTE_URL = "https://example.invalid/test/repo.git"
+    REPO_KEY = "example.invalid/test/repo"
+    WIP = "wip/f/001"
+
     def setUp(self):
         patcher = mock.patch.dict(os.environ, ISOLATED_GIT)
         patcher.start()
@@ -33,6 +40,11 @@ class MergeTests(unittest.TestCase):
         origin, self.repo = f"{scratch.name}/origin.git", f"{scratch.name}/repo"
         gitops.git(scratch.name, "init", "--quiet", "--bare", "-b", "master", origin)
         gitops.git(scratch.name, "clone", "--quiet", origin, self.repo)
+        gitops.git(self.repo, "remote", "set-url", "origin", self.REMOTE_URL)
+        gitops.git(self.repo, "config", f"url.{origin}.insteadOf", self.REMOTE_URL)
+        state = mock.patch.object(cli.fleet, "STATE_ROOT", Path(scratch.name, "state"))
+        state.start()
+        self.addCleanup(state.stop)
         self.commit("master", "notes.txt", "base\n")
         gitops.git(self.repo, "push", "--quiet", "origin", "master")
         gitops.git(self.repo, "remote", "set-head", "origin", "--auto")
@@ -63,6 +75,84 @@ class MergeTests(unittest.TestCase):
 
         return gitops.merge_ticket(self.repo, "f", "001", qa_commit=approved,
                                    deslop_commit=approved, guard=guard, **options)
+
+    def gate(self, *options, gate="deslop", commit=None):
+        tip = commit or self.remote_ref(self.WIP)
+        with redirect_stdout(io.StringIO()) as output:
+            cli.gate(["f", "001", gate, "--repo", self.repo, "--commit", tip, *options])
+        return output.getvalue()
+
+    def ticket_state(self):
+        return cli.fleet.load_ticket_state(self.REPO_KEY, "f", "001")
+
+    def test_skips_34_lines_against_the_feature_merge_base_and_merges(self):
+        self.push_branch("feat/f", "master", ("feature.txt", "feature side\n" * 35))
+        self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n" * 33))
+        tip = self.remote_ref(self.WIP)
+
+        self.assertIn("skipped (34 changed lines)", self.gate("--skip-small"))
+        self.assertEqual(self.ticket_state(), {
+            "deslop_passed": tip, "deslop_skipped": {"commit": tip, "lines": 34},
+        })
+        self.gate(gate="qa")
+
+        tickets = Path(__file__).resolve().parents[1] / "docs/designs/capstan/tickets"
+        with mock.patch.object(cli, "guard_range"), redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.merge(["f", "001", "--repo", self.repo,
+                                        "--tickets", str(tickets)]), 0)
+        self.assertEqual(self.ticket_state()["merged"]["tip"], tip)
+        self.assertIsNone(self.remote_ref(self.WIP))
+
+    def test_skip_refuses_35_lines_on_the_default_branch(self):
+        self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n" * 34))
+
+        with self.assertRaisesRegex(gitops.GitError, "found 35 changed lines"):
+            self.gate("--skip-small")
+        self.assertEqual(self.ticket_state(), {})
+
+    def test_skip_refuses_an_added_file_even_under_the_limit(self):
+        self.push_branch(self.WIP, "master", ("new file.txt", "one\ntwo\nthree\n"))
+
+        with self.assertRaisesRegex(gitops.GitError, r"(?s)found 3 changed lines.*new file\.txt"):
+            self.gate("--skip-small")
+        self.assertEqual(self.ticket_state(), {})
+
+    def test_skip_refuses_a_binary_change(self):
+        self.commit("master", "binary", "before\0")
+        gitops.git(self.repo, "push", "--quiet", "origin", "master")
+        self.push_branch(self.WIP, "master", ("binary", "after\0"))
+
+        with self.assertRaisesRegex(gitops.GitError, "found 35 changed lines"):
+            self.gate("--skip-small")
+
+    def test_skip_refuses_a_stale_commit(self):
+        self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n"))
+        old = self.remote_ref("master")
+
+        with self.assertRaisesRegex(cli.fleet.FleetError, "doesn't cover what was pushed"):
+            self.gate("--skip-small", commit=old)
+        self.assertEqual(self.ticket_state(), {})
+
+    def test_skip_and_carry_are_mutually_exclusive(self):
+        commit = self.remote_ref("master")
+        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            self.gate("--skip-small", "--carried-from", commit, commit=commit)
+        self.assertIn("not allowed with argument", error.getvalue())
+
+    def test_skip_is_deslop_only(self):
+        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            self.gate("--skip-small", gate="qa", commit=self.remote_ref("master"))
+        self.assertIn("--skip-small is only for the deslop gate", error.getvalue())
+
+    def test_skip_cannot_be_carried_past_the_limit(self):
+        self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n" * 33))
+        old = self.remote_ref(self.WIP)
+        self.gate("--skip-small")
+        self.push_branch(self.WIP, self.WIP, ("notes.txt", "ticket side\n" * 34))
+
+        with self.assertRaisesRegex(cli.fleet.FleetError, "skip cannot be carried"):
+            self.gate("--carried-from", old)
+        self.assertEqual(self.ticket_state()["deslop_passed"], old)
 
     def test_conflict_aborts_and_leaves_everything_as_it_was(self):
         self.push_branch("feat/f", "master", ("notes.txt", "feature side\n"))
