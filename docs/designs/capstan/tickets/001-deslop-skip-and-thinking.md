@@ -103,19 +103,4 @@ does. No fleet hosts, Paseo daemons, or end-to-end runs are needed. Run
 
 ## Results
 
-- `python3 -m unittest discover -s tests -p 'test_capstan_*.py'` passed
-  61 tests in 3.052s. The pinned Capstan Python passed the same 61 tests
-  in 2.647s. Local bare Git tests covered skip boundaries, rejected inputs,
-  and merge with QA approval at the skipped tip.
-- `capstan/bin/capstan-gate --help` showed `--skip-small` and its mutual
-  exclusion with `--carried-from`. `git diff --check` passed.
-- Paseo's local model catalog listed these thinking option IDs for Deslop:
-
-  | Model | Thinking option IDs |
-  | --- | --- |
-  | `codex/gpt-6-luna` | `low`, `medium`, `high`, `xhigh`, `max` |
-  | `maple/ergo` | None |
-  | `maple/glm-5-3-flash` | `low`, `high`, `max` |
-  | `maple/deepseek-v4-1-flash` | `off`, `low`, `high`, `xhigh`, `max` |
-
-Validation was local. Fleet launches and end-to-end runs were outside scope.
+Not started.
