@@ -277,7 +277,7 @@ class ConfigureTest(FleetRolesTest):
         self.assertEqual(code, 0)
         host = captured["inventory"]["all"]["hosts"]["aws-1"]
         self.assertEqual(host["ansible_host"], "203.0.113.10")
-        self.assertEqual(host["ansible_user"], "w3irdrobot")
+        self.assertEqual(host["ansible_user"], "root")
         # The volume ID, not a device path: the base role resolves it on the
         # node, where the attachment name does not exist.
         self.assertEqual(captured["vars"]["keel_data_device"], "")

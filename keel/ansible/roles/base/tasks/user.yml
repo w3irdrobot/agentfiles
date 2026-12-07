@@ -17,6 +17,14 @@
   when: "'wheel' in keel_user_groups.stdout.split()"
   changed_when: true
 
+- name: Remove the execution user's legacy cloud-init sudo grant
+  ansible.builtin.lineinfile:
+    path: /etc/sudoers.d/90-cloud-init-users
+    line: "{{ keel_execution_user }} ALL=(ALL) NOPASSWD:ALL"
+    state: absent
+    validate: visudo -cf %s
+  when: keel_provider | default('adopt') in ['aws', 'proxmox']
+
 - name: Authorize the fleet's root SSH key
   ansible.posix.authorized_key:
     user: root

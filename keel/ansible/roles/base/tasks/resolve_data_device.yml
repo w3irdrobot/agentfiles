@@ -1,0 +1,15 @@
+---
+# The disk and verify tasks work on keel_resolved_data_device: the by-id
+# link an AWS node's volume resolved to, or the device keel-configure was
+# given. It has to be a fact of its own because extra vars outrank set_fact,
+# and keel-configure always passes keel_data_device — empty for a created
+# node, whose volume ID names the device instead.
+
+- name: Resolve the EBS data volume to its device
+  ansible.builtin.import_tasks: data_volume.yml
+  when: keel_data_volume_id | length > 0
+
+- name: Use the configured device path when there is no EBS volume
+  ansible.builtin.set_fact:
+    keel_resolved_data_device: "{{ keel_data_device }}"
+  when: keel_data_volume_id | length == 0

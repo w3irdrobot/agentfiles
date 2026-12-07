@@ -5,7 +5,8 @@ secrets:
   - state-passphrase
   - proxmox-api-token
   - github-token
-  - cache-credentials
+  - kache-s3-access-key
+  - kache-s3-secret-key
 proxmox:
   endpoint: https://pve.example.com:8006
 ssh_keys:

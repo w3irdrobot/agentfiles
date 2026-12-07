@@ -7,14 +7,14 @@ keel_execution_user_home: "/home/{{ keel_execution_user }}"
 # Data volume to format and mount. Empty skips the whole disk setup, which
 # is what adopt nodes pass when they have no spare device. The disk tasks
 # run on keel_resolved_data_device — this device, or the by-id link an AWS
-# node's keel_data_volume_id resolved to. That fact is deliberately not
-# defaulted here: falling back to this variable needs it undefined.
+# node's keel_data_volume_id resolved to — which resolve_data_device.yml
+# sets and nothing defaults here.
 keel_data_device: ""
 
 # An AWS node's data volume by EBS ID instead of device path: Nitro guests
 # see the volume as an NVMe device whose name depends on enumeration order,
 # so data_volume.yml resolves the ID to the stable /dev/disk/by-id link and
-# points keel_data_device at it. Empty on every other kind of node.
+# sets keel_resolved_data_device to it. Empty on every other kind of node.
 keel_data_volume_id: ""
 
 # Where udev's persistent-storage rules link block devices by ID. The role

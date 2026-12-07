@@ -137,11 +137,8 @@ def node_connection(node, *, command):
     """How to reach the node without unlocking secrets. Returns (host, user).
 
     Adopted machines use their file's address. Created nodes are reached
-    over the tailnet (D-009); their OpenTofu output needs the fleet's
-    secrets, so bootstrap-phase addressing is keel-configure's job. The
-    command names itself in errors, so it is required — a caller that
-    forgets it cannot tell the operator to run keel-configure from inside
-    keel-configure.
+    over the tailnet (D-009); finding their bootstrap address requires
+    the fleet's secrets. The command names itself in errors.
     """
     provider = node.get("provider")
     name = node.get("name")
@@ -160,18 +157,20 @@ def node_connection(node, *, command):
                 f"node {name!r} is not on this tailnet; {command} reaches "
                 "created nodes over the tailnet — run keel-configure first, "
                 "and make sure this machine is logged in to the tailnet")
-        return address, execution_user_default()
+        return address, "root"
     raise ConfigureError(
         f"node {name!r} has provider {provider!r}: expected one of "
         f"{', '.join(fleet.PROVIDERS)}")
 
 
-def created_node_connection(fleet_dir, node_name, provider, secrets):
+def created_node_connection(fleet_dir, node_name, provider, secrets, *,
+                            tailnet_host=None):
     """(host, user, data_device, data_volume_id) for a node keel-create made.
 
-    The address and admin user come from the fleet root's OpenTofu output;
-    once the node is on this tailnet, that address wins from then on
-    (D-009). A node with no state entry was never created. A Proxmox node
+    The node's tailnet address wins once it has joined (D-009): either the
+    one the caller already resolved and passed as tailnet_host, or one looked
+    up here. Otherwise the address comes from the fleet root's OpenTofu
+    output. A node with no state entry was never created. A Proxmox node
     carries its attachment's stable by-id path as the data device; an AWS
     node carries its EBS volume ID, which the base role resolves to a
     device on the node, because Nitro guests have no stable device name.
@@ -186,12 +185,15 @@ def created_node_connection(fleet_dir, node_name, provider, secrets):
     if not isinstance(entry, dict):
         raise ConfigureError(
             f"no OpenTofu state entry for {node_name!r}; run keel-create first")
-    host = tailnet_address(node_name) or entry.get("address")
+    host = tailnet_host or tailnet_address(node_name) or entry.get("address")
     if not isinstance(host, str) or not host:
         raise ConfigureError(
             f"the OpenTofu state entry for {node_name!r} has no address; "
             "run keel-create again")
-    user = entry.get("admin_user") or execution_user_default()
+    # Both cloud-init templates install the root key, and the base role
+    # revokes the execution user's sudo grant. Older state names that
+    # unprivileged user as admin_user, which is not what we log in as.
+    user = "root"
     data_device = entry.get("data_device") or ""
     data_volume_id = entry.get("data_volume_id") or ""
     return host, user, data_device, data_volume_id

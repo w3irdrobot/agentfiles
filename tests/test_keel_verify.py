@@ -18,6 +18,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 LIB = ROOT / "keel/lib"
 REAL_ROLES = ROOT / "keel/ansible/roles"
+TOFU_OUTPUT = ROOT / "tests/fixtures/keel-tofu-output.json"
 
 
 def _load_keel_modules():
@@ -447,7 +448,7 @@ class VerifyCliTest(unittest.TestCase):
     def patch_roles_dir(self):
         return mock.patch.object(verify, "ROLES_DIR", self.roles)
 
-    def stub_ansible(self, stdout, returncode=0, stderr=""):
+    def stub_ansible(self, stdout, returncode=0, stderr="", *, allow_unlock=False):
         captured = {}
 
         def fake_run(command, **kwargs):
@@ -464,13 +465,12 @@ class VerifyCliTest(unittest.TestCase):
         patchers = [
             mock.patch.object(verify.fleet_secrets, "find_tool",
                               lambda _name: "/bin/true"),
-            mock.patch.object(
-                verify.fleet_secrets,
-                "unlock",
-                side_effect=AssertionError("verify must not unlock secrets"),
-            ),
             mock.patch.object(verify.subprocess, "run", fake_run),
         ]
+        if not allow_unlock:
+            patchers.append(mock.patch.object(
+                verify.fleet_secrets, "unlock",
+                side_effect=AssertionError("verify must not unlock secrets")))
         for patcher in patchers:
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -512,11 +512,76 @@ class VerifyCliTest(unittest.TestCase):
             with mock.patch.object(verify.configure, "tailnet_address",
                                    lambda _name: "100.64.0.5"):
                 captured = self.stub_ansible(make_ansible_json("aws-1"))
-                code, _, _ = run_verify([str(self.fleet), "aws-1"])
+                code, _, _ = run_verify(
+                    [str(self.fleet), "aws-1", "--role", "git"])
         self.assertEqual(code, 0)
         host = captured["inventory"]["all"]["hosts"]["aws-1"]
         self.assertEqual(host["ansible_host"], "100.64.0.5")
-        self.assertEqual(host["ansible_user"], "w3irdrobot")
+        self.assertEqual(host["ansible_user"], "root")
+
+    def test_base_verification_reads_the_created_nodes_data_volume(self):
+        entry = configure.create._output_values(
+            json.loads(TOFU_OUTPUT.read_text(encoding="utf-8"))
+        )["aws_nodes"]["builder-1"]
+        outputs = {"aws_nodes": {"aws-1": entry}}
+        args = [str(self.fleet), "aws-1", "--role", "base"]
+        verified = self.stub_ansible(make_ansible_json("aws-1"))
+
+        # stub_ansible refuses secret unlocks and configure and verify share
+        # one fleet_secrets module, so this patch is what lets the run read
+        # the encrypted state.
+        with (
+            self.patch_roles_dir(),
+            mock.patch.object(
+                configure.fleet_secrets, "unlock",
+                return_value={"state-passphrase": "test-passphrase"}),
+            mock.patch.object(
+                configure.create, "root_outputs", return_value=outputs),
+            mock.patch.object(
+                configure, "tailnet_address", return_value="100.64.0.5"),
+            mock.patch.object(
+                configure, "_run_playbook", return_value=0) as apply,
+            mock.patch.object(configure, "_close_bootstrap", return_value=0),
+        ):
+            self.assertEqual(configure.configure(args), 0)
+            code, _, stderr = run_verify(args)
+
+        self.assertEqual(code, 0, stderr)
+        # _run_playbook(ansible_playbook, inventory, extra_vars, secret_env)
+        configured_vars = apply.call_args.args[2]
+        self.assertEqual(verified["vars"]["keel_data_volume_id"],
+                         entry["data_volume_id"])
+        self.assertEqual(verified["vars"]["keel_data_device"],
+                         configured_vars["keel_data_device"])
+        self.assertEqual(verified["vars"]["keel_data_volume_id"],
+                         configured_vars["keel_data_volume_id"])
+
+    def test_created_node_reads_its_volume_with_only_the_state_passphrase(self):
+        fleet_config = FLEET.replace(
+            "  - github-token\n", "  - state-passphrase\n  - proxmox-api-token\n")
+        (self.fleet / "fleet.yaml").write_text(fleet_config, encoding="utf-8")
+        passphrase = "state-test-canary"
+        bws_output = json.dumps([{"key": "state-passphrase", "value": passphrase}])
+        outputs = verify.create._output_values(
+            json.loads(TOFU_OUTPUT.read_text(encoding="utf-8")))
+        entry = outputs["aws_nodes"]["builder-1"]
+        outputs = {"aws_nodes": {"aws-1": entry}}
+        captured = self.stub_ansible(make_ansible_json("aws-1"), allow_unlock=True)
+
+        with (
+            self.patch_roles_dir(),
+            mock.patch.object(verify.configure, "tailnet_address", return_value="100.64.0.5"),
+            mock.patch.object(verify.fleet_secrets, "_require_token"),
+            mock.patch.object(verify.fleet_secrets, "decrypt_token", return_value="test-token"),
+            mock.patch.object(verify.fleet_secrets, "_run", return_value=bws_output),
+            mock.patch.object(verify.create, "root_outputs", return_value=outputs) as read_state,
+        ):
+            code, _, stderr = run_verify([str(self.fleet), "aws-1", "--role", "base"])
+
+        self.assertEqual(code, 0, stderr)
+        read_state.assert_called_once_with(self.fleet, passphrase)
+        self.assertEqual(captured["vars"]["keel_data_volume_id"], entry["data_volume_id"])
+        self.assertNotIn(passphrase, json.dumps(captured))
 
     def test_verify_does_not_unlock_secrets_and_sets_json_callback(self):
         stdout = make_ansible_json(
@@ -867,7 +932,7 @@ exit 1
 """, encoding="utf-8")
         vars_path = self.tmpdir / "disk_vars.json"
         vars_path.write_text(json.dumps({
-            "keel_data_device": str(self.device),
+            "keel_resolved_data_device": str(self.device),
             "keel_data_top_mount": str(self.top_mount),
             "keel_execution_user": self.user,
             "keel_subvolumes": [

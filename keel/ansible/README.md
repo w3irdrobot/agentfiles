@@ -81,8 +81,10 @@ Rules for `tasks/verify.yml`:
 - **Clear failures.** Fail with `ansible.builtin.assert` (`fail_msg`) or
   `ansible.builtin.fail` (`msg`) naming the broken check. `keel-verify` rescues
   each role independently and prints the failing task and message in its report.
-- **No secrets.** `keel-verify` does not unlock Bitwarden or pass
-  `KEEL_SECRET_*` variables. Checks must work without secret values.
+- **No secrets in Ansible.** `keel-verify` uses the Bitwarden
+  `state-passphrase` to read a created node's data volume from encrypted
+  OpenTofu state when the base check needs it. Ansible receives the volume
+  details. Role checks must work without secret values.
 - **Reboot status.** A role may set `keel_reboot_pending: true` (and an optional
   `keel_reboot_reason` string) to report that a reboot is pending. `keel-verify`
   prints this in its summary without treating a pending reboot as a role failure

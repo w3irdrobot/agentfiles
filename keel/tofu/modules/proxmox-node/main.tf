@@ -22,11 +22,10 @@ locals {
         ssh_authorized_keys = [var.ssh_root_key]
       },
       {
-        groups              = ["wheel"]
         name                = var.execution_user
         shell               = "/bin/bash"
         ssh_authorized_keys = [var.ssh_execution_key]
-        sudo                = "ALL=(ALL) NOPASSWD:ALL"
+        sudo                = false
       },
     ]
     packages = ["qemu-guest-agent"]

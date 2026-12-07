@@ -541,7 +541,7 @@ def fetch_secrets(project_id, names, token):
             continue
         key = entry.get("key")
         value = entry.get("value")
-        if isinstance(key, str) and isinstance(value, str):
+        if isinstance(key, str) and key in names and isinstance(value, str):
             values[key] = value
     missing = [name for name in names if name not in values]
     if missing:
@@ -550,14 +550,20 @@ def fetch_secrets(project_id, names, token):
     return Secrets((name, values[name]) for name in names)
 
 
-def unlock(fleet_dir):
-    """Return the fleet's named secrets, decrypting the token once.
+def unlock(fleet_dir, *, names=None):
+    """Return the requested fleet secrets, or all configured names by default.
 
     Raises NotOnboarded without prompting when this machine has no token.
     """
     fleet = fleet_name(fleet_dir)
     _require_token(fleet)
-    project_id, names = _fleet_secret_config(fleet_dir)
+    project_id, configured_names = _fleet_secret_config(fleet_dir)
+    if names is None:
+        names = configured_names
+    for name in names:
+        if name not in configured_names:
+            raise SecretsError(
+                f"{Path(fleet_dir) / 'fleet.yaml'}: secrets: add {name!r}")
     token = decrypt_token(fleet)
     return fetch_secrets(project_id, names, token)
 

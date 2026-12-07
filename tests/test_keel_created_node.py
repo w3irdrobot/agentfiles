@@ -273,7 +273,7 @@ class RecordedOutputTest(unittest.TestCase):
                         {"state-passphrase": PASSPHRASE})
 
         self.assertEqual(host, "203.0.113.10")
-        self.assertEqual(user, "w3irdrobot")
+        self.assertEqual(user, "root")
         # The recording is an AWS node: a volume ID to resolve on the node,
         # and no device path of its own.
         self.assertEqual(device, "")

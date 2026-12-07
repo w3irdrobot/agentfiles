@@ -1,9 +1,7 @@
 ---
 # Read-only verification checks for the base role. Every task must leave the
 # node untouched (changed=0) and fail with a clear message naming what is
-# broken. Mount checks run only when keel_data_device is set — the device
-# keel-verify was told about, which created nodes never are (their volume ID
-# needs secrets keel-verify does not unlock).
+# broken.
 
 # Check reboot-pending first so keel-verify still reports it if a later check
 # fails. A pending reboot is a normal state under D-011, not a failed check.
@@ -65,6 +63,40 @@
       - "'wheel' not in keel_verify_groups.stdout.split()"
     fail_msg: "execution user {{ keel_execution_user }} is in the wheel group"
 
+- name: Check that sudo is installed
+  ansible.builtin.stat:
+    path: /usr/bin/sudo
+    follow: true
+  register: keel_verify_sudo
+
+- name: Check the execution user's sudo policy
+  when: keel_verify_sudo.stat.exists
+  block:
+    - name: List sudo rights for the execution user
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/sudo
+          - -n
+          - -l
+          - -U
+          - "{{ keel_execution_user }}"
+      environment:
+        LC_ALL: C
+      register: keel_verify_sudo_policy
+      changed_when: false
+      failed_when: >-
+        keel_verify_sudo_policy.rc not in [0, 1] or
+        keel_verify_sudo_policy.stderr | trim | length > 0
+
+    - name: Assert the execution user has no sudo rights
+      ansible.builtin.assert:
+        that:
+          - keel_verify_sudo_policy.stdout.startswith(keel_sudo_denial)
+        fail_msg: "execution user {{ keel_execution_user }} has sudo rights"
+      vars:
+        # Listing rights can exit zero even when sudo reports a denial.
+        keel_sudo_denial: "User {{ keel_execution_user }} is not allowed to run sudo on "
+
 - name: Check root authorized_keys exists
   ansible.builtin.stat:
     path: /root/.ssh/authorized_keys
@@ -119,10 +151,12 @@
       {{ keel_execution_user_home }}/.ssh/authorized_keys
   when: keel_execution_public_key is defined
 
-# Data volume mounts and subvolumes (skipped when keel_data_device is empty).
+- name: Resolve the data volume device
+  ansible.builtin.import_tasks: resolve_data_device.yml
+
 - name: Verify the data volume mounts and subvolumes
   ansible.builtin.import_tasks: verify_disk.yml
-  when: keel_data_device | length > 0
+  when: keel_resolved_data_device | length > 0
 
 # Packages, automatic OS updates, and Tailscale service.
 - name: Select the automatic-updates package and timer for this release

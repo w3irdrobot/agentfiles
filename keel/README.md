@@ -144,13 +144,13 @@ provider:
 
 - `provider: adopt` uses `adopt.address` and `adopt.user` (default `root`)
   from the node file.
-- A node `keel-create` made is reached at its tailnet address once it has
-  joined ([D-009](../docs/designs/keel/decisions.md)). Before that,
-  `keel-configure` reads the address, the admin user, and the data volume
-  from the fleet root's OpenTofu output — the `aws_nodes` or
-  `proxmox_nodes` entry named after the node. A created node with no entry
-  in that output was never created, and the run stops with “run keel-create
-  first”.
+- A node `keel-create` made is administered over SSH as `root`. Keel uses the
+  node's tailnet address once it has joined
+  ([D-009](../docs/designs/keel/decisions.md)); until then its bootstrap
+  address and data volume come from the node's `aws_nodes` or
+  `proxmox_nodes` entry in the fleet root's OpenTofu output. A node with no
+  entry there was never created, and the run tells you to run `keel-create`
+  first.
 
 On a node that isn't on a tailnet yet, the `base` role starts `tailscale up`,
 prints its login link, and waits for you to finish the browser flow (up to
@@ -208,19 +208,21 @@ keel-verify <fleet directory> <node> [--role <name>] [--data-device <device>]
 ```
 
 Runs each selected role's read-only `tasks/verify.yml` and any manual-step
-checks declared in `keel.yml`, without changing anything on the node or
-unlocking Bitwarden secrets. Reports a per-role result (`verified`, `failed`
-with the failing check and message, or `awaiting <step>`), whether a reboot is
-pending ([D-011](../docs/designs/keel/decisions.md)), and the remaining manual
-steps with the node's name and the exact command or page to use. Exits non-zero
-if any role's check fails or if the verify run reports any changed tasks.
+checks declared in `keel.yml`, without changing anything on the node. Reports
+a per-role result (`verified`, `failed` with the failing check and message, or
+`awaiting <step>`), whether a reboot is pending
+([D-011](../docs/designs/keel/decisions.md)), and the remaining manual steps
+with the node's name and the exact command or page to use. Exits non-zero if
+any role's check fails or if the verify run reports any changed tasks.
 
-Adopted machines are reached at `adopt.address`. Created nodes are reached
-over the tailnet, like every command after their bootstrap; a created node
-that isn't on this tailnet yet is reported with a pointer to run
-`keel-configure` first. The manual steps are the operator's remaining work —
-for example a Tailscale login that `keel-configure`'s run didn't finish —
-and each one lists the exact command to run.
+Adopted machines are reached at `adopt.address`, and `--data-device` names
+their data volume. Created nodes are reached as `root` over the tailnet;
+verifying their `base` role unlocks `state-passphrase` to read the data volume
+from the encrypted OpenTofu state, and `--data-device` overrides the device
+path it finds. A created node that has yet to join the tailnet prompts you to
+run `keel-configure` first. The manual steps are the operator's remaining
+work — for example a Tailscale login that `keel-configure`'s run didn't
+finish — and each one lists the exact command to run.
 
 See [keel/ansible/README.md](ansible/README.md) for the role verification and
 `keel.yml` contract.

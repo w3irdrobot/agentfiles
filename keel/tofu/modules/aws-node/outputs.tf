@@ -4,8 +4,8 @@ output "address" {
 }
 
 output "admin_user" {
-  description = "The user to log in as; has sudo through the wheel group."
-  value       = var.execution_user
+  description = "The SSH user for node administration."
+  value       = "root"
 }
 
 output "provider_id" {

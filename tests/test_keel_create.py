@@ -711,7 +711,8 @@ class FlowTests(CreateTestCase):
             "state-passphrase": PASSPHRASE,
             "proxmox-api-token": PROXMOX_TOKEN,
             "github-token": GITHUB_TOKEN,
-            "cache-credentials": "cache-test-canary",
+            "kache-s3-access-key": "cache-access-test-canary",
+            "kache-s3-secret-key": "cache-secret-test-canary",
         }
         # An invalid IP forces failure if the Proxmox path attempts AWS bootstrap.
         result = self.run_create_ok(node="proxmox-1", env={

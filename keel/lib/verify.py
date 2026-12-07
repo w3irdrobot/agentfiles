@@ -13,6 +13,7 @@ from typing import NamedTuple
 import yaml
 
 import configure
+import create
 import fleet
 import fleet_secrets
 
@@ -425,8 +426,8 @@ def verify(argv):
                         help="verify only this role instead of the selection")
     parser.add_argument("--data-device", metavar="PATH",
                         help="block device for the Btrfs data volume "
-                             "(for example /dev/sdb); without it the data "
-                             "volume checks are skipped")
+                             "(for example /dev/sdb); defaults to the "
+                             "OpenTofu data volume for created nodes")
     args = parser.parse_args(argv)
 
     if args.role is not None and not configure.ROLE_NAME.fullmatch(args.role):
@@ -484,6 +485,26 @@ def verify(argv):
         print(f"keel-verify: {error}", file=sys.stderr)
         return 1
 
+    provider = node.get("provider")
+    data_device = args.data_device or ""
+    data_volume_id = ""
+    # Only the base role reads the data volume, and a created node's is in
+    # the OpenTofu state unless the operator named a device.
+    data_volume_from_state = (
+        provider in fleet.CREATED_PROVIDERS
+        and "base" in selected
+        and not data_device
+    )
+    if data_volume_from_state:
+        try:
+            secrets = fleet_secrets.unlock(args.fleet_dir, names=(create.STATE_SECRET,))
+            host, user, data_device, data_volume_id = configure.created_node_connection(
+                args.fleet_dir, args.node, provider, secrets, tailnet_host=host)
+        except (fleet_secrets.SecretsError, configure.ConfigureError,
+                create.CreateError) as error:
+            print(f"keel-verify: {error}", file=sys.stderr)
+            return 1
+
     try:
         execution_user = configure.execution_user_default()
     except configure.ConfigureError as error:
@@ -516,13 +537,11 @@ def verify(argv):
     node_agentfiles = node.get("agentfiles") or {}
     extra_vars = {
         "keel_node_name": args.node,
-        "keel_provider": node.get("provider"),
+        "keel_provider": provider,
         "keel_root_public_key": fleet_file["ssh_keys"]["root"],
         "keel_execution_public_key": fleet_file["ssh_keys"]["execution"],
-        "keel_data_device": args.data_device or "",
-        # Reading a created node's volume ID needs the fleet's secrets, which
-        # keel-verify never unlocks; roles see an empty one here.
-        "keel_data_volume_id": "",
+        "keel_data_device": data_device,
+        "keel_data_volume_id": data_volume_id,
         "keel_git_name": node_git.get("name", ""),
         "keel_git_email": node_git.get("email", ""),
         "keel_git_token_configured": fleet.GITHUB_TOKEN_SECRET in fleet_secret_names,
