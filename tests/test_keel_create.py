@@ -81,7 +81,7 @@ provider: adopt
 role: builder
 adopt:
   address: mac-mini.example.ts.net
-  user: w3irdrobot
+  user: alex
 tools: [claude, paseo]
 """
 

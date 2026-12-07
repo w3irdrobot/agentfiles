@@ -106,8 +106,14 @@ def tailnet_address(node_name):
     HostName is the Keel node name. Any local tailscale problem (not
     installed, not logged in) also counts as "not found": without this
     machine on the tailnet, the node has no reachable tailnet address.
-    Node names must be unique across every fleet sharing the tailnet for
-    the lookup to be unambiguous.
+
+    Peers carry no freshness guarantee: a destroyed node's entry lingers
+    offline. An online peer wins over an offline one, and when more than
+    one online peer carries the node's name the ambiguity is fatal rather
+    than silently picking one; the error names the matching peers and
+    their addresses. An offline-only match counts as not found. Node names
+    must be unique across every fleet sharing the tailnet for the lookup
+    to be unambiguous.
     """
     try:
         tailscale = fleet_secrets.find_tool("tailscale")
@@ -122,6 +128,7 @@ def tailnet_address(node_name):
         status = json.loads(result.stdout)
     except ValueError:
         return None
+    matches = []
     for peer in (status.get("Peer") or {}).values():
         hostname = str(peer.get("HostName") or "").lower()
         if hostname != node_name.lower():
@@ -129,7 +136,20 @@ def tailnet_address(node_name):
         ipv4 = [address for address in (peer.get("TailscaleIPs") or [])
                 if "." in address]
         if ipv4:
-            return ipv4[0]
+            matches.append((peer, ipv4[0]))
+
+    online_matches = [(peer, address) for peer, address in matches
+                      if peer.get("Online")]
+    if len(online_matches) > 1:
+        described = ", ".join(
+            f"{peer.get('HostName')} "
+            f"({peer.get('DNSName') or 'no DNS name'}): {address}"
+            for peer, address in online_matches)
+        raise ConfigureError(
+            f"more than one online tailnet peer is named {node_name!r}: "
+            f"{described}; remove the stale peer or rename the node")
+    if online_matches:
+        return online_matches[0][1]
     return None
 
 

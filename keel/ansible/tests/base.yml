@@ -2,12 +2,49 @@
 # Applies the base role to a throwaway Fedora container. Postconditions live in
 # roles/base/tasks/verify.yml, which run-role executes after the idempotence
 # pass with the same variables from base.vars.yml.
+#
+# The pre-task plants /tmp/keel-tailscale-login.log holding a bogus login
+# link (root-owned here; the role runs before the execution user exists,
+# and the user-owned case is covered by test_keel_tailscale_login.py).
+# The role must never read, print, or remove it; the post-tasks prove it
+# is untouched.
 - name: Apply the base role
   hosts: all
   gather_facts: true
   vars_files:
     - base.vars.yml
+  vars:
+    keel_planted_login_log_path: /tmp/keel-tailscale-login.log
+    keel_planted_login_log_link: "https://evil.example/planted-link\n"
+  pre_tasks:
+    - name: Plant a fake login log at the old fixed path
+      ansible.builtin.copy:
+        dest: "{{ keel_planted_login_log_path }}"
+        content: "{{ keel_planted_login_log_link }}"
+        mode: "0644"
   roles:
     # Resolved relative to this file so `ansible-lint keel/ansible` passes
     # from the repository root without any extra configuration.
     - role: ../roles/base  # noqa role-name[path]
+  tasks:
+    - name: Check the planted login log survived the role
+      ansible.builtin.stat:
+        path: "{{ keel_planted_login_log_path }}"
+      register: keel_planted_login_log
+
+    - name: Read the planted login log
+      ansible.builtin.slurp:
+        src: "{{ keel_planted_login_log_path }}"
+      register: keel_planted_login_log_content
+      when: keel_planted_login_log.stat.exists
+
+    - name: Assert the role never touched the planted login log
+      ansible.builtin.assert:
+        that:
+          - keel_planted_login_log.stat.exists
+          - keel_planted_login_log.stat.mode == "0644"
+          - keel_planted_login_log_content.content | b64decode
+            == keel_planted_login_log_link
+        fail_msg: >-
+          the planted {{ keel_planted_login_log_path }} changed; the role must
+          not read, print, or remove the fixed path

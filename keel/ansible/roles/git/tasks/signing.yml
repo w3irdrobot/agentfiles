@@ -79,11 +79,15 @@
 - name: Check whether the private signing key already exists
   ansible.builtin.stat:
     path: "{{ keel_git_signing_key_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_git_privkey_stat
 
 - name: Check whether the public signing key already exists
   ansible.builtin.stat:
     path: "{{ keel_git_signing_pub_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_git_pubkey_stat
 
 - name: Refuse a private signing key without its matching public key
@@ -133,6 +137,8 @@
 - name: Read the existing public signing key
   ansible.builtin.slurp:
     src: "{{ keel_git_signing_pub_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_git_existing_pub_raw
   when: keel_git_pubkey_stat.stat.exists
 
@@ -183,6 +189,8 @@
 - name: Read the active signing public key
   ansible.builtin.slurp:
     src: "{{ keel_git_signing_pub_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_git_signing_pub_raw
 
 - name: Ensure the allowed-signers directory exists

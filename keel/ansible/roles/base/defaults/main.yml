@@ -4,6 +4,14 @@
 keel_execution_user: w3irdrobot
 keel_execution_user_home: "/home/{{ keel_execution_user }}"
 
+# Root writing under the execution user's home follows a symlink planted there
+# and chowns or chmods whatever it points at, so the tasks that touch the home
+# switch to the execution user. A play already running as that user has
+# nothing to switch to. Kept here rather than in a task so it is defined when
+# a single tasks file is applied on its own, as the disk scenario does.
+keel_base_become: >-
+  {{ (ansible_facts['user_id'] | default('root')) != keel_execution_user }}
+
 # Data volume to format and mount. Empty skips the whole disk setup, which
 # is what adopt nodes pass when they have no spare device. The disk tasks
 # run on keel_resolved_data_device — this device, or the by-id link an AWS
@@ -43,13 +51,18 @@ keel_subvolumes:
     path: "{{ keel_execution_user_home }}/.local/share/containers"
     owner: true
 
+# SELinux (tasks/disk.yml). The selinuxfs mount is the probe: the
+# ansible_selinux fact would say the same, but only where the node has the
+# Python bindings for it. Absent, as in the test containers, the relabel
+# tasks skip.
+keel_selinuxfs_path: /sys/fs/selinux
+
 # The interactive Tailscale login (tasks/tailscale_login.yml). A fresh
 # node's first keel-configure run pauses here for as long as it takes a
 # human to open the login link and finish the browser flow, then gives up
 # with a clear message instead of hanging forever.
 keel_tailscale_login_timeout: 300
 keel_tailscale_login_delay: 5
-keel_tailscale_login_log: /tmp/keel-tailscale-login.log
 # Containers skip the login (no TUN device); this forces it anyway, for
 # environments whose container detection is wrong and for the login tests.
 keel_tailscale_force_login: false

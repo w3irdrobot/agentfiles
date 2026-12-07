@@ -4,14 +4,17 @@
 # that installs the fleet's SSH public keys. No secret is an input or output.
 
 # The AMI lookup has not been run against a live account, so the owner and
-# name pattern are variables a caller can override.
+# name regex are variables a caller can override. The coarse name filter
+# keeps the API response small; name_regex is what excludes prerelease
+# Fedora images (the API has no regex filter of its own).
 data "aws_ami" "fedora" {
   most_recent = true
   owners      = var.ami_owners
+  name_regex  = var.ami_name_regex
 
   filter {
     name   = "name"
-    values = [var.ami_name_pattern]
+    values = ["Fedora-Cloud-Base-AmazonEC2.x86_64-*"]
   }
 }
 
@@ -129,6 +132,12 @@ resource "aws_instance" "node" {
   iam_instance_profile        = var.kache_bucket == null ? null : aws_iam_instance_profile.node[0].name
   subnet_id                   = var.subnet_id
   user_data                   = local.cloud_init
+
+  # A node keeps the image it was built from; a newer Fedora AMI must not
+  # replace it on the next plan. New nodes still get the current image.
+  lifecycle {
+    ignore_changes = [ami]
+  }
 
   vpc_security_group_ids = [
     var.members_security_group_id,

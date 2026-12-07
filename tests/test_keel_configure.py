@@ -72,7 +72,7 @@ name: adopt-1
 provider: adopt
 adopt:
   address: adopt-1.example.ts.net
-  user: w3irdrobot
+  user: alex
 tools: [codex]
 """
 
@@ -363,7 +363,7 @@ class ConfigureTest(FleetRolesTest):
         self.assertEqual(code, 0)
         host = captured["inventory"]["all"]["hosts"]["adopt-1"]
         self.assertEqual(host["ansible_host"], "adopt-1.example.ts.net")
-        self.assertEqual(host["ansible_user"], "w3irdrobot")
+        self.assertEqual(host["ansible_user"], "alex")
         self.assertEqual(captured["vars"]["keel_data_device"], "/dev/sdb")
         self.assertEqual(captured["vars"]["keel_execution_user"],
                          TEST_EXECUTION_USER)
@@ -477,6 +477,43 @@ class TailnetAddressTest(unittest.TestCase):
     def test_a_node_with_no_peer_is_not_found(self):
         with stub_tailscale_status(TAILSCALE_STATUS):
             self.assertIsNone(configure.tailnet_address("builder-2"))
+
+    def test_an_online_peer_wins_over_an_offline_one(self):
+        status = {"Peer": {
+            "nodekey:stale": {"HostName": "builder-1", "Online": False,
+                              "TailscaleIPs": ["100.64.0.99"]},
+            "nodekey:fresh": {"HostName": "builder-1", "Online": True,
+                              "TailscaleIPs": ["100.64.0.7"]},
+        }}
+        with stub_tailscale_status(status):
+            self.assertEqual(configure.tailnet_address("builder-1"),
+                             "100.64.0.7")
+
+    def test_two_online_peers_with_the_same_name_fail_naming_both(self):
+        status = {"Peer": {
+            "nodekey:0001": {"HostName": "builder-1", "Online": True,
+                             "DNSName": "builder-1.tail.example.ts.net.",
+                             "TailscaleIPs": ["100.64.0.7"]},
+            "nodekey:0002": {"HostName": "builder-1", "Online": True,
+                             "DNSName": "builder-1-2.tail.example.ts.net.",
+                             "TailscaleIPs": ["100.64.0.8"]},
+        }}
+        with stub_tailscale_status(status):
+            with self.assertRaises(configure.ConfigureError) as raised:
+                configure.tailnet_address("builder-1")
+        message = str(raised.exception)
+        self.assertIn("100.64.0.7", message)
+        self.assertIn("100.64.0.8", message)
+        self.assertIn("builder-1.tail.example.ts.net.", message)
+        self.assertIn("builder-1-2.tail.example.ts.net.", message)
+
+    def test_an_offline_only_peer_counts_as_not_found(self):
+        status = {"Peer": {
+            "nodekey:stale": {"HostName": "builder-1", "Online": False,
+                              "TailscaleIPs": ["100.64.0.99"]},
+        }}
+        with stub_tailscale_status(status):
+            self.assertIsNone(configure.tailnet_address("builder-1"))
 
     def test_a_machine_not_logged_in_finds_nothing(self):
         with stub_tailscale_status(TAILSCALE_STATUS, returncode=1):

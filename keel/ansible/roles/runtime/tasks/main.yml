@@ -67,6 +67,8 @@
     owner: "{{ keel_execution_user }}"
     group: "{{ keel_execution_user }}"
     mode: "0755"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   loop:
     - "{{ keel_execution_user_home }}/.local"
     - "{{ keel_execution_user_home }}/.local/share"
@@ -229,6 +231,8 @@
     owner: "{{ keel_execution_user }}"
     group: "{{ keel_execution_user }}"
     mode: "0700"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
 
 - name: Write the Kache configuration
   ansible.builtin.template:
@@ -237,6 +241,8 @@
     owner: "{{ keel_execution_user }}"
     group: "{{ keel_execution_user }}"
     mode: "0600"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
 
 - name: Create ~/.cargo
   ansible.builtin.file:
@@ -245,6 +251,8 @@
     owner: "{{ keel_execution_user }}"
     group: "{{ keel_execution_user }}"
     mode: "0755"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
 
 - name: Write the Cargo configuration
   ansible.builtin.template:
@@ -253,6 +261,8 @@
     owner: "{{ keel_execution_user }}"
     group: "{{ keel_execution_user }}"
     mode: "0644"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
 
 # With kache.bucket set, Kache shares cache entries through S3; the
 # credentials live in tasks/credentials.yml, which tests also drive

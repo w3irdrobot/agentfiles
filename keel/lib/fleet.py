@@ -327,6 +327,32 @@ def _check_provider_block(provider, data, file, problems):
                             f"provider (this node's provider is '{provider}')")
 
 
+def _execution_user(problems):
+    """The execution user named by the base role's defaults, or None.
+
+    The base role's defaults are the one place the name lives; an unreadable
+    or malformed file is recorded as a problem rather than silently skipping
+    the adopt-user check.
+    """
+    path = (Path(__file__).resolve().parents[1]
+            / "ansible" / "roles" / "base" / "defaults" / "main.yml")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except OSError as error:
+        problems.append(f"cannot read {path} to learn the execution user: "
+                        f"{error.strerror or error}")
+        return None
+    except yaml.YAMLError:
+        problems.append(f"{path}: invalid YAML; cannot learn the execution "
+                        "user")
+        return None
+    name = data.get("keel_execution_user") if isinstance(data, dict) else None
+    if not isinstance(name, str) or not name.strip():
+        problems.append(f"{path}: keel_execution_user: missing or not a string")
+        return None
+    return name.strip()
+
+
 def _check_aws(block, file, problems):
     _unknown_keys(block, {"region", "instance_type", "root_gb", "data_gb"},
                   file, "aws", problems)
@@ -358,8 +384,17 @@ def _check_proxmox(block, file, problems):
 def _check_adopt(block, file, problems):
     _unknown_keys(block, {"address", "user"}, file, "adopt", problems)
     _string(block.get("address"), file, "adopt.address", problems)
-    if "user" in block:
-        _string(block.get("user"), file, "adopt.user", problems)
+    if "user" not in block:
+        return
+    user = _string(block.get("user"), file, "adopt.user", problems)
+    if user is None:
+        return
+    execution_user = _execution_user(problems)
+    if execution_user is not None and user.strip() == execution_user:
+        problems.append(
+            f"{file}: adopt.user: {_describe(user)} is the execution user; the "
+            "base role revokes that user's sudo and locks its password, so "
+            "Keel could not administer the node; use a separate admin user")
 
 
 _PROVIDER_CHECKS = {"aws": _check_aws, "proxmox": _check_proxmox, "adopt": _check_adopt}

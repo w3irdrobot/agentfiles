@@ -71,10 +71,16 @@ variable "ssh_cidr" {
   default     = null
 }
 
-variable "ami_name_pattern" {
-  description = "Name wildcard for the Fedora cloud image lookup."
+# GA Fedora cloud AMIs are named Fedora-Cloud-Base-AmazonEC2.x86_64-<release>-<build>,
+# for example "-43-1.6". Prerelease images do not match that shape: Rawhide
+# builds are "-Rawhide-<date>", and Branched/Beta builds carry "-Prerelease-"
+# or an underscore-separated tag like "45_Beta-1.3". The default regex admits
+# only the GA shape. aws_ami applies it locally on top of the API-side name
+# glob, so the prerelease exclusion does not depend on how the API globs.
+variable "ami_name_regex" {
+  description = "Regular expression a Fedora cloud AMI name must match in full; GA releases only."
   type        = string
-  default     = "Fedora-Cloud-Base-AmazonEC2.x86_64-*"
+  default     = "^Fedora-Cloud-Base-AmazonEC2\\.x86_64-[0-9]+-[0-9]+\\.[0-9]+$"
 }
 
 variable "ami_owners" {

@@ -69,6 +69,8 @@
 - name: Check the installed timer unit
   ansible.builtin.stat:
     path: "{{ keel_agentfiles_unit_dir }}/{{ keel_agentfiles_pull_unit }}.timer"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_agentfiles_timer_unit
   when: not keel_agentfiles_pull_timer | bool
 

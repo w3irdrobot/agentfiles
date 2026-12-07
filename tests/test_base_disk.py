@@ -6,6 +6,7 @@ behavior without root or a block device: the probe task always runs, so the
 guard sees the same facts it would see on a real node.
 """
 
+import getpass
 import os
 from pathlib import Path
 import re
@@ -62,6 +63,32 @@ def find_tool(name):
         if candidate.exists():
             return str(candidate)
     return None
+
+
+# Like SCENARIO, but with user-owned subvolumes under a fake home, so the
+# symlink check has something to chew on.
+USER_SCENARIO = """\
+- name: Probe the user-path symlink guard
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Apply the disk tasks
+      ansible.builtin.import_role:
+        name: base
+        tasks_from: disk
+      vars:
+        keel_resolved_data_device: "{{ image }}"
+        keel_execution_user: "{{ user }}"
+        keel_execution_user_home: "{{ tmp }}/home"
+        keel_data_top_mount: "{{ tmp }}/mnt/top"
+        keel_subvolumes:
+          - name: "@projects"
+            path: "{{ tmp }}/home/projects"
+            owner: true
+          - name: "@containers"
+            path: "{{ tmp }}/home/.local/share/containers"
+            owner: true
+"""
 
 
 def has_mkfs_ext4():
@@ -151,6 +178,71 @@ class DataDeviceGuardTest(unittest.TestCase):
         self.assertIn("could not probe", result.stdout)
         self.assertIn(str(self.image), result.stdout)
         self.assertNotIn("Format the data device as Btrfs", result.stdout)
+
+
+@unittest.skipUnless(find_ansible_playbook(), "ansible-playbook not available")
+class SymlinkGuardTest(unittest.TestCase):
+    """Root must refuse to mount, relabel, or chown through a planted symlink.
+
+    The user owns their home, so every component of an owned path under it
+    is suspect. Each test plants one link, points a sentinel file at a
+    root-owned directory, and checks the play fails before touching the
+    mount handling — and that the sentinel is untouched.
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.tmpdir = Path(self.tmp.name)
+        self.image = self.tmpdir / "data.img"
+        self.image.touch()
+        self.home = self.tmpdir / "home"
+        self.home.mkdir()
+        self.probe = self.tmpdir / "probe"
+        self.probe.mkdir()
+        self.sentinel = self.probe / "sentinel"
+        self.sentinel.write_text("sentinel\n", encoding="utf-8")
+
+    def plant(self, link, target):
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
+
+    def run_disk_tasks(self):
+        scenario = self.tmpdir / "scenario.yml"
+        scenario.write_text(USER_SCENARIO, encoding="utf-8")
+        cfg = self.tmpdir / "empty.cfg"
+        cfg.touch()
+        env = os.environ.copy()
+        env["ANSIBLE_ROLES_PATH"] = str(ROLES)
+        env["ANSIBLE_CONFIG"] = str(cfg)
+        sbin = ":".join(SBIN_DIRS)
+        env["PATH"] = f"{sbin}:{env.get('PATH', '')}"
+        return subprocess.run(
+            [find_ansible_playbook(), "-i", "localhost,", "-c", "local",
+             "--check",
+             "-e", f"image={self.image}",
+             "-e", f"tmp={self.tmpdir}",
+             "-e", f"user={getpass.getuser()}",
+             str(scenario)],
+            capture_output=True, text=True, env=env, check=False)
+
+    def assert_refused_at(self, result, path):
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("is a symlink", output)
+        self.assertIn(str(path), output)
+        self.assertEqual(self.sentinel.read_text(encoding="utf-8"),
+                         "sentinel\n")
+
+    def test_a_symlink_at_the_mount_point_is_refused(self):
+        self.plant(self.home / ".local" / "share" / "containers", self.probe)
+        result = self.run_disk_tasks()
+        self.assert_refused_at(result, self.home / ".local" / "share" / "containers")
+
+    def test_a_symlink_in_a_parent_directory_is_refused(self):
+        self.plant(self.home / ".local", self.probe)
+        result = self.run_disk_tasks()
+        self.assert_refused_at(result, self.home / ".local")
 
 
 if __name__ == "__main__":

@@ -20,6 +20,11 @@ REPO = Path(__file__).resolve().parents[1]
 ROLES = REPO / "keel/ansible/roles"
 LOGIN_URL = "https://login.tailscale.com/a/keel-test-link"
 
+# The predictable log path the login once wrote to, and the decoy link the
+# tests plant there.
+FIXED_LOG_PATH = Path("/tmp/keel-tailscale-login.log")
+PLANTED_LINK = "https://evil.example/planted-link\n"
+
 SCENARIO = """\
 - name: Drive the Tailscale login tasks
   hosts: localhost
@@ -100,6 +105,22 @@ class TailscaleLoginTest(unittest.TestCase):
         self.scenario.write_text(SCENARIO, encoding="utf-8")
         self.cfg = self.tmpdir / "ansible.cfg"
         self.cfg.touch()
+        self.staged_login_dirs = self.login_log_dirs()
+        self.addCleanup(self.remove_staged_login_dirs)
+
+    @staticmethod
+    def login_log_dirs():
+        return {path for path in Path("/tmp").glob("keel-tailscale-login-*")
+                if path.is_dir()}
+
+    def remove_staged_login_dirs(self):
+        for path in self.login_log_dirs() - self.staged_login_dirs:
+            shutil.rmtree(path, ignore_errors=True)
+
+    def assert_no_staged_login_dirs(self):
+        self.assertEqual(self.staged_login_dirs, self.login_log_dirs(),
+                         "the always section must remove the login "
+                         "log directory")
 
     def kill_leftover_login(self):
         subprocess.run(["pkill", "-f", str(self.stub)],
@@ -127,7 +148,6 @@ class TailscaleLoginTest(unittest.TestCase):
              "-e", f"keel_tailscale_force_login=true",
              "-e", f"keel_tailscale_login_timeout={timeout}",
              "-e", f"keel_tailscale_login_delay={delay}",
-             "-e", f"keel_tailscale_login_log={self.tmpdir}/login.log",
              str(self.scenario)],
             capture_output=True, text=True, env=env, timeout=300,
             check=False)
@@ -146,8 +166,7 @@ class TailscaleLoginTest(unittest.TestCase):
                         "the wait must be bounded by the timeout")
         self.assertEqual("", self.leftover_logins(),
                          "the background login must be stopped")
-        self.assertFalse((self.tmpdir / "login.log").exists(),
-                         "the always section must remove the login log")
+        self.assert_no_staged_login_dirs()
 
     def test_the_wait_ends_when_the_login_finishes(self):
         result = self.run_login_tasks("login-finishes", timeout=60)
@@ -155,8 +174,7 @@ class TailscaleLoginTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout)
         self.assertIn(LOGIN_URL, result.stdout)
         self.assertEqual("", self.leftover_logins())
-        self.assertFalse((self.tmpdir / "login.log").exists(),
-                         "the always section must remove the login log")
+        self.assert_no_staged_login_dirs()
 
     def test_a_login_that_dies_immediately_fails_with_its_log(self):
         # `tailscale up` can die before printing a link; waiting out the
@@ -173,7 +191,7 @@ class TailscaleLoginTest(unittest.TestCase):
         self.assertLess(result.elapsed, 60)
         self.assertEqual("", self.leftover_logins(),
                          "the always section must stop even a dead login")
-        self.assertFalse((self.tmpdir / "login.log").exists())
+        self.assert_no_staged_login_dirs()
 
     def test_a_logged_in_node_skips_the_login(self):
         result = self.run_login_tasks("logged-in", timeout=6)
@@ -181,6 +199,37 @@ class TailscaleLoginTest(unittest.TestCase):
         self.assertEqual(0, result.returncode, result.stdout)
         self.assertNotIn(LOGIN_URL, result.stdout)
         self.assertIn("changed=0", result.stdout)
+
+    def test_a_planted_fixed_log_path_has_no_effect(self):
+        # A fake link at the old predictable path must not reach the output;
+        # the role logs into a fresh, private directory instead.
+        self.plant_fixed_login_log()
+
+        result = self.run_login_tasks("login-finishes", timeout=60)
+
+        self.assertEqual(0, result.returncode, result.stdout)
+        self.assertIn(LOGIN_URL, result.stdout)
+        self.assertNotIn("evil.example", result.stdout)
+        planted = FIXED_LOG_PATH.read_text(encoding="utf-8")
+        self.assertEqual(PLANTED_LINK, planted,
+                         "the role must not touch the planted file")
+
+    def plant_fixed_login_log(self):
+        """Put a decoy link at the old fixed path, restoring it after."""
+        try:
+            previous = (FIXED_LOG_PATH.read_bytes()
+                        if FIXED_LOG_PATH.exists() else None)
+            FIXED_LOG_PATH.write_text(PLANTED_LINK, encoding="utf-8")
+        except OSError:
+            self.skipTest("cannot plant the fixed log path")
+        self.addCleanup(self.restore_fixed_login_log, previous)
+
+    @staticmethod
+    def restore_fixed_login_log(previous):
+        if previous is None:
+            FIXED_LOG_PATH.unlink(missing_ok=True)
+        else:
+            FIXED_LOG_PATH.write_bytes(previous)
 
 
 if __name__ == "__main__":

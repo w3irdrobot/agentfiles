@@ -31,8 +31,12 @@
     key: "{{ keel_root_public_key }}"
     state: present
 
+# Written as the execution user so a ~/.ssh symlink planted in the home
+# cannot redirect root's write outside it.
 - name: Authorize the fleet's execution SSH key
   ansible.posix.authorized_key:
     user: "{{ keel_execution_user }}"
     key: "{{ keel_execution_public_key }}"
     state: present
+  become: "{{ keel_base_become }}"
+  become_user: "{{ keel_execution_user }}"

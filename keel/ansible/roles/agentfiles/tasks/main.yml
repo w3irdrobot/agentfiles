@@ -59,14 +59,20 @@
   become: "{{ keel_agentfiles_become }}"
   become_user: "{{ keel_execution_user }}"
 
+# Read as the execution user: node.md could be a symlink to a file only
+# root may read, and root would copy its contents into the rendered node.md.
 - name: Check for an existing node.md
   ansible.builtin.stat:
     path: "{{ keel_agentfiles_node_md }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_agentfiles_node_md_stat
 
 - name: Read the existing node.md
   ansible.builtin.slurp:
     src: "{{ keel_agentfiles_node_md }}"
+  become: "{{ keel_agentfiles_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_agentfiles_node_md_raw
   when: keel_agentfiles_node_md_stat.stat.exists
 

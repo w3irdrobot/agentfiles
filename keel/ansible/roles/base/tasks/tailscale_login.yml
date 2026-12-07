@@ -26,10 +26,20 @@
     - keel_tailscale_status.rc != 0
     - ansible_facts.virtualization_type != 'container' or keel_tailscale_force_login
   block:
+    # A predictable log path in /tmp could be planted by the execution user
+    # with a fake login link; a fresh root-only directory cannot be. Both
+    # the link and the log live inside it and are removed in the always
+    # section below.
+    - name: Create a private directory for the login log
+      ansible.builtin.tempfile:
+        state: directory
+        prefix: keel-tailscale-login-
+      register: keel_tailscale_login_dir
+
     - name: Start the Tailscale login in the background
       ansible.builtin.shell: |
         nohup tailscale up --hostname {{ keel_node_name | quote }} \
-          > {{ keel_tailscale_login_log | quote }} 2>&1 &
+          > {{ keel_tailscale_login_dir.path | quote }}/login.log 2>&1 &
         echo $!
       args:
         executable: /bin/bash
@@ -41,7 +51,7 @@
       ansible.builtin.command:
         argv:
           - cat
-          - "{{ keel_tailscale_login_log }}"
+          - "{{ keel_tailscale_login_dir.path }}/login.log"
       register: keel_tailscale_login_log_text
       changed_when: false
       # Retries exhausted are judged below, so a dead login fails there with
@@ -100,8 +110,8 @@
       changed_when: false
       failed_when: false
 
-    - name: Remove the login log
+    - name: Remove the login log directory
       ansible.builtin.file:
-        path: "{{ keel_tailscale_login_log }}"
+        path: "{{ keel_tailscale_login_dir.path }}"
         state: absent
-      when: keel_tailscale_login_pid.stdout is defined
+      when: keel_tailscale_login_dir.path is defined

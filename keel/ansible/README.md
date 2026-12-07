@@ -26,7 +26,7 @@ roles/<name>/
 | `keel_root_public_key` | The fleet's root SSH public key |
 | `keel_execution_public_key` | The fleet's execution SSH public key |
 | `keel_data_device` | The Btrfs data device, or empty to skip the data volume |
-| `keel_data_volume_id` | A created AWS node's EBS volume ID, which the base role resolves to the node's device; `keel-verify` always passes it empty, because reading the OpenTofu output needs the fleet's secrets |
+| `keel_data_volume_id` | A created AWS node's EBS volume ID, which the base role resolves to the node's device; `keel-verify` reads it from the fleet's OpenTofu state for created nodes (it needs the state secret for that), and passes it empty for adopted machines or when `--data-device` names the device instead |
 | `keel_git_name` | The node's `git.name`, with the fleet's `git` block merged under the node's |
 | `keel_git_email` | The node's `git.email` |
 | `keel_git_token_configured` | Whether the fleet names the `github-token` secret |

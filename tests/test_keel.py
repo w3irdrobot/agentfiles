@@ -2,6 +2,7 @@
 
 import base64
 import importlib.util
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -115,6 +116,55 @@ name: mac-mini
 provider: adopt
 adopt:
   address: mac-mini.example.ts.net
+tools: [claude]
+"""
+        self.check(nodes={"mac-mini.yaml": node})
+
+    def test_adopted_node_may_not_use_the_execution_user(self):
+        # The name comes from the same base-role defaults keel-check reads.
+        helper_problems = []
+        execution_user = fleet._execution_user(helper_problems)
+        self.assertIsNotNone(execution_user, helper_problems)
+        node = f"""\
+name: mac-mini
+provider: adopt
+adopt:
+  address: mac-mini.example.ts.net
+  user: {execution_user}
+tools: [claude]
+"""
+        problems = self.validate(nodes={"mac-mini.yaml": node})
+        self.assertTrue(
+            any("mac-mini.yaml: adopt.user:" in problem for problem in problems),
+            f"no adopt.user problem in {problems}")
+
+    def test_adopted_node_may_not_use_the_execution_user_with_padding(self):
+        defaults = (ROOT / "keel/ansible/roles/base/defaults/main.yml").read_text()
+        match = re.search(r"^keel_execution_user:\s*(\S+)", defaults, re.MULTILINE)
+        self.assertIsNotNone(match)
+        for padded in (f" {match.group(1)} ", f"\t{match.group(1)}", f"{match.group(1)} "):
+            with self.subTest(padded=padded):
+                node = (
+                    "name: mac-mini\n"
+                    "provider: adopt\n"
+                    "adopt:\n"
+                    "  address: mac-mini.example.ts.net\n"
+                    f'  user: "{padded}"\n'
+                    "tools: [claude]\n"
+                )
+                problems = self.validate(nodes={"mac-mini.yaml": node})
+                self.assertTrue(
+                    any("mac-mini.yaml: adopt.user:" in problem
+                        for problem in problems),
+                    f"padding {padded!r} not rejected: {problems}")
+
+    def test_adopted_node_may_use_a_separate_admin_user(self):
+        node = """\
+name: mac-mini
+provider: adopt
+adopt:
+  address: mac-mini.example.ts.net
+  user: alex
 tools: [claude]
 """
         self.check(nodes={"mac-mini.yaml": node})

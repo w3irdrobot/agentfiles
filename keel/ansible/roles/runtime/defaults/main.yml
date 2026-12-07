@@ -39,6 +39,14 @@ keel_kache: {}
 # the node gets its cache credentials from its instance profile.
 keel_provider: ""
 
+# Root writing under the execution user's home follows a symlink planted there
+# and chowns or chmods whatever it points at, so the tasks that touch the home
+# switch to the execution user. A play already running as that user has
+# nothing to switch to. Kept here rather than in a task so it is defined when
+# a single tasks file is applied on its own, as the credentials tests do.
+keel_runtime_become: >-
+  {{ (ansible_facts['user_id'] | default('root')) != keel_execution_user }}
+
 # The execution user's home. The name itself arrives as keel_execution_user
 # from keel-configure and keel-verify; its default lives in the base role's
 # defaults, the one place the name is written.
