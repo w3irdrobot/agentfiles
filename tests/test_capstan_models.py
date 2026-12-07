@@ -17,7 +17,9 @@ POOL = {
         "codex/gpt-6.2-astra": {"family": "openai", "thinking": "high"},
         "maple/ergo": {"family": "ergo", "thinking": None},
     },
+    "role_thinking": {"deslop": "low"},
     "roles": {
+        "deslop": ["codex/gpt-6.2-sol", "maple/ergo"],
         "ticket-qa": ["claude/claude-opus-5-5", "codex/gpt-6.2-sol", "maple/ergo"],
         "legacy": ["codex/gpt-6.2-astra"],
     },
@@ -59,8 +61,18 @@ class ModelSelectionTests(unittest.TestCase):
         with self.assertRaisesRegex(models.ModelPoolError, expected):
             models.pick_model(POOL, "ticket-qa", {"claude/claude-opus-5-5"}, ["anthropic"])
 
-    def test_omits_thinking_for_models_without_it(self):
-        choice = models.pick_model(POOL, "ticket-qa", {"maple/ergo"})
+    def test_deslop_uses_role_thinking(self):
+        choice = models.pick_model(POOL, "deslop", {"codex/gpt-6.2-sol"})
+
+        self.assertEqual(choice["thinkingOptionId"], "low")
+
+    def test_ticket_qa_uses_model_thinking(self):
+        choice = models.pick_model(POOL, "ticket-qa", {"codex/gpt-6.2-sol"})
+
+        self.assertEqual(choice["thinkingOptionId"], "high")
+
+    def test_omits_thinking_for_models_without_it_even_with_a_role_override(self):
+        choice = models.pick_model(POOL, "deslop", {"maple/ergo"})
 
         self.assertNotIn("thinkingOptionId", choice)
 
@@ -70,6 +82,11 @@ class PoolValidationTests(unittest.TestCase):
         problems = models.pool_problems(POOL)
 
         self.assertEqual(problems, ["role legacy lists excluded model codex/gpt-6.2-astra"])
+
+    def test_thinking_override_for_an_unknown_role_is_a_problem(self):
+        pool = {**POOL, "role_thinking": {"deslpo": "low"}}
+
+        self.assertIn("role_thinking lists unknown role deslpo", models.pool_problems(pool))
 
 
 if __name__ == "__main__":
