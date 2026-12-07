@@ -26,14 +26,17 @@ at the bottom; put machine-specific notes there.
 
 {% if keel_provider | default('') in ['aws', 'proxmox']
       or keel_data_device | default('') | length > 0 -%}
-- Data volume: Btrfs mounted at `{{ keel_agentfiles_base_defaults.keel_data_top_mount }}`
+- Data volume: Btrfs mounted at `{{ keel_data_top_mount }}`
   with these subvolumes:
-  {% for subvolume in keel_agentfiles_base_defaults.keel_subvolumes -%}
+  {% for subvolume in keel_agentfiles_subvolumes -%}
   - `{{ subvolume.name }}` at `{{ subvolume.path }}`
+    {%- if subvolume.home is defined %}, linked from `{{ subvolume.home }}`{% endif %}
   {% endfor -%}
-  Projects, caches, Cargo, Nix, and container storage share that filesystem,
-  so build outputs and the Kache store can use reflinks. Keep the paths the
-  base role mounts; do not move build output to the root filesystem.
+  The home paths are symlinks the execution user owns; keep them pointing
+  at their mounts. Projects, caches, Cargo, Nix, and container storage share
+  that filesystem, so build outputs and the Kache store can use reflinks.
+  Keep the paths the base role mounts; do not move build output to the root
+  filesystem.
 {% else -%}
 - No Keel-managed data volume. The checkout root and build outputs are on the
   root filesystem.

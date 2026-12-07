@@ -1,9 +1,11 @@
-"""The base role must never format a device that has a filesystem.
+"""The base role must never format a device that has a filesystem, and
+must never mount under the execution user's home.
 
 Drives the real role through the pinned ansible-playbook in check mode, with
 a scratch image file standing in for the data device. Check mode proves the
 behavior without root or a block device: the probe task always runs, so the
-guard sees the same facts it would see on a real node.
+guard sees the same facts it would see on a real node, and a Btrfs-formatted
+image gives the mount and home-link tasks a filesystem to work with.
 """
 
 import getpass
@@ -32,10 +34,10 @@ SCENARIO = """\
         keel_resolved_data_device: "{{ image }}"
         keel_execution_user_home: "{{ tmp }}/home"
         keel_data_top_mount: "{{ tmp }}/mnt/top"
+        keel_fstab: "{{ tmp }}/scratch.fstab"
         keel_subvolumes:
           - name: "@projects"
             path: "{{ tmp }}/mnt/projects"
-            owner: false
     - name: Report what the role decided
       ansible.builtin.debug:
         msg: "has_filesystem={{ keel_device_has_filesystem }}"
@@ -65,10 +67,10 @@ def find_tool(name):
     return None
 
 
-# Like SCENARIO, but with user-owned subvolumes under a fake home, so the
-# symlink check has something to chew on.
+# Like SCENARIO, but with user-owned subvolumes linked from a fake home,
+# so the home-link tasks have something to chew on.
 USER_SCENARIO = """\
-- name: Probe the user-path symlink guard
+- name: Probe the home-link tasks
   hosts: localhost
   gather_facts: false
   tasks:
@@ -81,13 +83,14 @@ USER_SCENARIO = """\
         keel_execution_user: "{{ user }}"
         keel_execution_user_home: "{{ tmp }}/home"
         keel_data_top_mount: "{{ tmp }}/mnt/top"
+        keel_fstab: "{{ tmp }}/scratch.fstab"
         keel_subvolumes:
           - name: "@projects"
-            path: "{{ tmp }}/home/projects"
-            owner: true
+            path: "{{ tmp }}/srv/projects"
+            home: "{{ tmp }}/home/projects"
           - name: "@containers"
-            path: "{{ tmp }}/home/.local/share/containers"
-            owner: true
+            path: "{{ tmp }}/srv/containers"
+            home: "{{ tmp }}/home/.local/share/containers"
 """
 
 
@@ -99,6 +102,17 @@ def has_mkfs_ext4():
         raise RuntimeError(
             "mkfs.ext4 not available; install e2fsprogs to run "
             "test_formatted_device_is_refused_not_reformatted")
+    return False
+
+
+def has_mkfs_btrfs():
+    """Whether the home-link tests can run; fails loudly in CI."""
+    if find_tool("mkfs.btrfs"):
+        return True
+    if os.environ.get("CI"):
+        raise RuntimeError(
+            "mkfs.btrfs not available; install btrfs-progs to run "
+            "the home-link tests")
     return False
 
 
@@ -181,13 +195,15 @@ class DataDeviceGuardTest(unittest.TestCase):
 
 
 @unittest.skipUnless(find_ansible_playbook(), "ansible-playbook not available")
-class SymlinkGuardTest(unittest.TestCase):
-    """Root must refuse to mount, relabel, or chown through a planted symlink.
+@unittest.skipUnless(has_mkfs_btrfs(), "mkfs.btrfs not available (btrfs-progs)")
+class HomeLinkTest(unittest.TestCase):
+    """The home paths must become symlinks the execution user owns.
 
-    The user owns their home, so every component of an owned path under it
-    is suspect. Each test plants one link, points a sentinel file at a
-    root-owned directory, and checks the play fails before touching the
-    mount handling — and that the sentinel is untouched.
+    The mounts live under root-owned /srv, so the only thing the role still
+    does under the home is create the links — as the execution user, since
+    root writing under the home would follow a planted symlink. A real
+    directory at a home path is never moved, emptied, or merged: the run
+    fails naming it, whatever it holds.
     """
 
     def setUp(self):
@@ -195,17 +211,16 @@ class SymlinkGuardTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.tmpdir = Path(self.tmp.name)
         self.image = self.tmpdir / "data.img"
-        self.image.touch()
+        with self.image.open("wb") as handle:
+            handle.truncate(256 * 1024 * 1024)
+        subprocess.run([find_tool("mkfs.btrfs"), "-q", str(self.image)],
+                       check=True, capture_output=True)
         self.home = self.tmpdir / "home"
         self.home.mkdir()
-        self.probe = self.tmpdir / "probe"
-        self.probe.mkdir()
-        self.sentinel = self.probe / "sentinel"
-        self.sentinel.write_text("sentinel\n", encoding="utf-8")
-
-    def plant(self, link, target):
-        link.parent.mkdir(parents=True, exist_ok=True)
-        link.symlink_to(target)
+        self.srv = self.tmpdir / "srv"
+        self.srv.mkdir()
+        for name in ("projects", "containers"):
+            (self.srv / name).mkdir()
 
     def run_disk_tasks(self):
         scenario = self.tmpdir / "scenario.yml"
@@ -226,23 +241,73 @@ class SymlinkGuardTest(unittest.TestCase):
              str(scenario)],
             capture_output=True, text=True, env=env, check=False)
 
-    def assert_refused_at(self, result, path):
+    def test_a_real_directory_at_a_home_path_is_refused(self):
+        target = self.home / "projects"
+        target.mkdir()
+        (target / "work.txt").write_text("work\n", encoding="utf-8")
+
+        result = self.run_disk_tasks()
+
         output = result.stdout + result.stderr
         self.assertNotEqual(result.returncode, 0, output)
-        self.assertIn("is a symlink", output)
-        self.assertIn(str(path), output)
-        self.assertEqual(self.sentinel.read_text(encoding="utf-8"),
-                         "sentinel\n")
+        self.assertIn("is a real directory", output)
+        self.assertIn(str(target), output)
+        # Nothing was moved: the directory and its contents are as they were.
+        self.assertTrue(target.is_dir())
+        self.assertEqual("work\n",
+                         (target / "work.txt").read_text(encoding="utf-8"))
 
-    def test_a_symlink_at_the_mount_point_is_refused(self):
-        self.plant(self.home / ".local" / "share" / "containers", self.probe)
-        result = self.run_disk_tasks()
-        self.assert_refused_at(result, self.home / ".local" / "share" / "containers")
+    def test_an_empty_real_directory_is_refused_too(self):
+        target = self.home / "projects"
+        target.mkdir()
 
-    def test_a_symlink_in_a_parent_directory_is_refused(self):
-        self.plant(self.home / ".local", self.probe)
         result = self.run_disk_tasks()
-        self.assert_refused_at(result, self.home / ".local")
+
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("is a real directory", output)
+        self.assertIn(str(target), output)
+        self.assertTrue(target.is_dir())
+
+    def test_a_foreign_symlink_at_a_home_path_is_refused(self):
+        elsewhere = self.tmpdir / "elsewhere"
+        elsewhere.mkdir()
+        (self.home / "projects").symlink_to(elsewhere)
+
+        result = self.run_disk_tasks()
+
+        output = result.stdout + result.stderr
+        self.assertNotEqual(result.returncode, 0, output)
+        self.assertIn("is a symlink to", output)
+        self.assertIn(str(self.home / "projects"), output)
+        self.assertTrue((self.home / "projects").is_symlink())
+
+    def test_the_home_itself_is_never_a_parent_task_item(self):
+        # The parent-directory task must skip the home itself: Fedora homes
+        # are 0700, and a 0755 on them would open the user's files to
+        # everyone else on the node.
+        result = self.run_disk_tasks()
+
+        self.assertEqual(result.returncode, 0,
+                         result.stdout + result.stderr)
+        task_output = re.search(
+            r"Create the home paths' parent directories.*?\nTASK ",
+            result.stdout, re.DOTALL)
+        self.assertIsNotNone(task_output,
+                             "parent task did not appear in output")
+        output = task_output.group(0)
+        self.assertNotIn(f"item={self.home})", output)
+        self.assertIn(str(self.home / ".local" / "share"), output)
+
+    def test_the_correct_symlink_is_left_alone(self):
+        (self.home / "projects").symlink_to(self.srv / "projects")
+
+        result = self.run_disk_tasks()
+
+        self.assertEqual(result.returncode, 0,
+                         result.stdout + result.stderr)
+        self.assertEqual(str(self.srv / "projects"),
+                         os.readlink(self.home / "projects"))
 
 
 class MountNofailTest(unittest.TestCase):

@@ -48,3 +48,21 @@
         fail_msg: >-
           the planted {{ keel_planted_login_log_path }} changed; the role must
           not read, print, or remove the fixed path
+
+    # No data device is passed, so the disk setup is skipped: a rootless
+    # container cannot mount Btrfs, and the mount and home-link behavior is
+    # covered by tests/test_base_disk.py and tests/test_base_fstab.py. What
+    # must hold here is that skipping means skipping: no mount points
+    # appear and no home paths are linked.
+    - name: Check that nothing was mounted without a data device
+      ansible.builtin.stat:
+        path: /srv/agent-data
+      register: keel_base_data_top
+
+    - name: Assert the data volume's mount points were not created
+      ansible.builtin.assert:
+        that:
+          - not keel_base_data_top.stat.exists
+        fail_msg: >-
+          /srv/agent-data exists without a data device; the disk setup must
+          not run when the volume is skipped

@@ -38,7 +38,9 @@ roles/<name>/
 
 `keel-verify` additionally passes `keel_manual_checks` (the `check`
 commands of manual steps, for the summary task). `keel-configure` also
-passes fleet secrets through `KEEL_SECRET_*` environment variables; any
+passes secrets through `KEEL_SECRET_*` environment variables — only the
+three the roles read (`github-token`, `kache-s3-access-key`,
+`kache-s3-secret-key`); no other fleet secret reaches the playbook; any
 task touching `KEEL_SECRET_*` must set `no_log: true`.
 
 Because roles are applied through `include_role`, one role's defaults are
@@ -47,11 +49,12 @@ not visible to another: a role that needs the execution user reads
 sets the same variables for `run-role`.
 
 A role that consumes a fleet secret reads it from the environment through
-`lookup('ansible.builtin.env', 'KEEL_SECRET_<NAME>')` — `keel-configure` maps
-every secret named in `fleet.yaml` to such a variable — and marks every task
-that touches it `no_log: true` (a test enforces this). The `runtime` role,
-for example, expects a fleet with a Kache bucket on a non-EC2 node to name
-the secrets `kache-s3-access-key` and `kache-s3-secret-key`.
+`lookup('ansible.builtin.env', 'KEEL_SECRET_<NAME>')` — `keel-configure`
+passes exactly the three secrets named above, and only when the fleet
+names them — and marks every task that touches it `no_log: true` (a test
+enforces this). The `runtime` role, for example, expects a fleet with a
+Kache bucket on a non-EC2 node to name the secrets `kache-s3-access-key`
+and `kache-s3-secret-key`.
 
 ## The agentfiles role
 

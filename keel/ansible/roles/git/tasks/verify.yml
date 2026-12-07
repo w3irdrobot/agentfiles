@@ -132,6 +132,8 @@
 - name: Stat the private signing key
   ansible.builtin.stat:
     path: "{{ keel_git_signing_key_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_privkey_stat
 
 - name: Assert the private signing key exists with mode 0600
@@ -148,6 +150,8 @@
 - name: Stat the public signing key
   ansible.builtin.stat:
     path: "{{ keel_git_signing_pub_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_pubkey_stat
 
 - name: Assert the public signing key exists
@@ -160,6 +164,8 @@
 - name: Read the public signing key
   ansible.builtin.slurp:
     src: "{{ keel_git_signing_pub_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_pubkey_raw
 
 - name: Parse the signing public key text
@@ -230,6 +236,8 @@
 - name: Stat the allowed-signers file
   ansible.builtin.stat:
     path: "{{ keel_git_allowed_signers_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_allowed_signers_stat
 
 - name: Assert the allowed-signers file exists
@@ -242,6 +250,8 @@
 - name: Read the allowed-signers file
   ansible.builtin.slurp:
     src: "{{ keel_git_allowed_signers_path }}"
+  become: "{{ keel_git_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_allowed_signers_raw
 
 - name: Assert allowed_signers contains this node's signing key for the configured email

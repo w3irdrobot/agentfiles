@@ -56,6 +56,20 @@
       - claude
       - opencode
 
+# The foundation defaults arrive with the base role's variable references
+# unresolved: include_vars does not template a loaded file against its own
+# keys, and one role's defaults are not visible to another. Define the two
+# paths those references name, then resolve the subvolume list so node.md
+# prints real paths instead of templates that would fail to render.
+- name: Define the machine paths the foundation defaults reference
+  ansible.builtin.set_fact:
+    keel_execution_user_home: "{{ keel_agentfiles_home }}"
+    keel_data_top_mount: "{{ keel_agentfiles_base_defaults.keel_data_top_mount }}"
+
+- name: Resolve the data volume's subvolumes for this node
+  ansible.builtin.set_fact:
+    keel_agentfiles_subvolumes: "{{ keel_agentfiles_base_defaults.keel_subvolumes }}"
+
 - name: Resolve the checkout root
   ansible.builtin.set_fact:
     keel_agentfiles_resolved_checkout_root: >-

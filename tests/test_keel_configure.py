@@ -167,8 +167,14 @@ class FleetRolesTest(unittest.TestCase):
         captured = {}
 
         def fake_unlock(_fleet_dir):
+            # Every secret shape a fleet can name, including ones no role
+            # reads; keel-configure must pass only the role secrets on.
             return {"github-token": "secret-value-that-must-not-leak",
-                    "state-passphrase": "state-passphrase-value"}
+                    "state-passphrase": "state-passphrase-value",
+                    "proxmox-api-token": "proxmox-token-value",
+                    "kache-s3-access-key": "kache-access-value",
+                    "kache-s3-secret-key": "kache-secret-value",
+                    "other-secret": "other-secret-value"}
 
         def fake_run(command, **kwargs):
             captured["argv"] = list(command)
@@ -339,6 +345,26 @@ class ConfigureTest(FleetRolesTest):
                          "vars file must be removed after the run")
         self.assertFalse(Path(captured["inventory_path"]).exists(),
                          "inventory must be removed after the run")
+
+    def test_ansible_receives_only_the_secrets_roles_read(self):
+        with self.patch_roles_dir():
+            captured = self.fake_ansible_run()
+            code, _, _ = run_configure([str(self.fleet), "adopt-1"])
+        self.assertEqual(code, 0)
+        secret_keys = sorted(key for key in captured["env"]
+                            if key.startswith("KEEL_SECRET_"))
+        self.assertEqual(secret_keys, [
+            "KEEL_SECRET_GITHUB_TOKEN",
+            "KEEL_SECRET_KACHE_S3_ACCESS_KEY",
+            "KEEL_SECRET_KACHE_S3_SECRET_KEY",
+        ])
+        # The secrets keel-configure itself uses must not leak into the
+        # playbook's environment.
+        combined = " ".join(f"{key}={value}" for key, value
+                            in captured["env"].items())
+        self.assertNotIn("state-passphrase-value", combined)
+        self.assertNotIn("proxmox-token-value", combined)
+        self.assertNotIn("other-secret-value", combined)
 
     def test_verbosity_settings_are_stripped_from_the_ansible_environment(self):
         with self.patch_roles_dir():
@@ -636,8 +662,11 @@ class BootstrapCloseTest(FleetRolesTest):
             self.stub_close_inputs(tailnet="100.64.0.7", ssh_answers=True)
             self.stub_apply(False)
             self.fake_ansible_run()
-            code, _, _ = run_configure([str(self.fleet), "aws-1"])
-        self.assertEqual(code, 0)
+            code, _, stderr = run_configure([str(self.fleet), "aws-1"])
+        self.assertEqual(code, 1)
+        self.assertIn("still open", stderr)
+        self.assertIn("rerun keel-configure", stderr)
+        self.assertIn(self.BOOTSTRAP_CIDR, stderr)
         self.assertEqual(self.recorded_bootstrap(),
                          {"aws-1": self.BOOTSTRAP_CIDR})
         self.assertEqual(self.rendered_cidrs(),

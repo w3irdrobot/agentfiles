@@ -1,11 +1,13 @@
 """Tasks that read paths under the execution user's control must run as the
 execution user, like the rest of their roles.
 
-The listed tasks stat or slurp files a hostile execution user could symlink
-to something only root may read. Run as root they would follow the link and
-leak the target into facts, diffs, and logs. This is a structural check on
-the task files, mirroring test_ansible_no_log: the failure mode is cheap to
-spot when a task loses its become switch in an edit.
+The listed tasks stat, slurp, or otherwise read files a hostile execution
+user could symlink to something only root may read. Run as root they would
+follow the link and leak the target into facts, diffs, and logs — the
+verify tasks read the same files the apply tasks write, so both are held
+to the same rule. This is a structural check on the task files, mirroring
+test_ansible_no_log: the failure mode is cheap to spot when a task loses
+its become switch in an edit.
 """
 
 from pathlib import Path
@@ -25,6 +27,10 @@ SWITCHED_TASKS = [
      "keel_agentfiles_become"),
     ("agentfiles/tasks/timer.yml", "Check the installed timer unit",
      "keel_agentfiles_become"),
+    ("base/tasks/verify.yml", "Check execution user authorized_keys exists",
+     "keel_base_become"),
+    ("base/tasks/verify.yml", "Read execution user authorized_keys",
+     "keel_base_become"),
     ("git/tasks/signing.yml", "Check whether the private signing key already exists",
      "keel_git_become"),
     ("git/tasks/signing.yml", "Check whether the public signing key already exists",
@@ -32,6 +38,16 @@ SWITCHED_TASKS = [
     ("git/tasks/signing.yml", "Read the existing public signing key",
      "keel_git_become"),
     ("git/tasks/signing.yml", "Read the active signing public key",
+     "keel_git_become"),
+    ("git/tasks/verify.yml", "Stat the private signing key",
+     "keel_git_become"),
+    ("git/tasks/verify.yml", "Stat the public signing key",
+     "keel_git_become"),
+    ("git/tasks/verify.yml", "Read the public signing key",
+     "keel_git_become"),
+    ("git/tasks/verify.yml", "Stat the allowed-signers file",
+     "keel_git_become"),
+    ("git/tasks/verify.yml", "Read the allowed-signers file",
      "keel_git_become"),
     ("runtime/tasks/main.yml", "Create the container storage directories",
      "keel_runtime_become"),
@@ -51,6 +67,22 @@ SWITCHED_TASKS = [
      "keel_runtime_become"),
     ("runtime/tasks/credentials.yml",
      "Remove the cache credentials profile when no bucket uses it",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Check the container storage directory",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Check the Kache configuration file",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Read the Kache configuration",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Check the Cargo configuration file",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Read the Cargo configuration",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Check the cache credentials file",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Check the credentials file names the cache profile",
+     "keel_runtime_become"),
+    ("runtime/tasks/verify.yml", "Check the cache profile carries both credential keys",
      "keel_runtime_become"),
 ]
 

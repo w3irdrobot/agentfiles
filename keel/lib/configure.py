@@ -32,6 +32,17 @@ ANSIBLE_CFG = ANSIBLE_DIR / "ansible.cfg"
 SSH_ARGS = "-o BatchMode=yes -o StrictHostKeyChecking=accept-new"
 ROLE_NAME = re.compile(r"[a-z][a-z0-9-]*\Z")
 
+# The only secrets any role reads from the environment: the git role's gh
+# token and the runtime role's cache credentials. Every other fleet secret
+# (the state passphrase, the Proxmox token) is for keel's own commands and
+# never reaches ansible-playbook, so a role cannot be handed a secret it
+# never asked for.
+ROLE_SECRETS = (
+    fleet.GITHUB_TOKEN_SECRET,
+    fleet.KACHE_S3_ACCESS_KEY_SECRET,
+    fleet.KACHE_S3_SECRET_KEY_SECRET,
+)
+
 # How long keel-configure waits after the playbook for the node to answer
 # SSH on its tailnet address before leaving the bootstrap rule alone (the
 # node has just joined, so the peer list and sshd need a moment).
@@ -84,7 +95,10 @@ def execution_user_default():
 
 
 def _secret_env(secrets):
-    """Map secret names to environment variables; values never on argv."""
+    """Map secret names to KEEL_SECRET_* environment variables.
+
+    The caller passes only ROLE_SECRETS; values never appear on argv.
+    """
     env = {}
     seen = {}
     for name, value in secrets.items():
@@ -306,8 +320,10 @@ def _close_bootstrap(fleet_dir, node_name, nodes, user, secrets):
 
     The port 22 rule comes out only after SSH to the node's tailnet address
     works from this machine (D-009); otherwise it stays open and the run
-    says so. The plan is shown and applied only on a confirmation, and a
-    declined apply puts the recorded bootstrap state back as it was.
+    says so. The plan is shown and applied only on a confirmation. A
+    declined apply puts the recorded bootstrap state back as it was and
+    fails the run: the rule is still open, and the operator asked for
+    exactly that, so the exit status must not read as success.
     """
     tofu_dir = Path(fleet_dir) / create.TOFU_DIR
     bootstrap = create.read_bootstrap(tofu_dir)
@@ -334,8 +350,12 @@ def _close_bootstrap(fleet_dir, node_name, nodes, user, secrets):
         # bootstrap.json still says the rule is open — it was never touched —
         # so only the generated input has to go back to what it said.
         create.write_input(fleet_dir, bootstrap)
-    else:
-        create.write_bootstrap(tofu_dir, closed)
+        print(f"keel-configure: {node_name}'s bootstrap SSH rule is still "
+              f"open (port 22 to {bootstrap[node_name]}); rerun "
+              "keel-configure and confirm the plan to close it",
+              file=sys.stderr)
+        return 1
+    create.write_bootstrap(tofu_dir, closed)
     return 0
 
 
@@ -405,7 +425,9 @@ def configure(argv):
 
     try:
         secrets = fleet_secrets.unlock(args.fleet_dir)
-        secret_env = _secret_env(secrets)
+        role_secrets = {
+            name: secrets[name] for name in ROLE_SECRETS if name in secrets}
+        secret_env = _secret_env(role_secrets)
         ansible_playbook = fleet_secrets.find_tool("ansible-playbook")
     except fleet_secrets.SecretsError as error:
         print(f"keel-configure: {error}", file=sys.stderr)

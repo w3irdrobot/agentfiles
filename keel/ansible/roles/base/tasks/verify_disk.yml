@@ -170,7 +170,7 @@
   ansible.builtin.stat:
     path: "{{ subvolume.path }}"
   register: keel_verify_subvol_owners
-  loop: "{{ keel_subvolumes | selectattr('owner') | list }}"
+  loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
   loop_control:
     loop_var: subvolume
     label: "{{ subvolume.path }}"
@@ -189,3 +189,63 @@
   loop_control:
     loop_var: owner_check
     label: "{{ owner_check.subvolume.path }}"
+
+# The home paths must be symlinks the execution user owns, pointing at
+# their mounts: a real directory there means a node configured before the
+# mounts moved out of the home, and a missing link means an agent's
+# ~/projects is not the subvolume at all.
+- name: Check the home paths are symlinks to their mounts
+  ansible.builtin.stat:
+    path: "{{ subvolume.home }}"
+    follow: false
+  register: keel_verify_home_links
+  loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
+  loop_control:
+    loop_var: subvolume
+    label: "{{ subvolume.home }}"
+
+- name: Assert each home path links to its mount and belongs to the user
+  ansible.builtin.assert:
+    that:
+      - link_check.stat.exists
+      - link_check.stat.islnk
+      - link_check.stat.lnk_target == link_check.subvolume.path
+      - link_check.stat.pw_name == keel_execution_user
+    fail_msg: >-
+      {{ link_check.subvolume.home }} must be a symlink owned by
+      {{ keel_execution_user }} pointing at {{ link_check.subvolume.path }}
+  loop: "{{ keel_verify_home_links.results }}"
+  loop_control:
+    loop_var: link_check
+    label: "{{ link_check.subvolume.home }}"
+
+# fstab is what root's boot reads. No mount point in it may sit under the
+# execution user's home: the user owns every component of such a path, and
+# systemd's fstab generator follows symlinks, so a renamed parent directory
+# could redirect the mount onto a system path. This also catches entries a
+# node configured before the mounts moved still carries.
+- name: Read the fstab
+  ansible.builtin.slurp:
+    src: "{{ keel_fstab }}"
+  register: keel_verify_fstab
+
+- name: Parse the fstab's mount points
+  ansible.builtin.set_fact:
+    keel_verify_fstab_mounts: >-
+      {{ (keel_verify_fstab.content | b64decode).splitlines()
+         | map('trim') | reject('equalto', '') | reject('match', '^#')
+         | map('regex_replace', '^\S+\s+(\S+).*$', '\1') | list }}
+
+- name: Assert no fstab mount point sits under the execution user's home
+  ansible.builtin.assert:
+    that:
+      - mount_point is not match('^' ~ keel_execution_user_home ~ '(/|$)')
+    fail_msg: >-
+      {{ keel_fstab }} mounts {{ mount_point }} under the execution user's
+      home {{ keel_execution_user_home }}; the user controls that path, so
+      a symlink there could redirect the mount at boot. Move the mount to a
+      root-owned path and remove the entry.
+  loop: "{{ keel_verify_fstab_mounts }}"
+  loop_control:
+    loop_var: mount_point
+    label: "{{ mount_point }}"

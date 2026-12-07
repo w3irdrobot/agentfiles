@@ -126,6 +126,8 @@
 - name: Check execution user authorized_keys exists
   ansible.builtin.stat:
     path: "{{ keel_execution_user_home }}/.ssh/authorized_keys"
+  become: "{{ keel_base_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_exec_keys_stat
   when: keel_execution_public_key is defined
 
@@ -139,6 +141,8 @@
 - name: Read execution user authorized_keys
   ansible.builtin.slurp:
     src: "{{ keel_execution_user_home }}/.ssh/authorized_keys"
+  become: "{{ keel_base_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_exec_keys
   when: keel_execution_public_key is defined
 

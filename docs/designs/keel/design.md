@@ -106,7 +106,9 @@ applications, where I now want the same set everywhere.
 
 `agent-node` itself is Debian 13 with LUKS on both disks. Its data disk is one
 Btrfs filesystem whose subvolumes hold `projects`, `.cache`, `.cargo`, `/nix`,
-and container storage. Keel keeps that data layout and drops the rest.
+and container storage. Keel keeps that subvolume set and drops the rest, but
+moves the mounts out of the home; see
+[Disks and the operating system](#disks-and-the-operating-system).
 
 ## The approach
 
@@ -168,6 +170,17 @@ both live on the data volume, so the root's filesystem doesn't matter
 That also makes a future Debian node straightforward even though its cloud image
 has an ext4 root.
 
+The subvolumes mount under root-owned `/srv/agent-data/<name>` — `/nix` keeps
+its own root-owned path — owned by the execution user, and each home path
+(`~/projects`, `~/.cache`, `~/.cargo`, `~/.local/share/containers`) is a
+symlink that user owns, pointing at its mount. Nothing root mounts, relabels,
+or chowns sits under the home: systemd's fstab generator follows symlinks at
+boot, and the user owns every directory under their home, so a mount point
+there could be redirected onto a system path by renaming a parent. SELinux
+equivalence rules give the `/srv` mounts the labels their home paths would
+have, so rootless Podman and the tools keep working under enforcing. A real
+directory already at a home path is never moved; the run fails naming it.
+
 There's no LUKS inside the guest. AWS volumes use EBS encryption; Proxmox guests
 rely on the host. Most of this work is public, so what needs protecting is the
 tokens on disk, and those are better served by an unprivileged execution user,
@@ -198,7 +211,7 @@ which run. Proposed roles:
 
 | Role | What it does |
 | --- | --- |
-| `base` | Execution user, data volume and subvolumes, OS auto-updates, Tailscale |
+| `base` | Execution user, data volume mounted under `/srv/agent-data` with home-path symlinks, OS auto-updates, Tailscale |
 | `nix` | Nix with flakes enabled |
 | `runtime` | Rootless Podman, build limits, Kache and its S3 store |
 | `git` | Git identity, `gh` authentication, a node-local SSH signing key |

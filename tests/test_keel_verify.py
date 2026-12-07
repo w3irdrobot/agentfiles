@@ -869,10 +869,23 @@ class BaseDiskVerifyTest(unittest.TestCase):
         self.device.write_bytes(b"")
         self.top_mount = self.tmpdir / "srv-agent-data"
         self.top_mount.mkdir()
+        self.home = self.tmpdir / "home"
+        self.home.mkdir()
         self.projects_mount = self.tmpdir / "projects"
         self.projects_mount.mkdir()
+        self.projects_home = self.home / "projects"
         self.nix_mount = self.tmpdir / "nix"
         self.nix_mount.mkdir()
+        self.fstab = self.tmpdir / "fstab"
+        entries = [
+            (self.top_mount, "defaults,subvolid=5,nofail"),
+            (self.projects_mount, "defaults,subvol=@projects,nofail"),
+            (self.nix_mount, "defaults,subvol=@nix,nofail"),
+        ]
+        self.fstab.write_text(
+            "".join(f"UUID={self.UUID} {path} btrfs {options} 0 0\n"
+                    for path, options in entries),
+            encoding="utf-8")
         self.stub_bin = self.tmpdir / "bin"
         self.stub_bin.mkdir()
         self.user = getpass.getuser()
@@ -919,6 +932,9 @@ fi
 exit 1
 """)
 
+    def link_home_paths(self):
+        self.projects_home.symlink_to(self.projects_mount)
+
     def run_verify_disk(self, device=None):
         scenario = self.tmpdir / "verify_disk_scenario.yml"
         scenario.write_text("""\
@@ -938,10 +954,12 @@ exit 1
             "keel_resolved_data_device": str(device or self.device),
             "keel_data_top_mount": str(self.top_mount),
             "keel_execution_user": self.user,
+            "keel_execution_user_home": str(self.home),
+            "keel_fstab": str(self.fstab),
             "keel_subvolumes": [
                 {"name": "@projects", "path": str(self.projects_mount),
-                 "owner": self.user == self.group},
-                {"name": "@nix", "path": str(self.nix_mount), "owner": False},
+                 "home": str(self.projects_home)},
+                {"name": "@nix", "path": str(self.nix_mount)},
             ],
         }), encoding="utf-8")
 
@@ -956,6 +974,7 @@ exit 1
 
     def test_healthy_btrfs_mounts_pass_with_zero_changes(self):
         self.install_healthy_stubs()
+        self.link_home_paths()
         result = self.run_verify_disk()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("changed=0", result.stdout)
@@ -971,16 +990,51 @@ exit 1
 
     def test_missing_subvolume_fails_naming_the_subvolume(self):
         self.install_healthy_stubs(missing_subvol="@projects")
+        self.link_home_paths()
         result = self.run_verify_disk()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("@projects", result.stdout)
 
     def test_non_btrfs_device_fails_naming_filesystem(self):
         self.write_stub("blkid", "echo ext4\n")
+        self.link_home_paths()
         result = self.run_verify_disk()
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("does not hold a btrfs filesystem", result.stdout)
         self.assertIn("ext4", result.stdout)
+
+    def test_a_real_directory_at_a_home_path_fails_naming_it(self):
+        self.install_healthy_stubs()
+        self.projects_home.mkdir()
+        result = self.run_verify_disk()
+        self.assertNotEqual(result.returncode, 0)
+        combined = result.stdout + result.stderr
+        self.assertIn("must be a symlink", combined)
+        self.assertIn(str(self.projects_home), combined)
+
+    def test_a_home_path_pointing_elsewhere_fails_naming_it(self):
+        self.install_healthy_stubs()
+        elsewhere = self.tmpdir / "elsewhere"
+        elsewhere.mkdir()
+        self.projects_home.symlink_to(elsewhere)
+        result = self.run_verify_disk()
+        self.assertNotEqual(result.returncode, 0)
+        combined = result.stdout + result.stderr
+        self.assertIn("must be a symlink", combined)
+        self.assertIn(str(self.projects_home), combined)
+
+    def test_an_fstab_mount_point_under_the_home_fails_naming_it(self):
+        self.install_healthy_stubs()
+        self.link_home_paths()
+        with self.fstab.open("a", encoding="utf-8") as handle:
+            handle.write(
+                f"UUID={self.UUID} {self.home / 'projects'} "
+                "btrfs defaults,nofail 0 0\n")
+        result = self.run_verify_disk()
+        self.assertNotEqual(result.returncode, 0)
+        combined = result.stdout + result.stderr
+        self.assertIn("under the execution user's home", combined)
+        self.assertIn(str(self.home / "projects"), combined)
 
 
 if __name__ == "__main__":

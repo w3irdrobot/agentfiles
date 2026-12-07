@@ -117,8 +117,16 @@ Rules worth knowing:
   least one of the other four.
 - Values that look like private keys or tokens are refused; secrets live in
   Bitwarden and reach Keel by name, never by value.
-- Node names must match their file name and be unique; SSH key material is
-  parsed, not just eyeballed.
+- Values carrying Ansible template syntax (`{{`, `{%`, `{#`) are refused:
+  `keel-configure` and `keel-verify` pass fleet values to Ansible as extra
+  vars, and Ansible renders extra vars as templates.
+- Node names must match their file name and be unique, and use only lowercase
+  letters, digits, and hyphens, starting and ending with a letter or digit,
+  at most 63 characters — the narrowest of every provider's rules and a
+  hostname's. SSH key material is parsed, not just eyeballed.
+- `kache.bucket` must be a valid S3 bucket name: 3–63 characters of lowercase
+  letters, digits, dots, and hyphens, starting and ending with a letter or
+  digit.
 - Created nodes run Fedora, and their `data_gb` is at least 1: every created
   node has a data volume
   ([D-008](../docs/designs/keel/decisions.md)).
@@ -165,7 +173,8 @@ plan, and applies it on your confirmation. This machine must be logged in to
 the tailnet, and the tofu run needs the same AWS credentials in the
 environment as `keel-create`. If the node never answers, the rule stays open
 and the run says so; rerun `keel-configure` once it does. A declined apply
-leaves the recorded bootstrap state as it was.
+leaves the recorded bootstrap state as it was, exits non-zero, and says
+the port is still open and to rerun `keel-configure` to close it.
 
 `--data-device` names the block device for an adopted machine's Btrfs data
 volume (for example `/dev/sdb`); created nodes take theirs from OpenTofu
@@ -174,25 +183,36 @@ stable by-id path. An AWS node's carries the data volume's EBS ID: a
 Nitro guest has no stable device name, so the `base` role resolves the ID
 to udev's `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<volume ID
 without its dash>` link on the node and fails closed, naming the volume,
-when no single device matches. Without one the `base` role skips the data volume setup,
-and you see a note saying so. With one, the role formats the device as
-Btrfs only when it has no filesystem, creates the `@projects`, `@cache`,
-`@cargo`, `@nix`, and `@containers` subvolumes, and mounts them as on
-`agent-node`.
+when no single device matches. Without one the `base` role skips the data
+volume setup, and you see a note saying so. With one, the role formats the
+device as Btrfs only when it has no filesystem, creates the `@projects`,
+`@cache`, `@cargo`, `@nix`, and `@containers` subvolumes, and mounts them
+under root-owned `/srv/agent-data/<name>` (`/nix` keeps its own path). The
+home paths — `~/projects`, `~/.cache`, `~/.cargo`,
+`~/.local/share/containers` — become symlinks the execution user owns,
+pointing at their mounts, so no mount sits at a path the user controls:
+systemd's fstab generator follows symlinks at boot, and the user owns
+every directory under their home. A real directory already at a home path
+is never moved or merged; the run fails naming it, and you decide what to
+do with the contents.
 
 Secrets come from the fleet's `secrets` list, decrypted with one touch at
-the start of the run and passed to Ansible as `KEEL_SECRET_<NAME>`
-environment variables (names upper-cased, non-alphanumerics become `_`).
-Values never appear in the command line, and roles must use `no_log: true`
-on tasks that handle them.
+the start of the run. Only the secrets the roles read — the GitHub token
+and the two Kache S3 keys — are passed to Ansible, as `KEEL_SECRET_<NAME>`
+environment variables (names upper-cased, non-alphanumerics become `_`);
+the rest, like the state passphrase and the Proxmox token, stay in Keel's
+own commands and never reach the playbook. Values never appear in the
+command line, and roles must use `no_log: true` on tasks that handle them.
 
 ### The base role and the role tests
 
 `keel/ansible/roles/base` sets up the execution user (no sudo), the SSH
 keys from `fleet.yaml`, the data volume (resolving an AWS node's EBS
-volume ID to its device on the node), `dnf-automatic` (installs updates,
-never reboots), and Tailscale: installed and enabled, and logged in by
-`keel-configure`'s run when the node isn't on a tailnet yet.
+volume ID to its device on the node; subvolumes mounted under
+`/srv/agent-data/<name>` and linked from the home), `dnf-automatic`
+(installs updates, never reboots), and Tailscale: installed and enabled,
+and logged in by `keel-configure`'s run when the node isn't on a tailnet
+yet.
 
 `keel/ansible/tests/run-role <role>` runs a role against a throwaway Fedora
 container with systemd under Podman, applies it twice, fails if the second run
@@ -329,6 +349,20 @@ stays usable on any machine. Set `KEEL_MODULE_CHECKOUT` to generate the
 root from a local checkout instead, for trying keel out before anything is
 pushed. AWS credentials come from the normal AWS profile; `tofu` takes
 them from the environment.
+
+Two behaviors are worth knowing before you apply a plan:
+
+- Replacing an AWS instance replaces its data volume too. The volume is
+  created in the instance's availability zone, so anything that replaces the
+  instance — a new instance type, a moved subnet — plans the volume for
+  replacement as well, and the Btrfs filesystem, the Kache cache, and
+  anything else on it go with it. The plan shows the destruction before you
+  confirm; keeping volumes across replacements is future work.
+- The fleet's name comes from its directory, and it prefixes every AWS and
+  Proxmox resource (the VPC, subnets, security groups, IAM roles). Renaming
+  or recloning the fleet directory changes the name, so the next plan shows
+  the old resources destroyed and new ones created. Clone the directory
+  under the name you want before the first apply.
 
 The OpenTofu modules live in [tofu/modules](tofu/modules) and the root
 template in [tofu/root-template](tofu/root-template):

@@ -27,11 +27,27 @@ DEFAULTABLE_KEYS = ("os", "role", "tools")
 FLEET_KEYS = {"project_id", "secrets", "ssh_keys", "defaults", "proxmox", "git"}
 PROXMOX_TOKEN_SECRET = "proxmox-api-token"
 GITHUB_TOKEN_SECRET = "github-token"
+# The runtime role's cache credentials, for nodes without an instance profile.
+KACHE_S3_ACCESS_KEY_SECRET = "kache-s3-access-key"
+KACHE_S3_SECRET_KEY_SECRET = "kache-s3-secret-key"
 PROXMOX_VM_ID_MIN = 100
 PROXMOX_VM_ID_MAX = 999999999
 # A branch, tag, or commit name git can take as a positional argument: no
 # whitespace, and no leading dash git would read as an option.
 AGENTFILES_REVISION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]*")
+# Node names every provider and hostname accepts: lowercase letters,
+# digits, and hyphens, starting and ending with a letter or digit, at
+# most 63 characters — the shape of a DNS label, which is the narrowest
+# of AWS resource names, Proxmox VM names, and hostnames.
+NODE_NAME = re.compile(r"[a-z][a-z0-9-]{0,61}[a-z0-9]")
+# S3 bucket names: 3-63 characters of lowercase letters, digits, dots,
+# and hyphens, starting and ending with a letter or digit. Anything else —
+# including a glob — is not a bucket Keel would ever mean.
+S3_BUCKET_NAME = re.compile(r"[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]")
+# Ansible renders the values keel-configure and keel-verify pass as extra
+# vars, so a fleet string carrying template syntax would be executed, not
+# copied. Every one of these markers opens a template.
+TEMPLATE_MARKERS = ("{{", "{%", "{#")
 
 SSH_KEY_TYPES = {
     "ssh-ed25519",
@@ -191,6 +207,31 @@ def _scan_for_secrets(value, file, field, problems):
                 problems.append(
                     f"{file}: {field}: looks like a private key or token value; "
                     "secrets belong in Bitwarden, not in this file")
+                break
+
+
+def _scan_for_templates(value, file, field, problems):
+    """Reject Ansible template syntax in every string, naming where it is.
+
+    keel-configure and keel-verify hand fleet values to Ansible as extra
+    vars, and Ansible renders extra vars as templates — so `{{`, `{%`, and
+    `{#` in a fleet file would execute as a template on the node instead of
+    arriving as the literal string their author wrote.
+    """
+    if isinstance(value, dict):
+        for key, item in value.items():
+            child = f"{field}.{_key_text(key)}" if field else _key_text(key)
+            _scan_for_templates(item, file, child, problems)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _scan_for_templates(item, file, f"{field}[{index}]", problems)
+    elif isinstance(value, str):
+        for marker in TEMPLATE_MARKERS:
+            if marker in value:
+                problems.append(
+                    f"{file}: {field}: template syntax is not allowed "
+                    f"(found {marker}); Ansible renders fleet values as "
+                    "templates, so this would not arrive as written")
                 break
 
 
@@ -405,7 +446,12 @@ def _check_kache(value, file, problems):
         problems.append(f"{file}: kache: expected a mapping")
         return
     _unknown_keys(value, {"bucket", "region"}, file, "kache", problems)
-    _string(value.get("bucket"), file, "kache.bucket", problems)
+    bucket = _string(value.get("bucket"), file, "kache.bucket", problems)
+    if bucket is not None and not S3_BUCKET_NAME.fullmatch(bucket):
+        problems.append(
+            f"{file}: kache.bucket: expected an S3 bucket name (3-63 "
+            "characters of lowercase letters, digits, dots, and hyphens, "
+            f"starting and ending with a letter or digit), got {_describe(bucket)}")
     _string(value.get("region"), file, "kache.region", problems)
 
 
@@ -508,6 +554,7 @@ def _check_fleet(fleet_path, problems):
     file = str(fleet_path)
     _unknown_keys(data, FLEET_KEYS, file, "", problems)
     _scan_for_secrets(data, file, "", problems)
+    _scan_for_templates(data, file, "", problems)
     _string(data.get("project_id"), file, "project_id", problems)
     if "proxmox" in data:
         _check_proxmox_endpoint(data["proxmox"], file, problems)
@@ -554,6 +601,7 @@ def _check_node(node_path, file_stem, defaults, problems, fleet_git=None):
     file = str(node_path)
     _unknown_keys(raw, NODE_KEYS, file, "", problems)
     _scan_for_secrets(raw, file, "", problems)
+    _scan_for_templates(raw, file, "", problems)
 
     # Defaults fill in what the node doesn't set; node values win.
     node = {**defaults, **raw}
@@ -564,6 +612,12 @@ def _check_node(node_path, file_stem, defaults, problems, fleet_git=None):
                         f"got {_describe(name)}")
     elif not name.strip():
         problems.append(f"{file}: name: expected a non-empty string")
+    elif not NODE_NAME.fullmatch(name):
+        problems.append(
+            f"{file}: name: expected lowercase letters, digits, and "
+            "hyphens, starting and ending with a letter or digit, at most "
+            "63 characters — the narrowest of every provider's and a "
+            f"hostname's rules, got {_describe(name)}")
     elif name != file_stem:
         problems.append(f"{file}: name: {_describe(name)} does not match the file name "
                         f"{_describe(file_stem)}")

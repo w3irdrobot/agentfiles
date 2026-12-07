@@ -92,6 +92,14 @@ class FleetTestCase(unittest.TestCase):
         )
         return problems
 
+    def assert_problem(self, problems, *parts):
+        """Assert one problem names every part: file, field, and wording."""
+        self.assertTrue(
+            any(all(part in problem for part in parts)
+                for problem in problems),
+            "no problem mentions "
+            f"{' and '.join(map(repr, parts))}: {problems}")
+
     def run_cli(self, *args):
         return subprocess.run([sys.executable, str(CLI), "keel-check", *args],
                               capture_output=True, text=True)
@@ -361,6 +369,39 @@ tools: [codex]
         node = AWS_NODE.replace("name: builder-1", "name: other-name")
         self.check_fails("other-name", nodes={"builder-1.yaml": node})
 
+    def test_node_name_rejects_uppercase(self):
+        node = AWS_NODE.replace("name: builder-1", "name: Builder-1")
+        problems = self.validate(nodes={"Builder-1.yaml": node})
+        self.assert_problem(problems, "Builder-1.yaml: name:", "lowercase")
+
+    def test_node_name_rejects_a_leading_digit(self):
+        node = AWS_NODE.replace("name: builder-1", "name: 1builder")
+        problems = self.validate(nodes={"1builder.yaml": node})
+        self.assert_problem(
+            problems, "1builder.yaml: name:", "starting and ending")
+
+    def test_node_name_rejects_a_trailing_hyphen(self):
+        node = AWS_NODE.replace("name: builder-1", "name: builder-")
+        problems = self.validate(nodes={"builder-.yaml": node})
+        self.assert_problem(
+            problems, "builder-.yaml: name:", "starting and ending",
+            "got 'builder-'")
+
+    def test_node_name_rejects_underscores(self):
+        node = AWS_NODE.replace("name: builder-1", "name: builder_1")
+        problems = self.validate(nodes={"builder_1.yaml": node})
+        self.assert_problem(problems, "builder_1.yaml: name:", "hyphens")
+
+    def test_node_name_rejects_64_characters(self):
+        node = AWS_NODE.replace("name: builder-1", "name: " + "a" * 64)
+        problems = self.validate(nodes={"a" * 64 + ".yaml": node})
+        self.assert_problem(problems, "name:", "63")
+
+    def test_node_name_accepts_63_characters(self):
+        name = "a" * 61 + "-1"
+        node = AWS_NODE.replace("name: builder-1", f"name: {name}")
+        self.check(nodes={f"{name}.yaml": node})
+
     def test_duplicate_names_across_extensions(self):
         self.check_fails("more than one node file",
                          nodes={"builder-1.yaml": AWS_NODE, "builder-1.yml": AWS_NODE})
@@ -380,6 +421,100 @@ tools: [codex]
     def test_kache_requires_a_region(self):
         node = AWS_NODE + "kache:\n  bucket: example-build-cache\n"
         self.check_fails("kache.region", nodes={"builder-1.yaml": node})
+
+    def test_kache_bucket_accepts_dots_and_hyphens(self):
+        node = AWS_NODE + (
+            "kache:\n"
+            "  bucket: my.build-cache-1\n"
+            "  region: us-east-2\n"
+        )
+        self.check(nodes={"builder-1.yaml": node})
+
+    def test_kache_bucket_rejects_a_glob(self):
+        node = AWS_NODE + (
+            "kache:\n"
+            "  bucket: \"*\"\n"
+            "  region: us-east-2\n"
+        )
+        problems = self.check_fails(
+            "kache.bucket", nodes={"builder-1.yaml": node})
+        self.assert_problem(
+            problems, "kache.bucket", "S3 bucket name", "got '*'")
+
+    def test_kache_bucket_rejects_uppercase(self):
+        node = AWS_NODE + (
+            "kache:\n"
+            "  bucket: Example-Cache\n"
+            "  region: us-east-2\n"
+        )
+        self.check_fails("kache.bucket", nodes={"builder-1.yaml": node})
+
+    def test_kache_bucket_rejects_two_characters(self):
+        node = AWS_NODE + (
+            "kache:\n"
+            "  bucket: ab\n"
+            "  region: us-east-2\n"
+        )
+        self.check_fails("kache.bucket", nodes={"builder-1.yaml": node})
+
+    def test_kache_bucket_rejects_64_characters(self):
+        node = AWS_NODE + (
+            "kache:\n"
+            f"  bucket: {'a' * 64}\n"
+            "  region: us-east-2\n"
+        )
+        self.check_fails("kache.bucket", nodes={"builder-1.yaml": node})
+
+    def test_kache_bucket_rejects_a_leading_hyphen(self):
+        node = AWS_NODE + (
+            "kache:\n"
+            "  bucket: -example\n"
+            "  region: us-east-2\n"
+        )
+        self.check_fails("kache.bucket", nodes={"builder-1.yaml": node})
+
+    def test_kache_bucket_rejects_a_trailing_hyphen(self):
+        node = AWS_NODE + (
+            "kache:\n"
+            "  bucket: example-\n"
+            "  region: us-east-2\n"
+        )
+        self.check_fails("kache.bucket", nodes={"builder-1.yaml": node})
+
+    def test_template_syntax_in_a_node_string_is_rejected(self):
+        node = AWS_NODE.replace(
+            "role: builder", "role: \"{{ lookup('env', 'HOME') }}\"")
+        problems = self.check_fails(
+            "template syntax", nodes={"builder-1.yaml": node})
+        self.assert_problem(
+            problems, "builder-1.yaml: role:", "template syntax")
+
+    def test_template_syntax_in_a_nested_node_value_is_rejected(self):
+        node = AWS_NODE.replace(
+            "region: us-east-2", "region: '{% raw %}x{% endraw %}'")
+        problems = self.check_fails(
+            "template syntax", nodes={"builder-1.yaml": node})
+        self.assert_problem(
+            problems, "builder-1.yaml: aws.region:", "template syntax")
+
+    def test_template_syntax_in_a_list_item_is_rejected(self):
+        node = AWS_NODE.replace(
+            "tools: [codex, paseo]", 'tools: ["{# comment #}"]')
+        problems = self.check_fails(
+            "template syntax", nodes={"builder-1.yaml": node})
+        self.assert_problem(
+            problems, "builder-1.yaml: tools[0]:", "template syntax")
+
+    def test_template_syntax_in_a_fleet_string_is_rejected(self):
+        fleet_yaml = FLEET.replace(
+            "role: builder\n", 'role: "{{ ansible_hostname }}"\n')
+        problems = self.check_fails("template syntax", fleet_yaml=fleet_yaml)
+        self.assert_problem(
+            problems, "fleet.yaml: defaults.role:", "template syntax")
+
+    def test_a_lone_brace_is_not_template_syntax(self):
+        node = AWS_NODE + "git:\n  name: Alex {curly}\n"
+        self.check(nodes={"builder-1.yaml": node})
 
     def test_agentfiles_rejects_non_boolean_pull_timer(self):
         node = AWS_NODE + "agentfiles:\n  pull_timer: yes please\n"
@@ -524,6 +659,18 @@ CLI_CASES = [
     ("node name does not match the file", FLEET,
      {"builder-1.yaml": AWS_NODE.replace("name: builder-1", "name: other-name")},
      "builder-1.yaml", ["name", "does not match"], []),
+    ("node name with uppercase letters", FLEET,
+     {"Builder-1.yaml": AWS_NODE.replace(
+         "name: builder-1", "name: Builder-1")},
+     "Builder-1.yaml", ["name", "lowercase"], []),
+    ("node name with an underscore", FLEET,
+     {"builder_1.yaml": AWS_NODE.replace(
+         "name: builder-1", "name: builder_1")},
+     "builder_1.yaml", ["name", "hyphens"], []),
+    ("node name that is too long", FLEET,
+     {"a" * 64 + ".yaml": AWS_NODE.replace(
+         "name: builder-1", "name: " + "a" * 64)},
+     None, ["name", "63"], []),
     ("node has an unknown key", FLEET,
      {"builder-1.yaml": AWS_NODE + "bogus: true\n"},
      "builder-1.yaml", ["bogus"], []),
@@ -593,6 +740,25 @@ CLI_CASES = [
     ("kache missing its region", FLEET,
      {"builder-1.yaml": AWS_NODE + "kache:\n  bucket: example-build-cache\n"},
      "builder-1.yaml", ["kache.region"], []),
+    ("kache bucket that is a glob", FLEET,
+     {"builder-1.yaml": AWS_NODE + (
+         "kache:\n"
+         "  bucket: \"*\"\n"
+         "  region: us-east-2\n")},
+     "builder-1.yaml", ["kache.bucket", "S3 bucket name", "got '*'"], []),
+    ("kache bucket with uppercase letters", FLEET,
+     {"builder-1.yaml": AWS_NODE + (
+         "kache:\n"
+         "  bucket: Example-Cache\n"
+         "  region: us-east-2\n")},
+     "builder-1.yaml", ["kache.bucket"], []),
+    ("template syntax in a node value", FLEET,
+     {"builder-1.yaml": AWS_NODE.replace(
+         "role: builder", "role: \"{{ lookup('env', 'HOME') }}\"")},
+     "builder-1.yaml", ["role", "template syntax"], []),
+    ("template syntax in a fleet value",
+     FLEET.replace("role: builder\n", 'role: "{{ ansible_hostname }}"\n'),
+     None, "fleet.yaml", ["defaults.role", "template syntax"], []),
     ("agentfiles pull_timer not a boolean", FLEET,
      {"builder-1.yaml": AWS_NODE + "agentfiles:\n  pull_timer: yes please\n"},
      "builder-1.yaml", ["pull_timer"], []),

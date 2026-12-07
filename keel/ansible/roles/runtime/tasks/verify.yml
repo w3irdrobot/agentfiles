@@ -63,6 +63,8 @@
 - name: Check the container storage directory
   ansible.builtin.stat:
     path: "{{ keel_execution_user_home }}/.local/share/containers"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_containers_stat
 
 - name: Assert the container storage directory belongs to the execution user
@@ -144,6 +146,8 @@
 - name: Check the Kache configuration file
   ansible.builtin.stat:
     path: "{{ keel_execution_user_home }}/.config/kache/config.toml"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_kache_conf_stat
 
 - name: Assert the Kache configuration is private to the execution user
@@ -159,6 +163,8 @@
 - name: Read the Kache configuration
   ansible.builtin.slurp:
     src: "{{ keel_execution_user_home }}/.config/kache/config.toml"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_kache_conf
 
 - name: Parse the Kache configuration lines
@@ -253,6 +259,8 @@
 - name: Check the Cargo configuration file
   ansible.builtin.stat:
     path: "{{ keel_execution_user_home }}/.cargo/config.toml"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_cargo_stat
 
 - name: Assert the Cargo configuration belongs to the execution user
@@ -268,6 +276,8 @@
 - name: Read the Cargo configuration
   ansible.builtin.slurp:
     src: "{{ keel_execution_user_home }}/.cargo/config.toml"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_cargo_conf
 
 - name: Assert Cargo uses Kache as its wrapper with the build limit
@@ -295,6 +305,8 @@
 - name: Check the cache credentials file
   ansible.builtin.stat:
     path: "{{ keel_execution_user_home }}/.aws/credentials"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_credentials_stat
   when: keel_kache_uses_profile
 
@@ -317,6 +329,8 @@
       - -q
       - "[{{ keel_kache_aws_profile }}]"
       - "{{ keel_execution_user_home }}/.aws/credentials"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_credentials_profile
   changed_when: false
   failed_when: false
@@ -346,6 +360,8 @@
         in_profile && /^aws_secret_access_key[[:space:]]*=[[:space:]]*[^[:space:]]/ { have_key = 1 }
         END { exit !(have_id && have_key) }
       - "{{ keel_execution_user_home }}/.aws/credentials"
+  become: "{{ keel_runtime_become }}"
+  become_user: "{{ keel_execution_user }}"
   register: keel_verify_runtime_credentials_keys
   changed_when: false
   failed_when: false

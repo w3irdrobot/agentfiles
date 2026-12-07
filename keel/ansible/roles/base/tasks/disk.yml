@@ -1,10 +1,15 @@
 ---
 # The data volume: one Btrfs filesystem on keel_resolved_data_device —
 # the device keel-configure was given, or the by-id link an AWS node's
-# volume resolved to — with a subvolume per workspace area, mounted the
-# way agent-node has it. The format step is the only destructive one, and
-# it runs only when the probe says the device is blank. A device holding
-# anything but Btrfs, or one blkid cannot read, stops the play first.
+# volume resolved to — with a subvolume per workspace area. The subvolumes
+# mount under root-owned /srv/agent-data/<name>, and the home paths
+# (~/projects, ~/.cache, ~/.cargo, ~/.local/share/containers) are symlinks
+# the execution user owns, so no mount sits at a path the user controls:
+# systemd's fstab generator follows symlinks at boot, and a renamed
+# ~/.local/share must never be able to point one at /etc. The format step
+# is the only destructive one, and it runs only when the probe says the
+# device is blank. A device holding anything but Btrfs, or one blkid
+# cannot read, stops the play first.
 
 - name: Install btrfs-progs
   ansible.builtin.package:
@@ -75,65 +80,11 @@
   ansible.builtin.set_fact:
     keel_data_uuid: "{{ keel_device_uuid.stdout | trim }}"
 
-- name: Work out the parent directories of the user-owned mount points
-  ansible.builtin.set_fact:
-    keel_user_mount_parents: >-
-      {{ keel_subvolumes | selectattr('owner') | map(attribute='path')
-         | map('dirname') | unique | sort
-         | reject('equalto', keel_execution_user_home) | list }}
-
-# Root mounts, relabels, and chowns the user-owned paths below; every one
-# of those operations follows symlinks. The user owns their home, so any
-# component of those paths can be swapped for a symlink to a directory root
-# cares about. Work out the components under the home that must not be a
-# symlink: each user mount path plus three levels of parents, which reaches
-# the home for the deepest path the defaults define (.local/share/containers).
-- name: Work out every path under the home that root must not follow
-  ansible.builtin.set_fact:
-    keel_user_path_chain: >-
-      {%- set roots = keel_subvolumes | selectattr('owner') | map(attribute='path') | list -%}
-      {%- set level1 = roots | map('dirname') | list -%}
-      {%- set level2 = level1 | map('dirname') | list -%}
-      {%- set level3 = level2 | map('dirname') | list -%}
-      {{ (roots + level1 + level2 + level3) | unique
-         | select('match', '^' + keel_execution_user_home + '/') | list }}
-
-# A symlink anywhere in that chain would redirect root's mount, restorecon,
-# or chown at whatever it names. Refuse before any of those run.
-- name: Check the user-owned paths and their parents for symlinks
-  ansible.builtin.stat:
-    path: "{{ item }}"
-    follow: false
-  loop: "{{ keel_user_path_chain }}"
-  loop_control:
-    label: "{{ item }}"
-  register: keel_user_path_stats
-  check_mode: false
-
-- name: Fail when a path root must not follow is a symlink
-  ansible.builtin.fail:
-    msg: >-
-      {{ item.item }} is a symlink; refusing to mount over, relabel, or
-      chown its target as root. Remove the link and run again.
-  loop: "{{ keel_user_path_stats.results }}"
-  loop_control:
-    label: "{{ item.item }}"
-  when: item.stat.islnk | default(false)
-
-# The directories under the execution user's home are created as that
-# user, so a symlink planted in the home never redirects root's writes;
-# system mount points stay root-owned.
-- name: Create the parent directories of the user-owned mount points
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: directory
-    owner: "{{ keel_execution_user }}"
-    group: "{{ keel_execution_user }}"
-    mode: "0755"
-  become: "{{ keel_base_become }}"
-  become_user: "{{ keel_execution_user }}"
-  loop: "{{ keel_user_mount_parents }}"
-
+# Every mount point sits under root-owned directories (/srv/agent-data for
+# the subvolumes, / for /nix), so root can create, mount, relabel, and
+# chown them and no symlink in the execution user's home can redirect any
+# of it. The user-owned mount points get their owner here as well: the
+# chown follows no path the user controls.
 - name: Create the system mount points
   ansible.builtin.file:
     path: "{{ item }}"
@@ -141,18 +92,19 @@
     mode: "0755"
   loop: >-
     {{ [keel_data_top_mount]
-       + (keel_subvolumes | rejectattr('owner') | map(attribute='path') | list) }}
+       + (keel_subvolumes | rejectattr('home', 'defined')
+          | map(attribute='path') | list) }}
 
-- name: Create the user mount points
+- name: Create the user-owned mount points
   ansible.builtin.file:
-    path: "{{ item }}"
+    path: "{{ item.path }}"
     state: directory
     owner: "{{ keel_execution_user }}"
     group: "{{ keel_execution_user }}"
     mode: "0755"
-  become: "{{ keel_base_become }}"
-  become_user: "{{ keel_execution_user }}"
-  loop: "{{ keel_subvolumes | selectattr('owner') | map(attribute='path') | list }}"
+  loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
 
 - name: Fail when the device has no filesystem to mount
   ansible.builtin.fail:
@@ -171,6 +123,7 @@
     fstype: btrfs
     opts: defaults,subvolid=5,nofail,x-systemd.device-timeout=10
     state: mounted
+    fstab: "{{ keel_fstab }}"
   when: keel_data_uuid != ''
 
 - name: Create the subvolumes
@@ -194,16 +147,15 @@
     fstype: btrfs
     opts: "defaults,subvol={{ subvolume.name }},nofail,x-systemd.device-timeout=10"
     state: mounted
+    fstab: "{{ keel_fstab }}"
   when: keel_data_uuid != ''
   loop: "{{ keel_subvolumes }}"
   loop_control:
     loop_var: subvolume
 
-# A fresh subvolume keeps the label it had as a mount point, which confines
-# nothing the way the default file contexts do — rootless Podman's storage is
-# the path that breaks first. Relabel every subvolume mount against the
-# running SELinux policy. Skipped where SELinux is not enabled (test
-# containers); the nix role re-applies /nix with its own policy module.
+# Probe SELinux through its filesystem: the ansible_selinux fact would say
+# the same, but only where the node has the Python bindings for it. The
+# relabel tasks below skip when it is absent (test containers).
 - name: Check whether SELinux is enabled in the kernel
   ansible.builtin.stat:
     path: "{{ keel_selinuxfs_path }}"
@@ -218,9 +170,53 @@
   ansible.builtin.package:
     name:
       - policycoreutils
+      - policycoreutils-python-utils
     state: present
   when: keel_selinux_enabled
 
+# The /srv mounts would otherwise carry the labels /srv gets, not the
+# home paths' contexts (user_home_t, container_home_t, and whatever else
+# the policy assigns) — rootless Podman's storage is the path that breaks
+# first. Each user-owned mount is declared equivalent to its home path, so
+# it keeps the label that path would have. The listing check keeps the
+# rule idempotent; semanage refuses a second identical -a.
+- name: List the SELinux file context rules
+  ansible.builtin.command:
+    argv:
+      - semanage
+      - fcontext
+      - -l
+  register: keel_selinux_fcontexts
+  changed_when: false
+  when: keel_selinux_enabled
+
+- name: Give the /srv mounts their home paths' SELinux labels
+  ansible.builtin.command:
+    argv:
+      - semanage
+      - fcontext
+      - -a
+      - -e
+      - "{{ subvolume.home }}"
+      - "{{ subvolume.path }}"
+  loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
+  loop_control:
+    loop_var: subvolume
+    label: "{{ subvolume.path }}"
+  vars:
+    fcontext_rule_exists: >-
+      {{ keel_selinux_fcontexts.stdout_lines
+         | select('search', subvolume.path | regex_escape)
+         | select('search', subvolume.home | regex_escape)
+         | list | length > 0 }}
+  when:
+    - keel_selinux_enabled
+    - not fcontext_rule_exists
+  changed_when: true
+
+# Relabel every subvolume mount against the running SELinux policy, the
+# equivalence rules included. Skipped where SELinux is not enabled (test
+# containers); the nix role re-applies /nix with its own policy module.
 - name: Restore the default SELinux contexts on the subvolume mounts
   ansible.builtin.command:
     argv:
@@ -240,8 +236,7 @@
 # Reach the subvolumes through the root-owned top mount: every path
 # component there is root-controlled, so this chown cannot be redirected by
 # a symlink in the user's home. Only when the volume was actually mounted —
-# otherwise /srv holds nothing to chown and the home directories were
-# already made by the user's own tasks.
+# otherwise /srv holds nothing to chown.
 - name: Give the user-owned subvolumes to the execution user
   ansible.builtin.file:
     path: "{{ keel_data_top_mount }}/{{ subvolume.name }}"
@@ -249,7 +244,85 @@
     mode: "0755"
     owner: "{{ keel_execution_user }}"
     group: "{{ keel_execution_user }}"
-  loop: "{{ keel_subvolumes | selectattr('owner') | list }}"
+  loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
   loop_control:
     loop_var: subvolume
+  when: keel_data_uuid != ''
+
+# The home paths are symlinks the execution user owns, pointing at their
+# mounts. Every task here runs as that user: root creating or reading under
+# the home would follow a symlink planted in it. A real directory already
+# at a home path — empty or holding files — is never moved or merged;
+# the run fails naming it, and the operator decides what to do.
+- name: Create the home paths' parent directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0755"
+  # The home itself is left alone: it already exists, and its mode is the
+  # user's business (Fedora homes are 0700), not Keel's.
+  loop: >-
+    {{ keel_subvolumes | selectattr('home', 'defined') | map(attribute='home')
+       | map('dirname') | unique
+       | reject('equalto', keel_execution_user_home) | list }}
+  become: "{{ keel_base_become }}"
+  become_user: "{{ keel_execution_user }}"
+  when: keel_data_uuid != ''
+
+- name: Check the home paths
+  ansible.builtin.stat:
+    path: "{{ subvolume.home }}"
+    follow: false
+  loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
+  loop_control:
+    loop_var: subvolume
+    label: "{{ subvolume.home }}"
+  register: keel_home_path_stats
+  become: "{{ keel_base_become }}"
+  become_user: "{{ keel_execution_user }}"
+  when: keel_data_uuid != ''
+
+- name: Fail when a home path is a real directory
+  ansible.builtin.fail:
+    msg: >-
+      {{ home_check.subvolume.home }} is a real directory; Keel mounts
+      {{ home_check.subvolume.name }} at {{ home_check.subvolume.path }}
+      and links this path to it. Move its contents somewhere else, remove
+      the directory, and run again; Keel never moves it.
+  loop: "{{ keel_home_path_stats.results }}"
+  loop_control:
+    loop_var: home_check
+    label: "{{ home_check.subvolume.home }}"
+  when:
+    - keel_data_uuid != ''
+    - home_check.stat.exists | default(false)
+    - home_check.stat.isdir | default(false)
+
+- name: Fail when a home path is a symlink pointing somewhere else
+  ansible.builtin.fail:
+    msg: >-
+      {{ home_check.subvolume.home }} is a symlink to
+      {{ home_check.stat.lnk_target | default('') }}, not to its mount at
+      {{ home_check.subvolume.path }}; Keel never repoints an existing
+      link. Remove it and run again.
+  loop: "{{ keel_home_path_stats.results }}"
+  loop_control:
+    loop_var: home_check
+    label: "{{ home_check.subvolume.home }}"
+  when:
+    - keel_data_uuid != ''
+    - home_check.stat.islnk | default(false)
+    - home_check.stat.lnk_target | default('') != home_check.subvolume.path
+
+- name: Link each home path to its mount
+  ansible.builtin.file:
+    src: "{{ subvolume.path }}"
+    dest: "{{ subvolume.home }}"
+    state: link
+  loop: "{{ keel_subvolumes | selectattr('home', 'defined') | list }}"
+  loop_control:
+    loop_var: subvolume
+    label: "{{ subvolume.home }}"
+  become: "{{ keel_base_become }}"
+  become_user: "{{ keel_execution_user }}"
   when: keel_data_uuid != ''
