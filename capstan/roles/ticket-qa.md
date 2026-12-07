@@ -19,9 +19,10 @@ missed.
 - For every acceptance criterion, show the evidence: a file and line, a test
   name and its result, or a command and its output. A criterion without
   evidence fails.
-- Run the tests yourself: the quick tests, then the slow integration or
-  end-to-end tests once on the commit you review. Write your own probes in scratch outside the
-  repository: for each rule the ticket sets, show an input that should be
+- Run the quick tests yourself. Run slow or end-to-end tests only when the
+  ticket's criteria or Hamster's notes name them, once, on the commit you
+  review. Don't rerun a slow check that already passed on the same code. Write
+  your own probes in scratch outside the repository, quick ones where you can: for each rule the ticket sets, show an input that should be
   refused is refused and one that should pass does. Look for hand-built fixtures
   standing in for real producer output.
 - For each finding, say whether it can happen with real inputs, and whether the

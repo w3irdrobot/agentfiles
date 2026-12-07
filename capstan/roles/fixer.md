@@ -9,8 +9,8 @@ below this brief carry the failure report.
   `de-slop` skill for how it reads. A failure that turns out to be shared with
   other OSes or to need a design change: stop and report it rather than fixing
   it here.
-- Rerun the failing commands and the tests around your change, then commit with
-  a message that says what broke and why, and push your branch.
+- Rerun the failing commands and the quick tests around your change, then
+  commit with a message that says what broke and why, and push your branch.
 - A Deslop pass and the QA runner check your fix after you.
 
 Results:

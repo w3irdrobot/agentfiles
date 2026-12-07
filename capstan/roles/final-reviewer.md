@@ -21,7 +21,8 @@ branch started at `origin/feat/<feature>`.
   history. The tickets' acceptance criteria and the design are what you check
   against.
 - Verify with your own probes in scratch outside the repository; don't rely on
-  the team's tests passing. Run real things at real sizes. Check names, paths,
+  the team's tests passing. Where a test mocks an outside system, check the
+  assumption behind the mock against the real thing. Check names, paths,
   and identifiers against where they're supposed to come from.
 - For each finding, say whether it can happen with real inputs, and whether the
   wrong thing gets accepted or it only fails.
