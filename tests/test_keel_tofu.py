@@ -228,6 +228,10 @@ class AwsNodeModuleTest(unittest.TestCase):
         ga = [
             "Fedora-Cloud-Base-AmazonEC2.x86_64-43-1.6",
             "Fedora-Cloud-Base-AmazonEC2.x86_64-40-1.14",
+            # Published AMIs append the hypervisor, region, and volume type.
+            "Fedora-Cloud-Base-AmazonEC2.x86_64-40-20240622.0",
+            "Fedora-Cloud-Base-AmazonEC2.x86_64-40-20240622.0-hvm-us-east-2-gp3-0",
+            "Fedora-Cloud-Base-AmazonEC2.x86_64-41-20250115.0-hvm-eu-central-1-gp3-0",
         ]
         not_ga = [
             # Rawhide keeps the prefix but carries a word, not a build.
@@ -236,6 +240,9 @@ class AwsNodeModuleTest(unittest.TestCase):
             "Fedora-Cloud-Base-AmazonEC2.x86_64-45-Prerelease-1.3",
             "Fedora-Cloud-Base-AmazonEC2.x86_64-45_Beta-1.3",
             "Fedora-Cloud-Base-AmazonEC2.x86_64-43-Beta-1.2",
+            # A prerelease must not slip in behind the AMI suffix either.
+            "Fedora-Cloud-Base-AmazonEC2.x86_64-Rawhide-20251119.0-hvm-us-east-2-gp3-0",
+            "Fedora-Cloud-Base-AmazonEC2.x86_64-45_Beta-1.3-hvm-us-east-2-gp3-0",
             # Another architecture or image family must not sneak in.
             "Fedora-Cloud-Base-aarch64.x86_64-43-1.6",
             "Fedora-Cloud-Base-AmazonEC2.aarch64-43-1.6",

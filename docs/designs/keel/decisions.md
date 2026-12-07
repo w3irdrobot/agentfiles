@@ -203,3 +203,21 @@ scripts needs my accounts.
 
 **Tradeoff:** Everything that touches a real provider, key, or disk is unproven
 until I run it, so the first node will take a round of fixes.
+
+## D-016 — The tailnet is trusted to name nodes
+
+Accepted: 2026-12-07
+
+**Choice:** Keel finds a node by the hostname its tailnet peer reports, and
+SSH accepts a new host key on first contact. There is no out-of-band check
+that the peer claiming a node's name is the node Keel created.
+
+**Why:** The tailnet is the addressing scheme for the whole fleet, and
+checking keys against a second source would mean building and maintaining a
+second trust store for a personal network whose members are all mine.
+
+**Tradeoff:** Any device on the tailnet that claims a node's name before the
+real node joins receives root SSH and the secrets keel-configure installs.
+That is accepted on a personal tailnet. On a shared work tailnet the risk is
+higher; pinning host keys from create time, when the true key is known, is
+the fix if that is ever needed.

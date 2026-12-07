@@ -681,6 +681,9 @@ class RealAnsibleVerifyTest(unittest.TestCase):
             "keel_node_name": "localhost",
             "keel_roles": selected_roles,
             "keel_manual_checks": manual_checks,
+            # The playbook gates on the distribution; stand in for a Fedora
+            # node, which is all keel supports.
+            "ansible_distribution": "Fedora",
         }
         inventory = {"all": {"hosts": {"localhost": {
             "ansible_connection": "local",
@@ -916,7 +919,7 @@ fi
 exit 1
 """)
 
-    def run_verify_disk(self):
+    def run_verify_disk(self, device=None):
         scenario = self.tmpdir / "verify_disk_scenario.yml"
         scenario.write_text("""\
 ---
@@ -932,7 +935,7 @@ exit 1
 """, encoding="utf-8")
         vars_path = self.tmpdir / "disk_vars.json"
         vars_path.write_text(json.dumps({
-            "keel_resolved_data_device": str(self.device),
+            "keel_resolved_data_device": str(device or self.device),
             "keel_data_top_mount": str(self.top_mount),
             "keel_execution_user": self.user,
             "keel_subvolumes": [
@@ -956,6 +959,15 @@ exit 1
         result = self.run_verify_disk()
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("changed=0", result.stdout)
+
+    def test_missing_device_fails_naming_the_device(self):
+        # A boot with the data volume absent must leave the node up, and
+        # keel-verify must say which device is missing.
+        missing = self.tmpdir / "missing-device"
+        result = self.run_verify_disk(device=missing)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not exist", result.stdout)
+        self.assertIn(str(missing), result.stdout)
 
     def test_missing_subvolume_fails_naming_the_subvolume(self):
         self.install_healthy_stubs(missing_subvol="@projects")

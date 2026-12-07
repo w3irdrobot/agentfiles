@@ -1,7 +1,8 @@
-name: mac-mini
+name: fedora-1
 provider: adopt
+os: fedora
 role: builder
 adopt:
-  address: mac-mini.example.ts.net
+  address: fedora-1.example.ts.net
   user: alex
 tools: [claude, paseo]

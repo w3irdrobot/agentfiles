@@ -298,6 +298,13 @@ the providers in use under `<fleet>/tofu/`. It regenerates
 `tofu init`, `tofu plan -out`, shows the plan, and applies that plan only
 on a clear `y` at the prompt. Declining applies nothing.
 
+`keel-create <fleet> <node>` plans the whole fleet root, not just `<node>`:
+every node file in the fleet that isn't in the OpenTofu state yet is created
+by the same apply. Only the node you named gets its bootstrap SSH rule; any
+other node created in the same run comes up with SSH closed. To open one
+afterwards, run `keel-create <fleet> <node> --reopen-ssh`, which adds the
+bootstrap rule for that node, opened to your current address.
+
 The fleet's state file is encrypted with OpenTofu's built-in state and
 plan encryption (`pbkdf2` + `aes_gcm`, `enforced`) and is meant to be
 committed to the fleet repository ([D-004](../docs/designs/keel/decisions.md)).

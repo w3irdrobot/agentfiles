@@ -467,7 +467,12 @@ def _check_git(block, file, problems):
 def _check_defaults(defaults, file, problems):
     _unknown_keys(defaults, DEFAULTABLE_KEYS, file, "defaults", problems)
     if "os" in defaults:
-        _string(defaults["os"], file, "defaults.os", problems)
+        # Only Fedora is supported anywhere in a fleet, so a default that
+        # says otherwise is rejected here rather than per node.
+        os_value = _string(defaults["os"], file, "defaults.os", problems)
+        if os_value is not None and os_value != "fedora":
+            problems.append(f"{file}: defaults.os: only fedora is supported, "
+                            f"got {_describe(os_value)}")
     if "role" in defaults:
         _string(defaults["role"], file, "defaults.role", problems)
     if "tools" in defaults:
@@ -580,8 +585,9 @@ def _check_node(node_path, file_stem, defaults, problems, fleet_git=None):
         if not isinstance(os_value, str):
             problems.append(f"{file}: os: expected a string, "
                             f"got {_describe(os_value)}")
-        elif not os_value.strip():
-            problems.append(f"{file}: os: expected a non-empty string")
+        elif os_value != "fedora":
+            problems.append(f"{file}: os: only fedora is supported, "
+                            f"got {_describe(os_value)}")
 
     _string(node.get("role"), file, "role", problems)
 

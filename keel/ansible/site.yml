@@ -10,6 +10,17 @@
   gather_facts: true
   become: true
   tasks:
+    # The roles are written for Fedora (dnf, locked passwords, SELinux); a
+    # wrong OS used to fail deep inside the run, after some tasks had
+    # already touched the host.
+    - name: Assert this host runs Fedora
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Fedora'
+        fail_msg: >-
+          keel supports Fedora only; {{ inventory_hostname }} reports
+          {{ ansible_distribution | default('an unknown distribution') }}
+
     - name: Fail when no roles were selected
       ansible.builtin.fail:
         msg: "no roles selected; keel-configure passes keel_roles"

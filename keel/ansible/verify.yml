@@ -8,6 +8,16 @@
   gather_facts: true
   become: true
   tasks:
+    # The checks assume Fedora paths and package names; fail before any role
+    # is read rather than report a wall of false failures.
+    - name: Assert this host runs Fedora
+      ansible.builtin.assert:
+        that:
+          - ansible_distribution == 'Fedora'
+        fail_msg: >-
+          keel supports Fedora only; {{ inventory_hostname }} reports
+          {{ ansible_distribution | default('an unknown distribution') }}
+
     - name: Fail when no roles were selected
       ansible.builtin.fail:
         msg: "no roles selected; keel-verify passes keel_roles"

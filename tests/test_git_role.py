@@ -221,6 +221,9 @@ class GitRoleHarness(unittest.TestCase):
             "keel_git_name": GIT_NAME,
             "keel_git_email": GIT_EMAIL,
             "keel_git_token_configured": False,
+            # The verify playbook gates on the distribution; stand in for
+            # a Fedora node, which is all keel supports.
+            "ansible_distribution": "Fedora",
         }
         values.update(overrides)
         return values

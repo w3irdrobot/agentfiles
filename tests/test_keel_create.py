@@ -76,11 +76,11 @@ kache:
 """
 
 ADOPT_NODE = """\
-name: mac-mini
+name: fedora-1
 provider: adopt
 role: builder
 adopt:
-  address: mac-mini.example.ts.net
+  address: fedora-1.example.ts.net
   user: alex
 tools: [claude, paseo]
 """
@@ -189,7 +189,7 @@ class FleetTestCase(unittest.TestCase):
         nodes_dir = self.fleet / "nodes"
         nodes_dir.mkdir(exist_ok=True)
         if nodes is None:
-            nodes = {"builder-1.yaml": AWS_NODE, "mac-mini.yaml": ADOPT_NODE}
+            nodes = {"builder-1.yaml": AWS_NODE, "fedora-1.yaml": ADOPT_NODE}
         for filename, text in nodes.items():
             (nodes_dir / filename).write_text(text)
 
@@ -224,7 +224,7 @@ class RenderingTests(FleetTestCase):
             values["aws_nodes"]["builder-1"]["kache_bucket"])
         self.assertEqual(["proxmox-1"], list(values["proxmox_nodes"]))
         self.assertEqual("https://pve.example.com:8006", values["proxmox_endpoint"])
-        self.assertNotIn("mac-mini", values["bootstrap_cidrs"])
+        self.assertNotIn("fedora-1", values["bootstrap_cidrs"])
 
     def test_a_proxmox_only_fleet_renders_without_aws_input(self):
         (self.fleet / "nodes/builder-1.yaml").unlink()
@@ -697,7 +697,7 @@ class FlowTests(CreateTestCase):
         self.assertEqual([], self.tofu_calls())
 
     def test_an_adopted_node_is_never_created(self):
-        result = self.run_create(node="mac-mini")
+        result = self.run_create(node="fedora-1")
 
         self.assertNotEqual(0, result.returncode)
         self.assertIn("adopted machines are never created", result.stderr)
@@ -794,7 +794,7 @@ class ReopenTests(CreateTestCase):
         self.write_fleet(nodes={
             "builder-1.yaml": AWS_NODE,
             "builder-2.yaml": AWS_NODE.replace("builder-1", "builder-2"),
-            "mac-mini.yaml": ADOPT_NODE,
+            "fedora-1.yaml": ADOPT_NODE,
         })
         (self.fleet / "tofu").mkdir(exist_ok=True)
         create.write_bootstrap(self.fleet / "tofu",
@@ -809,7 +809,7 @@ class ReopenTests(CreateTestCase):
         self.write_fleet(nodes={
             "builder-1.yaml": AWS_NODE,
             "builder-2.yaml": AWS_NODE.replace("builder-1", "builder-2"),
-            "mac-mini.yaml": ADOPT_NODE,
+            "fedora-1.yaml": ADOPT_NODE,
         })
         declined = self.run_create_ok(node="builder-1", answer="n\n")
 

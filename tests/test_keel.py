@@ -112,13 +112,40 @@ class ValidFleetTests(FleetTestCase):
 
     def test_adopted_node_may_omit_os(self):
         node = """\
-name: mac-mini
+name: fedora-1
 provider: adopt
 adopt:
-  address: mac-mini.example.ts.net
+  address: fedora-1.example.ts.net
 tools: [claude]
 """
-        self.check(nodes={"mac-mini.yaml": node})
+        self.check(nodes={"fedora-1.yaml": node})
+
+    def test_adopted_node_with_fedora_os_passes(self):
+        node = """\
+name: fedora-1
+provider: adopt
+os: fedora
+adopt:
+  address: fedora-1.example.ts.net
+tools: [claude]
+"""
+        self.check(nodes={"fedora-1.yaml": node})
+
+    def test_adopted_node_with_non_fedora_os_is_rejected(self):
+        node = """\
+name: fedora-1
+provider: adopt
+os: macos
+adopt:
+  address: fedora-1.example.ts.net
+tools: [claude]
+"""
+        self.check_fails("fedora-1.yaml: os:", nodes={"fedora-1.yaml": node})
+
+    def test_defaults_os_rejects_non_fedora(self):
+        fleet_yaml = FLEET.replace("role: builder\n",
+                                   "role: builder\n  os: macos\n")
+        self.check_fails("defaults.os:", fleet_yaml=fleet_yaml)
 
     def test_adopted_node_may_not_use_the_execution_user(self):
         # The name comes from the same base-role defaults keel-check reads.
@@ -126,16 +153,16 @@ tools: [claude]
         execution_user = fleet._execution_user(helper_problems)
         self.assertIsNotNone(execution_user, helper_problems)
         node = f"""\
-name: mac-mini
+name: fedora-1
 provider: adopt
 adopt:
-  address: mac-mini.example.ts.net
+  address: fedora-1.example.ts.net
   user: {execution_user}
 tools: [claude]
 """
-        problems = self.validate(nodes={"mac-mini.yaml": node})
+        problems = self.validate(nodes={"fedora-1.yaml": node})
         self.assertTrue(
-            any("mac-mini.yaml: adopt.user:" in problem for problem in problems),
+            any("fedora-1.yaml: adopt.user:" in problem for problem in problems),
             f"no adopt.user problem in {problems}")
 
     def test_adopted_node_may_not_use_the_execution_user_with_padding(self):
@@ -145,29 +172,29 @@ tools: [claude]
         for padded in (f" {match.group(1)} ", f"\t{match.group(1)}", f"{match.group(1)} "):
             with self.subTest(padded=padded):
                 node = (
-                    "name: mac-mini\n"
+                    "name: fedora-1\n"
                     "provider: adopt\n"
                     "adopt:\n"
-                    "  address: mac-mini.example.ts.net\n"
+                    "  address: fedora-1.example.ts.net\n"
                     f'  user: "{padded}"\n'
                     "tools: [claude]\n"
                 )
-                problems = self.validate(nodes={"mac-mini.yaml": node})
+                problems = self.validate(nodes={"fedora-1.yaml": node})
                 self.assertTrue(
-                    any("mac-mini.yaml: adopt.user:" in problem
+                    any("fedora-1.yaml: adopt.user:" in problem
                         for problem in problems),
                     f"padding {padded!r} not rejected: {problems}")
 
     def test_adopted_node_may_use_a_separate_admin_user(self):
         node = """\
-name: mac-mini
+name: fedora-1
 provider: adopt
 adopt:
-  address: mac-mini.example.ts.net
+  address: fedora-1.example.ts.net
   user: alex
 tools: [claude]
 """
-        self.check(nodes={"mac-mini.yaml": node})
+        self.check(nodes={"fedora-1.yaml": node})
 
     def test_defaults_fill_in_role(self):
         node = AWS_NODE.replace("role: builder\n", "", 1)

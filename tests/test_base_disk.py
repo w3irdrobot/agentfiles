@@ -245,5 +245,29 @@ class SymlinkGuardTest(unittest.TestCase):
         self.assert_refused_at(result, self.home / ".local")
 
 
+class MountNofailTest(unittest.TestCase):
+    """The data mounts must not strand a node at boot when the volume is
+    absent, so their fstab options carry nofail and a short device timeout."""
+
+    def test_data_mounts_use_nofail_and_a_short_device_timeout(self):
+        import yaml
+        disk = ROLES / "base/tasks/disk.yml"
+        tasks = yaml.safe_load(disk.read_text(encoding="utf-8"))
+        mounts = [
+            task["ansible.posix.mount"]
+            for document in tasks
+            for task in (document if isinstance(document, list) else [document])
+            if isinstance(task, dict) and "ansible.posix.mount" in task
+        ]
+        self.assertEqual(2, len(mounts),
+                         "expected the top-level and subvolume mount tasks")
+        for mount in mounts:
+            opts = mount["opts"]
+            self.assertIn(
+                "nofail", opts, f"{mount['path']} misses nofail: {opts}")
+            self.assertIn("x-systemd.device-timeout=", opts,
+                          f"{mount['path']} misses a device timeout: {opts}")
+
+
 if __name__ == "__main__":
     unittest.main()

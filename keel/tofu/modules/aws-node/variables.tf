@@ -71,16 +71,22 @@ variable "ssh_cidr" {
   default     = null
 }
 
-# GA Fedora cloud AMIs are named Fedora-Cloud-Base-AmazonEC2.x86_64-<release>-<build>,
-# for example "-43-1.6". Prerelease images do not match that shape: Rawhide
-# builds are "-Rawhide-<date>", and Branched/Beta builds carry "-Prerelease-"
-# or an underscore-separated tag like "45_Beta-1.3". The default regex admits
-# only the GA shape. aws_ami applies it locally on top of the API-side name
-# glob, so the prerelease exclusion does not depend on how the API globs.
+# GA Fedora cloud AMI names carry the release and build —
+# Fedora-Cloud-Base-AmazonEC2.x86_64-43-1.6 — and the AMIs Fedora actually
+# publishes append the hypervisor, region and volume type, e.g.
+# Fedora-Cloud-Base-AmazonEC2.x86_64-40-20240622.0-hvm-us-east-2-gp3-0. Both
+# shapes are GA. Published names as listed by Fedora's infrastructure list,
+# "Re: Deleting old AMIs in AWS", 2024-07-02:
+# https://www.mail-archive.com/infrastructure@lists.fedoraproject.org/msg18352.html
+# Prerelease images do not match: Rawhide builds are "-Rawhide-<build>", and
+# Branched/Beta builds carry "-Prerelease-" or an underscore-separated tag
+# like "45_Beta-1.3", none of which fit a numeric release and build.
+# aws_ami applies the regex locally on top of the API-side name glob, so the
+# prerelease exclusion does not depend on how the API globs.
 variable "ami_name_regex" {
   description = "Regular expression a Fedora cloud AMI name must match in full; GA releases only."
   type        = string
-  default     = "^Fedora-Cloud-Base-AmazonEC2\\.x86_64-[0-9]+-[0-9]+\\.[0-9]+$"
+  default     = "^Fedora-Cloud-Base-AmazonEC2\\.x86_64-[0-9]+-[0-9]+\\.[0-9]+(-hvm-[a-z0-9-]+-gp[0-9]+-[0-9]+)?$"
 }
 
 variable "ami_owners" {

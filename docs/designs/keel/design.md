@@ -20,7 +20,7 @@ it won't scale to a fleet:
   scope, but there's no script behind them, so two nodes set up a week apart
   differ in ways nobody chose.
 - They only really know Proxmox. I want EC2 nodes too, and existing hardware like
-  the Mac mini needs the same tools without being "created" at all.
+  an already-owned machine needs the same tools without being "created" at all.
 - Setup needs secrets (a GitHub token, cache credentials, a Proxmox API token),
   and an agent-driven flow means those pass through a prompt. I won't do that.
 - The same workflow has to serve personal and work machines while keeping their
@@ -40,7 +40,7 @@ fleets/
   personal/
     fleet.yaml             # Bitwarden project, secret names, SSH public keys, defaults
     nodes/builder-1.yaml   # one file per node
-    nodes/mac-mini.yaml
+    nodes/fedora-1.yaml
     tofu/                  # this fleet's OpenTofu root and its encrypted state
   work/
     ...
@@ -84,8 +84,8 @@ Then, for a new EC2 builder in the personal fleet:
    the checklist of what only I can do: log in to each provider, pair Maple and
    Paseo, add the node's signing key to GitHub.
 
-For the Mac mini the node file says `provider: adopt` with an address, and I
-skip step 3.
+For an adopted Fedora machine the node file says `provider: adopt` with an
+address, and I skip step 3.
 
 Command names follow Capstan's `capstan-*` pattern. They're proposed until the
 first one is written.
@@ -174,7 +174,8 @@ tokens on disk, and those are better served by an unprivileged execution user,
 tight file modes, and narrow, expiring tokens
 ([D-007](decisions.md#d-007--no-luks-in-the-guest)).
 
-Fedora is the only OS Keel creates in v1. macOS comes next as adopt-only.
+Fedora is the only OS Keel supports in v1, whether Keel creates the node or
+adopts an existing one. macOS adoption is undesigned; see the open questions.
 `agent-node` stays as it is.
 
 ### Reaching the node
@@ -339,6 +340,9 @@ it.
   token in Bitwarden.
 - **Virtual desktop.** `configure-node-runtime` covers an optional virtual
   desktop for GUI testing. Not in v1 unless I need it on the first builders.
+- **macOS adopt support.** Adopted nodes are Fedora only, because the base
+  role speaks dnf and macOS has no locked password in the same sense. Whether
+  and how Keel adopts a Mac is undesigned. Blocks adopting one.
 
 ## Supporting documents
 
