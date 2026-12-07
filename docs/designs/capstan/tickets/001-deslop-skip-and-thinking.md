@@ -11,7 +11,7 @@ workload: heavy
 
 ## Outcome
 
-Hamster can skip Deslop on a ticket whose whole change is under 50 lines,
+Hamster can skip Deslop on a ticket whose whole change is under 35 lines,
 and `capstan-merge` accepts that in place of a Deslop pass. Deslop agents
 launch with a low thinking level, while the same models keep their normal
 level in other roles.
@@ -33,7 +33,7 @@ instructions (already updated on `capstan/test-tiers`).
   passes name an exact commit and can be carried across small fix rounds.
   Skipping is the same idea for a ticket that was small from the start.
 - [D-012](../decisions.md#d-012--model-pool-per-role): the model pool per role.
-- Alex decided the skip threshold: fewer than 50 changed lines.
+- Alex decided the skip threshold: fewer than 35 changed lines.
 
 ## Implementation plan
 
@@ -48,7 +48,7 @@ it shows gates, `skills/capstan-hamster/SKILL.md`,
    - Measures the change against the merge base with `origin/feat/<feature>`
      (the default branch if no feature branch exists): added plus deleted lines
      from `git diff --numstat`, counting a binary file as over the limit.
-   - Accepts only when that total is under 50 and the diff adds no files
+   - Accepts only when that total is under 35 and the diff adds no files
      (`--diff-filter=A` is empty). Otherwise it refuses and prints the count
      and any added paths.
    - On success records `deslop_passed: <tip>` plus
@@ -70,15 +70,15 @@ it shows gates, `skills/capstan-hamster/SKILL.md`,
    actually offers (Paseo MCP `list_models`, or `paseo` CLI) before picking the
    value; if one model has no `low`, say so in the report rather than guessing.
 4. Hamster skill, ticket pipeline step 2: when the Implementer reports `done`
-   and the change is under 50 lines with no new files, run the
+   and the change is under 35 lines with no new files, run the
    `--skip-small` gate and go straight to Ticket QA; otherwise dispatch Deslop.
    Note the choice in the record.
 5. Add a decision to `docs/designs/capstan/decisions.md` for both changes.
 
 ## Acceptance criteria
 
-- [ ] `capstan-gate ... deslop --skip-small` records a pass for a 49-line
-      change with no added files, and refuses a 50-line change and a 3-line
+- [ ] `capstan-gate ... deslop --skip-small` records a pass for a 34-line
+      change with no added files, and refuses a 35-line change and a 3-line
       change that adds a file, printing the count or the paths.
 - [ ] It refuses when `--commit` isn't origin's wip tip, when combined with
       `--carried-from`, and on the `qa` gate.
