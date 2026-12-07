@@ -36,6 +36,7 @@ class MergeTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
+        self.tickets = Path(scratch.name, "tickets")
 
         origin, self.repo = f"{scratch.name}/origin.git", f"{scratch.name}/repo"
         gitops.git(scratch.name, "init", "--quiet", "--bare", "-b", "master", origin)
@@ -96,10 +97,21 @@ class MergeTests(unittest.TestCase):
         })
         self.gate(gate="qa")
 
-        tickets = Path(__file__).resolve().parents[1] / "docs/designs/capstan/tickets"
+        self.tickets.mkdir()
+        (self.tickets / "001-test-merge.md").write_text(
+            '---\n'
+            'id: "001"\n'
+            'status: planned\n'
+            'depends_on: []\n'
+            'blockers: []\n'
+            'os: any\n'
+            'workload: heavy\n'
+            '---\n\n'
+            '# Merge a skipped ticket\n'
+        )
         with mock.patch.object(cli, "guard_range"), redirect_stdout(io.StringIO()):
             self.assertEqual(cli.merge(["f", "001", "--repo", self.repo,
-                                        "--tickets", str(tickets)]), 0)
+                                        "--tickets", str(self.tickets)]), 0)
         self.assertEqual(self.ticket_state()["merged"]["tip"], tip)
         self.assertIsNone(self.remote_ref(self.WIP))
 
