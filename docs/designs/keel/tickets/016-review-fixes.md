@@ -1,6 +1,6 @@
 ---
 id: "016"
-status: planned
+status: ready for review
 depends_on: ["015"]
 blockers: []
 os: linux
@@ -102,4 +102,12 @@ AWS `describe-images`, a real Mac, or a real missing disk at boot.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/inkling-2-small; Deslop codex/gpt-6-luna (fresh; normalized commit subjects); Ticket QA maple/glm-5-3-flash. 1 QA round. QA passed 0c7302b; merged to feat/keel as one squashed commit, e6d69b3. This ticket's criteria asked for one concern per commit; Alex accepted the squash merge.
+
+**Checked:** full suite 374 OK, with `test_fedora_gate` driving the real playbooks against a faked Darwin host; `run-role base` idempotent and verified; ansible-lint; `tofu fmt` and `tofu validate`. Probes: `keel-check` on `os: macos` and `defaults.os: macos` (rc 1, file and field named); 13 extra AMI regex cases; dropping `become_user` from one runtime task makes `test_role_become.py` fail; the disk.yml mount options run through `ansible.posix.mount` write `nofail,x-systemd.device-timeout=10` into fstab.
+
+**QA findings fixed:** none.
+
+**Choices:** Alex (2026-12-07): adopted nodes are Fedora only, with macOS adopt support an open question; `keel-create` planning the whole fleet root is documented, not changed; trusting the tailnet hostname is D-016. `os` stays optional for adopted nodes and defaults to fedora; if set, it must be `fedora`. The gate reads the flat `ansible_distribution` fact rather than `ansible_facts['distribution']`, so test overrides don't clobber gathered facts (final review 5 later flagged this). The AMI name shape is cited from Fedora's infrastructure list (2024-07-02); QA found the real name `Fedora-Cloud-Base-AmazonEC2.x86_64-40-20240622.0-hvm-us-east-2-gp3-0` in that thread. The 10-second device timeout is the Implementer's pick.
+
+**Not covered:** a live `aws describe-images`, a real Mac, a real boot with a missing disk. The fstab lines were checked by unit test and a mount-module probe, since the run-role container has no data device.

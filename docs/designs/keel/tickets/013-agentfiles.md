@@ -1,6 +1,6 @@
 ---
 id: "013"
-status: planned
+status: ready for review
 depends_on: ["007"]
 blockers: []
 os: linux
@@ -66,4 +66,13 @@ covered: a fresh agent session discovering the instructions on a real node.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/ergo; Ticket QA maple/glm-5-3; Deslop maple/deepseek-v4-1-flash (e0a83b9) and maple/glm-5-3-flash (0f0200f, no edits), both fresh. An earlier maple/glm-5-3-flash Deslop was archived before it started, because the branch needed a rebase onto 012 first. 2 QA rounds. QA passed 0f0200f; squash-merged as aed3ab8.
+
+**Checked:** 350 unit tests under umask 022; ansible-lint (111 files); `run-role agentfiles` with changed=0 on the second run and verify, covering the hand-written notes, the timer fast-forward, and the dirty-checkout skip. QA's own probes: a prior `node.md` with no markers, `pull_timer: false` in a fresh container, and the timer service with the Nix stand-ins removed from each profile directory (fails) and restored (succeeds).
+
+**QA findings fixed:**
+- r1: verify.yml crashed on every default node (`pull_timer: false`) because `item.stat.path` is missing for an absent file; the timer service's PATH lacked the Nix profile directories, so `capstan-sync` couldn't find `nix` on a real node, and the scenario's `/usr/local/bin` stubs hid it.
+
+**Choices:** Alex decided during this ticket (2026-12-06) that Deslop runs only quick checks (lint and unit tests), not `run-role`; QA owns the slow runs. The role follows 011's user-service pattern. The Implementer's early "hang" was rootless Podman DB lock contention between concurrent role tests, not a role bug; later runs used an isolated Podman store.
+
+**Not covered:** a fresh agent session discovering the instructions on a real node; the timer against a real Nix install.

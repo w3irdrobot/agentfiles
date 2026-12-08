@@ -1,6 +1,6 @@
 ---
 id: "009"
-status: planned
+status: ready for review
 depends_on: ["007"]
 blockers: []
 os: linux
@@ -59,4 +59,13 @@ covered: an authenticated session doing real tool use.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer codex/gpt-6.2-sol; Ticket QA maple/deepseek-v4-1-flash; Deslop maple/ergo (r1) and maple/inkling-2-small (r2), both fresh (r2 followed a rebase onto 010). 2 QA rounds. QA passed bc9790f; squash-merged as d8ba58d.
+
+**Checked:** `run-role codex`, `claude`, `base`, and `agy` idempotent and verified; a wrong checksum fails before anything runs, with nothing installed; a tampered manifest, wrong key, and empty signature are rejected; nothing is piped into a shell; the pinned nixpkgs revision gives Codex 0.172.0 with its helpers; manual steps render; ansible-lint; 343 unit tests in r1. In r2, a sentinel leak probe with `ANSIBLE_LOG_PATH`, `LOG_VERBOSITY=4`, `VERBOSITY=4`, and `DEBUG=1` found 0 hits.
+
+**QA findings fixed:**
+- r1: verify.yml's "Record manual step check results" kept the no_log'd check output, so with `ANSIBLE_LOG_PATH` set, `claude auth status` and `gh auth status` account details landed in the log (shared verify path, fixed here); the Claude signing key fingerprint wasn't pinned in-tree; a vague signature failure message; an oversized polish commit.
+
+**Choices:** Codex 0.172.0 and its helper binaries come from pinned nixpkgs (478c831). Claude Code 2.1.332 comes from Anthropic's signed native release: checksum plus GPG signature against a pinned key fingerprint, which matches Anthropic's docs; the key is byte-identical to the published `claude-code.asc`. Updates and telemetry are off with Claude's `DISABLE_UPDATES`/telemetry/error-reporting settings and Codex's `check_for_update_on_startup=false` and `analytics.enabled=false`. The fingerprint is stored grouped because capstan-guard flagged the ungrouped hex as an API key (a false positive). Codex's status command creates temporary helper aliases in the execution user's home during verify; QA judged that harmless.
+
+**Not covered:** authenticated tool use, aarch64, a CI run.

@@ -1,6 +1,6 @@
 ---
 id: "002"
-status: planned
+status: ready for review
 depends_on: ["001"]
 blockers: []
 os: linux
@@ -74,4 +74,13 @@ YubiKey touch, `pcscd`, and a real Bitwarden project.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/ergo; Ticket QA claude/claude-opus-5-5; Deslop maple/inkling-2-small (r1) and maple/deepseek-v4-1-flash (r2), both fresh (r2 followed a module rename and force-push). 2 QA rounds. QA passed 1b13ea6; squash-merged as b8f59ec.
+
+**Checked:** 167 unit tests under umask 022 on Python 3.13 and 3.14, with the real `age` and a stub `bws`; a CI-like run (15 ran, 1 real-bws test skipped); `CI=true` without `age` fails instead of skipping. Probes: verify-before-store, atomic replace, no hang without a TTY, the temporary bws config at modes 600/700 with no token in it, no bws state directory written.
+
+**QA findings fixed:**
+- r1: onboard stored the token before proving the fetch (a bad token was saved, `--replace` destroyed a good one) and didn't strip input; getpass on /dev/tty hung tests; CI skipped every secrets test; `secrets.py` shadowed the stdlib module; an undocumented `~/.config/keel/identity` fallback; the `age-plugin-yubikey --list` failure named no fix; bws state writes were unchecked.
+
+**Choices:** YubiKey policy: touch always, PIN once (`--touch-policy always --pin-policy once`), documented in `keel/README.md`. bws 2.1.0 writes `~/.config/bws/state/<token-id>` by default, so Keel runs bws with a temporary `BWS_CONFIG_FILE` that sets `state_opt_out=true` and carries `BWS_SERVER_URL`; the user's own bws config is left alone. Hamster skipped QA's Ctrl-C wording nit.
+
+**Not covered:** a real YubiKey touch, `pcscd`, a real Bitwarden project, CI on GitHub. Known edge: bws config keys that need TOML quoting produce invalid TOML (fails closed; real keys don't need it).

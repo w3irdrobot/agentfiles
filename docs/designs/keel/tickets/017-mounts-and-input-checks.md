@@ -1,6 +1,6 @@
 ---
 id: "017"
-status: planned
+status: ready for review
 depends_on: ["016"]
 blockers: []
 os: linux
@@ -113,4 +113,13 @@ changed. Not covered: enforcing SELinux on a real node, and a real reboot.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/glm-5-3; Deslop maple/ergo at 9917709, carried forward to f112746 for the small r2 fix; Ticket QA maple/deepseek-v4-1-flash. 2 QA rounds. QA passed f112746; merged to feat/keel as one squashed commit, 3d16b73, which Alex accepted for this ticket.
+
+**Checked:** full suite 402 OK under umask 022; `run-role base` and `run-role agentfiles` idempotent and verified; ansible-lint. The fstab test runs the real `systemd-fstab-generator` (systemd 257) and the real mount module. QA's own probe with the whole home symlinked to `/etc` mounted nothing outside `/srv/agent-data` or `/nix`. The real-directory refusal was probed with a real Btrfs image. The input-check tables, the three-secret environment check, the verify `become` coverage, and the declined close plan (exit 1) all passed. The fstab-generator test skips itself on systemd < 256, so it skips on ubuntu-latest CI (systemd 255).
+
+**QA findings fixed:**
+- r1: the `kache.bucket` error was missing its f-string prefix and printed `{_describe(bucket)}` literally. Round 2 also rejects a trailing hyphen in node names.
+
+**Choices:** Alex (2026-12-07): subvolumes mount under root-owned `/srv/agent-data/<name>` with user-owned symlinks in the home; the smaller findings ship in this ticket; Capstan's one-commit-per-ticket squash merge is accepted.
+
+**Not covered:** enforcing SELinux (`semanage` and `restorecon` unrun), a real reboot, live AWS. The home-link task ran only in check mode. One-character node names became rejected here (fails closed; ticket 018 allowed them again).

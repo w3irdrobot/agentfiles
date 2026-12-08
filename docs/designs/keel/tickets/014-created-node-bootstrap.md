@@ -1,6 +1,6 @@
 ---
 id: "014"
-status: planned
+status: ready for review
 depends_on: ["004", "006"]
 blockers: []
 os: linux
@@ -68,4 +68,13 @@ against AWS.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/glm-5-3; Ticket QA antigravity/gemini-4-neon; Deslop claude/claude-sonnet-5-5 (746fe9b) and codex/gpt-6-luna (f4c3c76), both fresh (r2 refolded history). 2 QA rounds. QA passed f4c3c76; squash-merged as e692cf9.
+
+**Checked:** the unit suite (325 tests in r1; r2 reports 313/313 plus the known `test_cargo_metrics` error), including a replay of the real `vars.json` from `keel-configure` through the base role in a Fedora container; ansible-lint; `tofu fmt` and `tofu validate` on three modules; `run-role base` idempotent; the link rehearsal. QA reran each r1 repro: the data device settles to the resolved link, a declined or failed `--reopen-ssh` leaves `bootstrap.json` empty and restores tfvars, a partition link never wins, and a dead `tailscale up` fails in about 26 seconds with its log.
+
+**QA findings fixed:**
+- r1: `keel_data_device: ""` in extra vars outranked the resolved fact, so every real AWS node silently skipped data-volume setup; `--reopen-ssh` wrote `bootstrap.json` before apply, so a declined run reopened port 22 later; a `-part1` link could be chosen; the background `tailscale up` wasn't always reaped and a dead login waited 300 seconds; fixup commits and stale fixtures.
+
+**Choices:** Hamster took the AWS data-device fix into this ticket. `aws-node` reported `/dev/sdf`, but Nitro instances expose NVMe. It now outputs the volume ID, and the base role resolves `/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_<ID without the dash>` through stock udev links, failing closed on zero or several matches. Tailnet hostname matching assumes node names are unique across fleets on one tailnet; ticket 016 later recorded that trust as D-016.
+
+**Not covered:** live EC2 Nitro by-id links, the security group change against AWS, a real Tailscale login. Cosmetic: a comment at line 17 of the base role's defaults still says "points keel_data_device at it".

@@ -1,6 +1,6 @@
 ---
 id: "012"
-status: planned
+status: ready for review
 depends_on: ["009", "010", "011"]
 blockers: []
 os: linux
@@ -63,4 +63,12 @@ connecting to this daemon.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer claude/claude-opus-5-5 stopped on a weekly usage limit; antigravity/gemini-4-neon picked up its uncommitted work and finished it. Deslop maple/inkling-2-small (fresh); Ticket QA maple/glm-5-3. 1 QA round. QA passed 6248f72; squash-merged as 0967168.
+
+**Checked:** `run-role paseo` with the nix, codex, claude, agy, and maple roles applied first: first run changed=57, second changed=0, verify changed=0. Paseo enables exactly the selected providers, including after agy and maple are dropped. `run-role base`; ansible-lint 0 failures; the `host-add` manual-step test. Negative probes: a missing or string `keel_tools`, a drifted unit with the daemon running (refused, with the stop command), stale providers, and a bogus `ghost` ACP entry each fail.
+
+**QA findings fixed:** none.
+
+**Choices:** Paseo 0.18.1 from pinned nixpkgs (478c831). It runs as a lingering systemd user service, `paseo daemon run --home %h/.paseo`, which needs procps-ng for tree-kill. Providers are registered non-interactively with `paseo daemon config set agents.providers`. Maple is a custom ACP provider (`maple-agent acp`), and Antigravity gets `SSH_CONNECTION=paseo`. A deselected custom provider (Maple) is removed entirely; a deselected first-class provider (Antigravity) stays listed but disabled, and the README says so. The node needs no pairing or login, since the master connects over SSH; the manual step is `paseo host add ssh://...` on the master. `ConditionUser=` in the unit is a harmless no-op.
+
+**Not covered:** starting a real agent through Paseo with a logged-in provider; a second host connecting to the daemon.

@@ -1,6 +1,6 @@
 ---
 id: "003"
-status: planned
+status: ready for review
 depends_on: ["002"]
 blockers: []
 os: linux
@@ -79,4 +79,13 @@ of the data volume.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/glm-5-3; Ticket QA maple/inkling-2-small; Deslop claude/claude-sonnet-5-5 (r1) and maple/glm-5-3-flash (r2), both fresh (r2's history was rebuilt). 2 QA rounds. QA passed 84b30dd; squash-merged as 3ecd3af.
+
+**Checked:** 207 unit tests under umask 022; `tofu fmt -check`; `tofu validate` on both modules and the generated root, including the git-sourced production root; the real tofu 1.13.11 encryption test (canary absent from state, wrong passphrase fails); passphrase only in the environment; declining applies nothing. QA probed the origin-containment check in a scratch repo, the IPv4 refusal before anything is written, and the `data_gb` rejections.
+
+**QA findings fixed:**
+- r1: the `module_sources()` "pushed" check was dead (exit 0 with empty output), so an unpushed revision could be pinned; `data_gb: 0` meant no data volume, against D-008; an IPv6 address became a /128 in IPv4 `cidr_blocks` and failed late with an opaque error; the encryption test used its own copy of the block, not the template's; IAM names could collide across fleets.
+
+**Choices:** Hamster enforced D-008 rather than change the plan: `data_gb >= 1` for aws and proxmox nodes, and the module always creates a data volume. Non-IPv4 addresses are refused up front. IAM names carry the fleet prefix (`${name_prefix}-${name}-kache`). Pins: tofu `~> 1.13`, aws provider `~> 6.0`, AMI owner 125523088429. Left as notes: `keel.tfplan` stays behind after a failed apply; `kache.region` is unused by OpenTofu; IAM names over 64 characters fail at apply.
+
+**Not covered:** a plan or apply against a real AWS account, the AMI lookup, cloud-init on a booted instance, and the data volume's device name (ticket 014 later replaced the device name with a volume-ID lookup).

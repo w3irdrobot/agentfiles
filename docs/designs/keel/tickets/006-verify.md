@@ -1,6 +1,6 @@
 ---
 id: "006"
-status: planned
+status: ready for review
 depends_on: ["005"]
 blockers: []
 os: linux
@@ -61,4 +61,12 @@ Not covered: a real node.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer antigravity/gemini-4-neon; Deslop maple/ergo (fresh); Ticket QA maple/inkling-2-small. 1 QA round. QA passed ff220df; squash-merged as 4871471.
+
+**Checked:** `run-role base` with verify at changed=0; a disabled update timer makes `keel-verify` name the check and exit 1; zero-changed is enforced at three layers; manual steps print with the node's name; 266 unit tests under umask 022; ansible-lint, shellcheck, shfmt. Probes: `dnf needs-restarting -r` works offline on dnf5, and a forced pending reboot (rc 1) is reported without failing; created nodes get the same refusal as `keel-configure`; nothing unlocks Bitwarden; `ssh root@<host> tailscale up` is the right login command.
+
+**QA findings fixed:** none; passed on the first round.
+
+**Choices:** The role contract is `tasks/verify.yml` (read-only checks) plus an optional `keel.yml` with `manual_steps` and the `{node}`, `{host}`, `{user}`, `{execution_user}` placeholders. QA's doc gaps (the `keel_*` variables passed to roles, checks running as root, a missing `verify.yml` making `keel-verify` refuse) went to the later role tickets through Hamster's role-ticket notes.
+
+**Not covered:** a real node, real SSH, real Btrfs mounts (stubbed), an authenticated Tailscale, a real pending reboot.

@@ -6,9 +6,10 @@ tooling, and tell me what's left to log into. It replaces the eight
 agent-driven node skills, which describe the work in prose and leave an agent to
 improvise the commands on each run.
 
-Status: draft. The direction below was agreed in conversation on 2026-12-04 and
-2026-12-05 and is recorded in the [decision log](decisions.md). Nothing is built.
-What still needs proving is under [open questions](#open-questions).
+Status: built, in review. The direction below was agreed in conversation on
+2026-12-04 and 2026-12-05 and is recorded in the [decision log](decisions.md).
+Tickets 001–018 built it; their Results say what was checked. What still needs
+proving is under [open questions](#open-questions).
 
 ## The problem
 

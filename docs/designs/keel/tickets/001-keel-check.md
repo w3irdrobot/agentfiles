@@ -1,6 +1,6 @@
 ---
 id: "001"
-status: planned
+status: ready for review
 depends_on: []
 blockers: []
 os: any
@@ -77,4 +77,17 @@ Follow how Capstan is laid out and linked; all paths below are proposed.
 
 ## Results
 
-Not started.
+**Build:** agent-node (x86_64 Linux). Implementer maple/inkling-2-small; Ticket QA codex/gpt-6.2-sol; Deslop maple/glm-5-3-flash, codex/gpt-6-luna, maple/ergo, maple/ergo. 4 QA rounds; the 4th was approved by Alex and limited to his three rulings. History was rewritten every round, so each round got a fresh Deslop pass; none was carried. QA passed 4c3ae2c; squash-merged to feat/keel as 72397c0.
+
+**Checked:** 152 unit tests under umask 022; `nix build .#keel-tools` on x86_64; the linked `keel-check keel/examples/fleet`; the link rehearsal and its no-change second run; nixfmt, shfmt, shellcheck. QA probed every rejection category through the CLI (nonzero exit, file and field on one stderr line) and probed for token values leaking into diagnostics.
+
+**QA findings fixed:**
+- r1: token-shaped values passed or were echoed in diagnostics; an ed25519 key with a multiword comment was rejected; a null `adopt:` on an aws node passed; CLI tests didn't assert exit code and file/field; nixfmt failed.
+- r2: tokens echoed through composite values and YAML parser errors; weak CLI asserts and a shared fixture directory.
+- r3: a multi-line `ssh_keys` value passed; the duplicate-name and YAML-leak tests didn't test what they claimed.
+
+**Choices:** After r3 Alex chose "stop and talk" and ruled: one SSH key per role, so multi-line values are rejected; a test that doesn't test gets fixed; the YAML leak test uses the tag fixture that actually leaked. Hamster pushed back on two r1 findings: the truncated-RSA-body probe (hand-crafted, not a real input) and the `[name]` key traceback (fails closed). Schema calls: proxmox block `node`/`storage`/`cores`/`memory_mb`/`root_gb`/`data_gb`; adopt `address`/`user`; defaults `os`/`role`/`tools`.
+
+**Environment:** on agent-node, `tests/test_cargo_metrics` and `tests/test_node_cleanup` fail under umask 0077 and pass under 022. They predate Keel, and every ticket's suite runs below use umask 022 for that reason.
+
+**Not covered:** a darwin build of keel-tools during this ticket; CI on GitHub.

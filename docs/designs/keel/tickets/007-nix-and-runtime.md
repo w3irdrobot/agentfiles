@@ -1,6 +1,6 @@
 ---
 id: "007"
-status: planned
+status: ready for review
 depends_on: ["006"]
 blockers: []
 os: linux
@@ -68,4 +68,14 @@ and reflinks on a real Btrfs volume.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/glm-5-3; Ticket QA codex/gpt-6.2-sol; five Deslop passes, all fresh: maple/inkling-2-small (6466aa2) and maple/ergo (bf7bc87) were superseded and not gated; codex/gpt-6-luna (54ec07b), maple/glm-5-3-flash (6fb9f94, no edits), and claude/claude-sonnet-5-5 (bb19093) were gated. An SELinux round for Alex came before QA, then rebases onto 008 and 014, then 3 QA rounds. QA passed bb19093; squash-merged as 5cf6ac4.
+
+**Checked:** `run-role nix`, `runtime`, and `base` with changed=0 on rerun and verify; 343 unit tests; ansible-lint. Vendor digests for nix-installer, the Nix tarballs, and Kache on both arches; Kache GPG signatures; `files/nix.pp` byte-identical to nix-installer v3.24.3's. SELinux tasks with stub semodule/restorecon. Credentials hidden at verbosity 4 with diffs on; telemetry stays off offline; planted top-level and child symlinks in staging left untouched; a wrong checksum exits and removes staging; real `podman info` on a node passes when healthy and rejects exit 125.
+
+**QA findings fixed:**
+- r1: Kache profile removal printed both credentials in a diff; staging paths kept unprivileged ownership; `--diagnostic-endpoint ""` fell back to HTTPS telemetry; verify passed a header-only credentials file and broken rootless Podman; CI lacked the nix and runtime scenarios.
+- r2: staging tasks followed unprivileged symlinks; verify passed blank credential values.
+
+**Choices:** Round 1 made the nix role refuse SELinux enforcing; Alex said he runs Nix on Fedora under enforcing, so that was dropped. The role now uses pinned DeterminateSystems nix-installer v3.24.3 with `--prefer-upstream-nix` and a checksummed upstream Nix 2.36.0 tarball, installs the vendored `nix.pp` policy, and relabels /nix. Telemetry is off via `DETSYS_IDS_TELEMETRY=disabled`. Kache S3: with a bucket and no credentials profile, Kache uses the instance profile; otherwise a `keel` profile in `~/.aws/credentials` (mode 600) from `kache-s3-access-key` and `kache-s3-secret-key`. The records don't say which Kache doc page this came from. A rootless container can't run inside the test container (newuidmap), so verify runs `podman info` as the execution user and QA checked it on a real node. Hamster pushed back on r2's third finding: `podman info` creating the user's own `db.sql` on first use is normal Podman behavior. CI now runs the nix scenario (about 100 MB per run); Hamster planned to raise that with Alex at close-out, and the records show no answer.
+
+**Not covered:** SELinux enforcing, a real S3 bucket, an EC2 instance profile, reflinks on a real Btrfs volume. Doc nit: the staging comments say "connection temp root", but staging is a mkdtemp directory under /tmp (safe).

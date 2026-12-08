@@ -1,6 +1,6 @@
 ---
 id: "005"
-status: planned
+status: ready for review
 depends_on: ["002"]
 blockers: []
 os: linux
@@ -76,4 +76,14 @@ listed in Results: those tasks on a real disk, and a real SSH run from
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/inkling-2-small; Ticket QA antigravity/gemini-4-neon; Deslop codex/gpt-6-luna (r1, fresh, no edits), claude/claude-sonnet-5-5 (r2, fresh, squashed 9 commits to 4), carried from 79b68a7 to 0e28cfa for r3, then a fresh maple/ergo pass after a rebase onto 004 (c21ab71). 3 QA rounds plus a post-rebase recheck. QA passed c21ab71; squash-merged as 451fc28.
+
+**Checked:** `run-role base` with a no-change second run; `ansible-lint keel/ansible` from the repo root; shellcheck and shfmt on `run-role`; the unit suite on the pinned Python and a CI-mirror run with 0 skips; a real `ansible-playbook` secret-sentinel test at default verbosity and at 4; check-mode disk tests against ext4 and a failing blkid. After the rebase, QA confirmed 004's code and Proxmox tests were intact.
+
+**QA findings fixed:**
+- r1: ansible-lint failed from the repo root; no default `no_log`, and inherited `ANSIBLE_VERBOSITY`/`DEBUG` could leak secrets; CI used a pip venv, not keel-tools (D-013); disk.yml made root-owned `~/.local`, didn't install btrfs-progs, treated any blkid error as blank, and would mount ext4 as btrfs; shellcheck/shfmt failures; nits.
+- r2: CI never ran the no_log runtime test; the non-btrfs test fell back to mkfs.btrfs; README tool order, a dead helper, no assertion that the verbosity vars are stripped.
+
+**Choices:** CI builds keel-tools with DeterminateSystems nix-installer-action pinned to a v23 commit, and `find_tool` prefers keel-tools over PATH (this changed 002 and 003 code). Secrets reach Ansible as `KEEL_SECRET_<NAME>` environment variables. The execution user defaults to `w3irdrobot` in the base role's defaults.
+
+**Not covered:** the data-volume tasks on a real disk (lint and check mode only), a real SSH run from `keel-configure`, the dnf-automatic fallback before Fedora 41, CI on GitHub. The post-rebase Deslop report was lost to a Paseo session reset; its result comes from the agent's closing message.

@@ -1,6 +1,6 @@
 ---
 id: "015"
-status: planned
+status: ready for review
 depends_on: ["005", "007", "013", "014"]
 blockers: []
 os: linux
@@ -94,4 +94,13 @@ real node if the test container can't enforce it.
 
 ## Results
 
-Not started.
+**Build:** agent-node. Implementer maple/inkling-2-small; Ticket QA antigravity/gemini-4-neon; Deslop maple/deepseek-v4-1-flash (bf1e01e) and maple/glm-5-3-flash (076c6b7), both fresh (r2's history was rewritten). 2 QA rounds. QA passed 076c6b7; merged to feat/keel as one squashed commit, 0573c62. This ticket's criteria asked for one concern per commit; Alex accepted the squash merge.
+
+**Checked:** full suite (366 OK in r2); ansible-lint, `tofu fmt`, `git diff --check`; `run-role base` and `run-role runtime` idempotent and verified. Symlink probe: with `~/.config/kache`, `~/.local/share/containers`, and `~/.aws` planted as links to a root-owned directory, the runtime role fails with EPERM and the target's owner, mode, and sha256 are unchanged. Round 2 reran each round-1 repro in Fedora 43 containers.
+
+**QA findings fixed:**
+- r1: disk.yml created mount points as root without an owner and chowned through symlinks; agentfiles' `node.md` and the git signing key stat/slurp ran as root, so a link to `/etc/shadow` leaked it; the AMI filter matched Prerelease and Beta names; a padded `adopt.user` got past `keel-check`.
+
+**Choices:** Alex (2026-12-07): fix final review 1's three main findings here; root over SSH stays the admin path; reject `adopt.user` equal to the execution user; include the SELinux relabel, the tailnet Online check, and the README line; skip the pull timer `--keel` change. Hamster: the runtime role failing on a planted symlink is the intended outcome. The disk symlink guard walks up only 3 parent levels, which covers the defaults.
+
+**Not covered:** live AWS against a real newer AMI; enforcing SELinux (`restorecon` skips in the container and was tested only with stubs); the verify roles' root stat/slurp of user paths, left as a follow-up that 017 and 018 handled.
