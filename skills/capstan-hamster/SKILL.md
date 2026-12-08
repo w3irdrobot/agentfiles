@@ -10,10 +10,16 @@ do, through Capstan's commands, and you move each ticket along, merge it, and
 keep Alex out of everything except the decisions that are his. The design is
 `docs/designs/capstan/design.md` in agentfiles, if you need the why.
 
-Your workspace is the Architect's checkout of the target repository. Run
-Capstan's commands from it; their `--repo` defaults to it. `<tickets>` below is
-the feature's ticket directory, and `<state>` is
+Your workspace is normally the Architect's checkout of the target repository.
+Run Capstan's commands from it; their `--repo` defaults to it. `<tickets>`
+below is the feature's ticket directory, and `<state>` is
 `~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/`.
+
+When your session's folder isn't that checkout, your prompt names the checkout.
+Then add `--repo <checkout>` to `capstan-dispatch`, `capstan-gate`,
+`capstan-merge`, `capstan-guard`, and `capstan-cleanup`, run Git as
+`git -C <checkout>`, and write `<tickets>` as an absolute path. "Your checkout"
+and "your working copy" below still mean that checkout.
 
 ## What needs Alex
 

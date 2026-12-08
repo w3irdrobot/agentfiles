@@ -227,12 +227,19 @@ def host_add(argv):
     return 0
 
 
-def hamster_prompt(feature, docs):
-    return (
-        f"You are Hamster, Capstan's coordinator for the feature `{feature}`. "
-        f"Its design and tickets are in {docs}. Load the capstan-hamster skill and "
-        "follow it. Alex talks to you directly from here on."
+def hamster_prompt(feature, repo, docs, starts_in_repo):
+    prompt = (
+        f"You are Hamster, Capstan's coordinator for the feature `{feature}` in the "
+        f"repository checked out at {repo}. Its design and tickets are in {docs}. "
+        "Load the capstan-hamster skill and follow it. Alex talks to you directly "
+        "from here on."
     )
+    if not starts_in_repo:
+        prompt += (
+            f" Your session's folder isn't that checkout, so pass `--repo {repo}` to "
+            f"Capstan's commands and run Git as `git -C {repo}`."
+        )
+    return prompt
 
 
 def handoff(argv):
@@ -240,8 +247,11 @@ def handoff(argv):
         prog="capstan-handoff",
         description="Start Hamster in this Paseo workspace, untracked by the caller.")
     parser.add_argument("feature")
+    parser.add_argument("--repo", default=".",
+                        help="the target repository's checkout (default: current directory)")
     parser.add_argument("--docs",
-                        help="design and ticket directory (default: docs/designs/<feature>)")
+                        help="design and ticket directory, relative to the repository or "
+                        "absolute (default: docs/designs/<feature>)")
     parser.add_argument("--provider", default=DEFAULT_HAMSTER_PROVIDER)
     parser.add_argument("--thinking", default=DEFAULT_HAMSTER_THINKING)
     parser.add_argument("--prompt-file", help="use this prompt instead of the default")
@@ -257,7 +267,13 @@ def handoff(argv):
         with open(args.prompt_file) as prompt_file:
             prompt = prompt_file.read()
     else:
-        prompt = hamster_prompt(args.feature, args.docs or f"docs/designs/{args.feature}")
+        repo = repo_root(args.repo)
+        docs = repo / (args.docs or f"docs/designs/{args.feature}")
+        if not docs.is_dir():
+            raise fleet.FleetError(f"{docs} isn't a directory; --docs is relative to {repo}")
+        # Hamster starts in the workspace's folder, which is where this runs.
+        starts_in_repo = Path.cwd().resolve().is_relative_to(repo)
+        prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo)
 
     # Hamster runs unattended like its workers; Capstan's scripts and the
     # skill's rules are its gates, and the PR and deploys still go to Alex.

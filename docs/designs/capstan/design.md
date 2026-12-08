@@ -28,7 +28,9 @@ assume one machine and a PM that babysits every slice team. In practice:
 
 1. I open an Architect session (`capstan-architect`) on `agent-node` and design
    the feature with it. It writes `docs/designs/<feature>/` with a ticket plan,
-   wherever the target repo keeps its design docs.
+   wherever the target repo keeps its design docs. The session usually runs in
+   the repo's checkout; from any other folder, the Architect and Hamster name
+   the checkout with `--repo`.
 2. When I approve the plan, the Architect runs `capstan-handoff <feature>`. That
    starts Hamster in the same Paseo workspace with nothing tying it to the
    Architect, so the Architect session is done and costs nothing more.

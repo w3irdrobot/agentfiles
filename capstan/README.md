@@ -14,7 +14,8 @@ together.
 ## Planning
 
 - `capstan-plan` — validate a ticket plan and list the tickets available to start.
-- `capstan-handoff` — start Hamster in this Paseo workspace, untracked by the caller.
+- `capstan-handoff` — start Hamster in this Paseo workspace, untracked by the
+  caller; `--repo` names the target checkout when the session isn't in it.
 
 ## Running
 
