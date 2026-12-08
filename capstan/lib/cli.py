@@ -477,6 +477,8 @@ def place_ticket(repo, key, feature, ticket, role, pick):
     the job. Returns the placement and the model picked there.
     """
     _, fleet_hosts, counts = fleet_state()
+    has_hook = workspaces.node_hook(key) is not None
+    fleet_hosts = dispatch.hosts_for_repo(fleet_hosts, ticket.os, has_hook)
     picks, refused = {}, []
     for host in fleet_hosts:
         if host.online and ticket.os in (hosts.ANY_OS, host.os):
@@ -499,7 +501,7 @@ def place_ticket(repo, key, feature, ticket, role, pick):
         fleet_hosts = [other for other in fleet_hosts if other is not host]
     base = gitops.feature_base(repo, feature)
     title = f"{feature} {ticket.id}"
-    workspace = workspaces.set_up(host, key, feature, ticket.id, base, title)
+    workspace = workspaces.set_up(host, repo, key, feature, ticket.id, base, title)
     return {
         "host": host.label,
         "server_id": None if host.is_self else host.server_id,
@@ -510,6 +512,8 @@ def place_ticket(repo, key, feature, ticket, role, pick):
         # Where the worktree started; cleanup removes an unmerged one still there.
         "start": workspace.start,
         "can_push": pushes,
+        # Set when the repo's hook made the workspace, so cleanup hands it back.
+        "hook_files": workspace.hook_files,
     }, picks[host.label]
 
 
@@ -528,7 +532,7 @@ def check_placed_host(placement, job_os, heavy, branch):
     if heavy and hosts.usable_slots(host, counts.get(host.server_id, 0), job_os) <= 0:
         raise fleet.FleetError(f"{label} has no free heavy slot; retry when one frees up")
     if branch:
-        workspaces.check_worktree(host, placement["checkout"], branch)
+        workspaces.check_worktree(host, placement["directory"], placement["checkout"], branch)
 
 
 def feature_states(key, feature):
@@ -638,7 +642,8 @@ def dispatch_worker(argv):
             f"--label={hosts.FEATURE_LABEL}={args.feature}",
             f"--label={REPO_LABEL}={key}",
             f"--label={TICKET_LABEL}={ticket.id}",
-            prompt=dispatch.worker_prompt(brief, args.feature, ticket.id, document, branch),
+            prompt=dispatch.worker_prompt(brief, args.feature, ticket.id, document, branch,
+                                          placement),
         )
         agents.append({"role": args.role, "agent_id": launched["agentId"],
                        "model": choice["provider"], "family": choice["family"],
@@ -677,21 +682,19 @@ def gate(argv):
     gitops.check_name("ticket id", args.ticket)
     repo = repo_root(args.repo)
     key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
-    wip = f"refs/heads/wip/{args.feature}/{args.ticket}"
-    # ls-remote matches ref tails, so keep only the exact ref.
-    listed = [line.split("\t") for line in
-              gitops.output(repo, "ls-remote", "origin", wip).splitlines()]
-    tips = [commit for commit, ref in listed if ref == wip]
-    if not tips:
+    branch = f"wip/{args.feature}/{args.ticket}"
+    wip = f"refs/heads/{branch}"
+    tip = gitops.origin_tip(repo, branch)
+    if tip is None:
         raise fleet.FleetError(f"{wip} isn't on origin; the worker hasn't pushed it")
-    if tips[0] != args.commit:
-        raise fleet.FleetError(f"origin's {wip} is at {tips[0]}, not the passed "
+    if tip != args.commit:
+        raise fleet.FleetError(f"origin's {wip} is at {tip}, not the passed "
                                f"{args.commit}; the pass doesn't cover what was pushed")
 
     if args.carried_from or args.skip_small:
         # Make the origin commit available for the ancestry or diff check.
         gitops.git(repo, "fetch", "--quiet", "origin",
-                   f"+{wip}:refs/remotes/origin/wip/{args.feature}/{args.ticket}")
+                   f"+{wip}:refs/remotes/origin/{branch}")
     if args.carried_from:
         ancestry = gitops.git(repo, "merge-base", "--is-ancestor",
                               args.carried_from, args.commit, check=False)
@@ -810,8 +813,7 @@ def ticket_keep_reason(key, feature, ticket_id, state, host):
     occupied = workspace_is_empty(host, placement["workspace_id"])
     if occupied:
         return occupied
-    wip = f"wip/{feature}/{ticket_id}"
-    return workspaces.tear_down(host, key, placement, wip, tip)
+    return workspaces.tear_down(host, key, feature, ticket_id, placement, tip)
 
 
 def cleanup(argv):

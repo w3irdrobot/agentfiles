@@ -1,4 +1,5 @@
-"""Which model families a dispatched worker must avoid, and feature checks."""
+"""Which model families a dispatched worker must avoid, feature checks, and
+where a repo with a workspace hook may be placed."""
 
 from pathlib import Path
 import sys
@@ -7,6 +8,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
 import dispatch  # noqa: E402
+import hosts  # noqa: E402
 
 
 AGENTS = [
@@ -103,6 +105,45 @@ class PushNeedTests(unittest.TestCase):
     def test_a_qa_runner_records_push_access_for_a_later_fixer(self):
         self.assertEqual(dispatch.push_need("cross-os-qa"), "recorded")
         self.assertEqual(dispatch.push_need("final-reviewer"), "none")
+
+
+def host(label, os, is_self=False):
+    return hosts.Host(server_id=label, label=label, online=True, agents_known=True, os=os,
+                      max_heavy=2, reserve_for=None, is_self=is_self)
+
+
+class HookPlacementTests(unittest.TestCase):
+    HERE = host("pm-node", "linux", is_self=True)
+    FLEET = [HERE, host("worker", "linux"), host("mac", "macos")]
+
+    def test_a_repo_with_a_hook_stays_on_this_node(self):
+        for job_os in ("any", "linux"):
+            with self.subTest(job_os=job_os):
+                placed = dispatch.hosts_for_repo(self.FLEET, job_os, has_hook=True)
+
+                self.assertEqual(placed, [self.HERE])
+
+    def test_a_job_needing_another_os_leaves_for_a_plain_worktree(self):
+        self.assertEqual(dispatch.hosts_for_repo(self.FLEET, "macos", has_hook=True), self.FLEET)
+
+    def test_a_repo_without_a_hook_goes_anywhere(self):
+        self.assertEqual(dispatch.hosts_for_repo(self.FLEET, "any", has_hook=False), self.FLEET)
+
+
+class WorkerPromptTests(unittest.TestCase):
+    def prompt(self, directory, checkout):
+        placement = {"directory": directory, "checkout": checkout}
+        return dispatch.worker_prompt("Brief.", "f", "001", "docs/001.md", "wip/f/001", placement)
+
+    def test_a_checkout_inside_the_workspace_is_pointed_out(self):
+        prompt = self.prompt("/work/f-001", "/work/f-001/repo")
+
+        self.assertIn("checked out at `/work/f-001/repo`", prompt)
+
+    def test_a_plain_worktree_needs_no_pointer(self):
+        prompt = self.prompt("/work/f-001", "/work/f-001")
+
+        self.assertNotIn("checked out at", prompt)
 
 
 class FeatureCheckTests(unittest.TestCase):

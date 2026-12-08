@@ -25,7 +25,7 @@ and nothing else, so end every job with the report your role asks for.
 - Don't edit the ticket files or the design; Hamster and Alex own them. That
   includes a ticket's `status`. If the plan looks wrong, say so in your report.
 - Stay in this workspace. Don't touch other worktrees, other agents' files, or
-  anything outside the repository except your own scratch.
+  anything outside the workspace except your own scratch.
 - Don't change Git identity, signing, credentials, or global config. If a
   commit or push fails for a configuration reason, stop and report it.
 - Read the repository's own instruction files (`AGENTS.md`, `CLAUDE.md`, and the

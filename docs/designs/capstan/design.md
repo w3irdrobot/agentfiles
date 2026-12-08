@@ -208,10 +208,28 @@ everywhere. The full pool is in [D-012](decisions.md#d-012--model-pool-per-role)
 
 ### Repositories and workspaces
 
-Every repo gets a plain Paseo worktree (`isolation="worktree"`) under the
-host's `checkout_root`. Anything a repo needs on a node beyond that is set up
-through the node's `node.md`, not by Capstan
-([D-029](decisions.md#d-029--plain-worktrees-for-every-repo-node-setup-in-nodemd)).
+A repo gets a plain Paseo worktree (`isolation="worktree"`) under the host's
+`checkout_root` unless the node gives it a workspace hook
+([D-031](decisions.md#d-031--per-repo-workspace-hooks-in-node-config)).
+
+Some repos only work inside their own workspace tooling, which keeps ports,
+environment files, and local services beside the source. For those, the node's
+`~/.config/capstan/workspaces.yaml` names a set-up and a tear-down command for
+the repo, and the node's clone they work from. `capstan-dispatch` runs the
+set-up command instead of making a worktree, checks that the checkout it
+reports is on the `wip/` branch at the commit Capstan asked for, and opens a
+Paseo `directory` workspace on the folder it reports. The worker starts in
+that folder and is told where the checkout is inside it. `capstan-cleanup`
+runs the tear-down command once its usual checks pass. Capstan knows nothing
+about what the commands do; they and their config live on the node. The
+[command reference](../../../capstan/README.md#workspace-hooks) has the
+contract, and
+[`examples/capstan-workspace-hook.sh`](../../../examples/capstan-workspace-hook.sh)
+is a starting point.
+
+Hooks run only on the node running Capstan, which is `agent-node`. A listed
+repo's jobs stay there whenever its OS suits them. A job that needs another OS,
+such as macOS QA, goes to a host that has it and gets a plain worktree.
 
 ### Installing it
 
@@ -287,6 +305,9 @@ Every settled choice is in [the decision log](decisions.md).
 - **A Fixer away from its QA runner.** When the QA host can't push, dispatch
   refuses a Fixer there, and there's no way to run that check's Fixer on
   another host. In the trial Hamster added a ticket instead.
+- **Workspace hooks on other hosts.** A hook only runs on `agent-node`, so a
+  repo that has one gets a plain worktree anywhere else. Running a host's own
+  hook through Paseo would lift that. No repo has needed it yet.
 - **Cleanup's last-moment race.** Cleanup checks a worktree just before
   removing it, but a commit made in between would be removed with it. Workers
   are archived first and Paseo keeps worktrees with changes, but Paseo has no

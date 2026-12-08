@@ -61,6 +61,15 @@ def repo_key(remote_url):
     return f"{found.group(1)}/{found.group(2)}"
 
 
+def origin_tip(repo, branch):
+    """The commit origin's `branch` is at now, or None when origin has no such branch."""
+    ref = f"refs/heads/{branch}"
+    # ls-remote matches ref tails, so keep only the exact ref.
+    listed = [line.split("\t") for line in output(repo, "ls-remote", "origin", ref).splitlines()]
+    tips = [commit for commit, name in listed if name == ref]
+    return tips[0] if tips else None
+
+
 def default_branch(repo):
     head = git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", check=False)
     if head.returncode != 0:

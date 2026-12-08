@@ -522,6 +522,8 @@ the PR, and the follow-up change is one more PR per feature.
 
 Accepted: 2026-12-04, by Alex.
 
+Superseded by: [D-031](#d-031--per-repo-workspace-hooks-in-node-config)
+
 **Choice:** `capstan-dispatch` gives every repo a plain Paseo worktree under the
 host's `checkout_root`, and workers run unattended inside those worktrees
 under the harness's gates, as before. Capstan has no workspace adapters and no
@@ -560,3 +562,48 @@ models' configured thinking levels.
 
 **Why:** Small diffs can go straight to QA. A lower thinking setting keeps
 the readability pass cheaper on tickets that need it.
+
+## D-031 — Per-repo workspace hooks in node config
+
+Accepted: 2026-12-08, by Alex.
+
+Supersedes [D-029](#d-029--plain-worktrees-for-every-repo-node-setup-in-nodemd).
+
+**Choice:** A node's `~/.config/capstan/workspaces.yaml` can give a repo a
+workspace hook: a set-up command, a tear-down command, and the node's clone of
+the repo, keyed by the repo's `host/owner/name`. For a listed repo,
+`capstan-dispatch` runs the set-up command instead of making a plain worktree.
+It passes the repo, feature, ticket, `wip/` branch, base branch, and the commit
+on origin to start from, and the command prints the workspace's folder and the
+Git checkout inside it as JSON. Capstan checks that the checkout is on the
+branch at that commit, then opens a Paseo `directory` workspace on the folder.
+`capstan-cleanup` makes its usual clean, dirty, and moved checks, then runs the
+tear-down command, which removes what set-up made. The
+[command reference](../../../capstan/README.md#workspace-hooks) has the
+contract. Repos that aren't listed get a plain worktree under the host's
+`checkout_root`, and workers run unattended under the harness's gates either
+way.
+
+Hooks run only on the node running Capstan. A listed repo's jobs stay on that
+node whenever its OS suits them; a job that needs another OS goes to a host
+that has it and gets a plain worktree there. Push access on the node is asked
+in the hook's clone, so nothing is cloned under `checkout_root` for the repo.
+
+Local files such as `.env` that are in the checkout right after set-up are
+recorded as the hook's own. Under
+[D-026](#d-026--cleanup-treats-ignored-files-as-build-output-except-secrets)
+they would keep every workspace whose hook generates one; only local files
+added later do.
+
+**Why:** Capstan is meant to work for any repo, so one project's workspace
+tooling doesn't belong in it, which is what D-013's adapter was. But some repos
+only work inside that tooling, with ports, environment files, and local
+services kept beside the source, and D-029 left each worker to build that
+itself inside a bare worktree. A hook lets Capstan start those workers in the
+right place while the commands, and everything they know about the project,
+stay on the node.
+
+**Tradeoff:** A hook is trusted code on the node: Capstan checks the branch and
+commit it leaves and that the folder is gone afterward, not what else it does.
+Removing the local branch is the tear-down command's job. Whatever this node
+can do for a listed repo is pinned to it until hooks can run on other hosts.

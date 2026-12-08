@@ -14,6 +14,7 @@ PASEO_HELPER = CAPSTAN_ROOT / "bin/capstan-paseo"
 MODEL_POOL_PATH = CAPSTAN_ROOT / "models.yaml"
 ROLES_DIR = CAPSTAN_ROOT / "roles"
 SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
+WORKSPACE_HOOKS_PATH = Path.home() / ".config/capstan/workspaces.yaml"
 STATE_ROOT = Path.home() / ".local/state/capstan"
 TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
 GITLEAKS_CONFIG = CAPSTAN_ROOT / "gitleaks.toml"
@@ -62,6 +63,13 @@ def load_self_tags():
 def save_self_tags(tags):
     SELF_TAGS_PATH.parent.mkdir(parents=True, exist_ok=True)
     SELF_TAGS_PATH.write_text(yaml.safe_dump(tags, sort_keys=False))
+
+
+def load_workspace_hooks():
+    """This node's repos whose workspaces their own commands make, by host/owner/name (D-031)."""
+    if not WORKSPACE_HOOKS_PATH.exists():
+        return {}
+    return yaml.safe_load(WORKSPACE_HOOKS_PATH.read_text()) or {}
 
 
 def load_model_pool():
