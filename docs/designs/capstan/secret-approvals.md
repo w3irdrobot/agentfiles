@@ -8,7 +8,7 @@ right, but until now the only way past a known false positive was editing
 approvals let Alex approve one flagged value for one feature in one repo, and
 nothing else.
 
-Status: accepted direction, 2026-12-08. Not built yet.
+Status: built, 2026-12-08.
 
 ## The problem
 
@@ -227,9 +227,15 @@ can't reach goes in the `kept` report, like a kept worktree.
   retirement commit with `capstan-guard --feature`. Those have no placement,
   so `capstan-approve` can't scan them. If one trips the guard, it's a doc
   quoting a flagged value, and Alex edits or overrides it by hand as today.
-  Nothing needs it yet.
+  It happened once, building this feature: this document's example output
+  (`generic-api-key sha256:<12 hex>`) tripped `generic-api-key`, and Alex
+  chose to reword the example rather than push around the guard.
+- **Test coverage.** No repo test drives `capstan-cleanup`'s offline-host
+  branch or asserts that a rerun retries a failed host, and `capstan-approve`'s
+  scan on a `self` placement is covered only by QA's scratch runs. All three
+  behaved correctly when checked by hand.
 
 ## Supporting documents
 
-- [Capstan design](design.md) and [decision log](decisions.md), D-033 to D-038.
+- [Capstan design](design.md) and [decision log](decisions.md), D-033 to D-039.
 - [`capstan/gitleaks.toml`](../../../capstan/gitleaks.toml)

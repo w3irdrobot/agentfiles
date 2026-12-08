@@ -757,3 +757,22 @@ the value.
 
 **Tradeoff:** Alex sometimes has to open a terminal on the host to judge a
 value.
+
+## D-039 — capstan-approve reads the host scan as marked base64
+
+Accepted: 2026-12-08, by Hamster during the build; _Alex to confirm._
+
+**Choice:** The script `capstan-approve` runs on the ticket's host prints a
+marker line, then `capstan-guard --hashes`' JSON encoded as base64.
+`approvals.read_scan` takes everything after the last marker, joins the
+wrapped lines, decodes it, and refuses any finding without a full `sha256:`
+hash.
+
+**Why:** Paseo terminals wrap output at 80 columns, so the findings JSON
+can't be read back as one last line, which is how D-035's plan first read it.
+Base64 survives the wrapping, and the marker separates it from shell noise.
+
+**Considered:** Reading the last line of output, and widening the terminal.
+
+**Tradeoff:** The scan output isn't readable in the terminal's scrollback
+without decoding it.
