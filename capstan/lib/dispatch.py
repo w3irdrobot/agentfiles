@@ -7,6 +7,7 @@ from collections import Counter
 import json
 import re
 
+import hosts
 import tickets
 
 # Roles that build or test, and so use a build slot when the ticket is heavy.
@@ -95,6 +96,20 @@ def check_role_problem(ticket_id, role, state):
     return None
 
 
+def hosts_for_repo(fleet_hosts, job_os, has_hook):
+    """The hosts a job may be placed on, given whether its repo has a workspace hook.
+
+    A hook only runs on this node, so a job this node's OS suits stays here to
+    get the hook's workspace. One that needs another OS goes to a host that has
+    it and gets a plain worktree there.
+    """
+    here = next(host for host in fleet_hosts if host.is_self)
+    suits_this_node = job_os in (hosts.ANY_OS, here.os)
+    if has_hook and suits_this_node:
+        return [here]
+    return fleet_hosts
+
+
 def offered_families(pool, role, offered):
     excluded = set(pool["excluded"])
     return {pool["models"][model]["family"] for model in pool["roles"][role]
@@ -143,7 +158,7 @@ def dominant_families(ticket_states):
 
 
 def unattended_args(provider_settings):
-    """capstan-paseo launch flags that let a provider work without asking (D-029)."""
+    """capstan-paseo launch flags that let a provider work without asking (D-031)."""
     args = []
     if provider_settings.get("mode"):
         args += ["--mode", provider_settings["mode"]]
@@ -152,17 +167,26 @@ def unattended_args(provider_settings):
     return args
 
 
-def worker_prompt(brief, feature, subject, document, branch):
+def worker_prompt(brief, feature, subject, document, branch, placement):
     """The role's brief from capstan/roles, then where this particular job is.
 
     The brief goes in the prompt since a worker's checkout is the target repo,
-    not agentfiles.
+    not agentfiles. A workspace hook can put the checkout in a folder of the
+    workspace, and the worker starts in the workspace, so it's told where.
     """
     where = f"the branch `{branch}`" if branch else "the branch already checked out"
-    return (
+    prompt = (
         f"{brief.rstrip()}\n\n## This job\n\n"
         f"- Feature: `{feature}`\n"
         f"- Ticket or check: `{subject}`\n"
         f"- Read: `{document}` (relative to the repository root)\n"
         f"- Work on {where}, in this workspace.\n"
     )
+    checkout = placement["checkout"]
+    if checkout != placement["directory"]:
+        prompt += (
+            f"- The repository is checked out at `{checkout}`, a folder of this "
+            "workspace. Run Git and the repository's commands from there; the "
+            "rest of the workspace is its environment.\n"
+        )
+    return prompt

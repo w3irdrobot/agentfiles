@@ -7,7 +7,7 @@
 # `thinking` is the thinking option Capstan launches with. It's null for models
 # that have no thinking options, and the launch leaves thinkingOptionId out.
 
-# Workers run unattended in their own workspaces (D-029): the mode or provider
+# Workers run unattended in their own workspaces (D-031): the mode or provider
 # options each provider needs so it doesn't stop to ask permission.
 unattended:
   claude: {mode: bypassPermissions}

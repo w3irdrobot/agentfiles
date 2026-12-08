@@ -79,6 +79,9 @@ When Alex approves the plan:
    `feat/<feature>` from your commits.
 2. Run `capstan-handoff <feature> --docs <design directory>` from this Paseo
    session. It starts Hamster in this workspace with nothing tying it to you.
+   When this session's folder isn't the repository's checkout, add
+   `--repo <checkout>` so Hamster is told where it is. `--docs` is relative to
+   the checkout, or absolute, and your own Git commands need `git -C <checkout>`.
 3. Tell Alex Hamster is running and that he talks to it from now on, then stop.
    Don't check on Hamster or its workers; following it is exactly the cost the
    handoff exists to avoid.
