@@ -504,6 +504,8 @@ permission prompt.
 
 Accepted: 2026-12-04, by Alex.
 
+Superseded by: [D-032](#d-032--tickets-are-retired-before-the-pull-request)
+
 **Choice:** Tickets live in the repo only while their feature is being built,
 since workers read them from the branch and `capstan-plan` reads their
 statuses. After the feature's PR merges, a follow-up change moves any open
@@ -607,3 +609,23 @@ stay on the node.
 commit it leaves and that the folder is gone afterward, not what else it does.
 Removing the local branch is the tear-down command's job. Whatever this node
 can do for a listed repo is pinned to it until hooks can run on other hosts.
+
+## D-032 — Tickets are retired before the pull request
+
+Accepted: _Alex to confirm the date._
+
+**Choice:** After final review passes, Hamster retires the tickets in the
+last commit on the feature branch before the PR. Move open gaps into the
+design's open questions, record decisions made during the build in the
+decision log, delete `tickets/`, and fix links into it. If the feature's design
+calls for removing the entire design directory, remove it and fix links into
+it. Record the gaps and decisions in the lasting contract named by the
+design, or in the PR body if it names none. Ticket statuses stay uncommitted
+during the build. Put ticket Results and check evidence in the PR body.
+
+**Why:** The feature PR leaves the default branch free of finished build
+tickets and carries the evidence for Alex's review in one place.
+
+**Tradeoff:** Readers use the PR and feature branch history for the build
+record. Hamster saves the draft and review evidence in local state before
+deleting the tickets so it can resume close-out.

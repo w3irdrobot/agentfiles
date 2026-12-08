@@ -118,9 +118,13 @@ Tickets use `design-workflow`'s slice metadata (`id`, `status`, `depends_on`,
 `preserve_commits`; [`capstan/tickets.md`](../../../capstan/tickets.md) pins the
 schema. `capstan-plan` validates a ticket directory and lists what's available,
 using the existing rule: planned, no blockers, every dependency done. Tickets
-only live as long as the feature is being built; once its PR merges, open gaps
-move into the design and the tickets are deleted
-([D-028](decisions.md#d-028--tickets-are-deleted-once-their-feature-merges)).
+stay on the feature branch through final review. In the last commit before
+the PR, Hamster moves open gaps and build decisions into the design and
+decision log, deletes the tickets, and fixes links. If the design calls for
+deleting its whole directory, Hamster carries those gaps and decisions into
+the named lasting contract or, if there is none, the PR body. The PR body
+holds the ticket Results
+([D-032](decisions.md#d-032--tickets-are-retired-before-the-pull-request)).
 
 A ticket stays on one node and one worktree from start to finish so the build
 cache stays warm:
@@ -319,7 +323,7 @@ Every settled choice is in [the decision log](decisions.md).
 
 - [Decision log](decisions.md)
 - [Ticket schema](../../../capstan/tickets.md). The build's own tickets are in
-  Git history, before [D-028](decisions.md#d-028--tickets-are-deleted-once-their-feature-merges).
+  Git history.
 - Existing workflows Capstan replaces:
   [`design-workflow`](../../../skills/design-workflow/SKILL.md),
   [`program-pm`](../../../skills/program-pm/SKILL.md). The readability standard

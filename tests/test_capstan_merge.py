@@ -2,6 +2,7 @@
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
+import json
 import os
 from pathlib import Path
 import sys
@@ -85,6 +86,33 @@ class MergeTests(unittest.TestCase):
 
     def ticket_state(self):
         return cli.fleet.load_ticket_state(self.REPO_KEY, "f", "001")
+
+    def test_cleanup_after_the_pr_merges_with_tickets_retired(self):
+        ticket = "docs/feature/tickets/001-build.md"
+        Path(self.repo, ticket).parent.mkdir(parents=True)
+        self.commit("feat/f", ticket, "# Build ticket\n")
+        self.commit("feat/f", "notes.txt", "feature built\n")
+        landed = gitops.output(self.repo, "rev-parse", "HEAD")
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "001", {
+            "merged": {"tip": landed, "commit": landed},
+            "placement": {"host": "offline-builder"},
+        })
+        gitops.git(self.repo, "rm", "--quiet", ticket)
+        gitops.git(self.repo, "commit", "--quiet", "-m", "Retire feature tickets")
+        pr_head = gitops.output(self.repo, "rev-parse", "HEAD")
+        gitops.git(self.repo, "checkout", "--quiet", "master")
+        gitops.git(self.repo, "merge", "--quiet", "--squash", "feat/f")
+        gitops.git(self.repo, "commit", "--quiet", "-m", "Merge feature PR")
+        self.assertFalse(Path(self.repo, ticket).parent.exists())
+
+        with (mock.patch.object(cli, "merged_pr_head", return_value=pr_head),
+              mock.patch.object(cli, "fleet_state", return_value=({"agents": []}, [], {})),
+              redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(cli.cleanup(["f", "--repo", self.repo]), 0)
+
+        self.assertEqual(json.loads(output.getvalue())["kept"], [
+            {"ticket": "001", "reason": "offline-builder isn't connected"},
+        ])
 
     def test_skips_34_lines_against_the_feature_merge_base_and_merges(self):
         self.push_branch("feat/f", "master", ("feature.txt", "feature side\n" * 35))

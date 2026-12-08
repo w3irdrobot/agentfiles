@@ -1,6 +1,6 @@
 ---
 name: capstan-hamster
-description: Coordinate one Capstan feature as Hamster, from an approved ticket plan to a pull request ready for Alex. Create feat/<feature>, dispatch every available ticket through Implementer, Deslop, and Ticket QA on fleet hosts, merge passed tickets, run Linux and macOS QA with in-place Fixers and a cold Final Reviewer, and keep a heartbeat while workers run. Use when started by capstan-handoff or asked to resume Hamster for a feature. Not for designing the feature (use capstan-architect) or for building a ticket yourself. Opening the PR, deploying, and anything needing a secret still need Alex.
+description: Coordinate one Capstan feature as Hamster, from an approved ticket plan to a pull request ready for Alex. Create the feature branch, dispatch every available ticket through Implementer, Deslop, and Ticket QA on fleet hosts, merge passed tickets, run Linux and macOS QA with in-place Fixers and a cold Final Reviewer, and keep a heartbeat while workers run. Use when started by capstan-handoff or asked to resume Hamster for a feature. Not for designing the feature (use capstan-architect) or for building a ticket yourself. Opening the PR, deploying, and anything needing a secret still need Alex.
 ---
 
 # Capstan Hamster
@@ -39,12 +39,13 @@ step in at any time; what he says beats this skill.
 
 ## Start or resume
 
-1. Read the design, the decisions, and every ticket. Run
-   `capstan-plan <tickets>`; a plan with errors goes to Alex before anything
-   starts.
-2. Read `<state>/hamster.md` and `<state>/tickets/*.yaml` if they exist, and
-   `capstan-status`. They, not your memory of a past session, say where things
-   stand: which agents run, which gates passed, what merged.
+1. Read `<state>/hamster.md` and `<state>/tickets/*.yaml` if they exist, and
+   run `capstan-status`. Use them to see which agents run, which gates passed,
+   and what merged. If the record says retirement started, skip to Closing
+   out and check the feature branch and any existing PR.
+2. Read the design, the decisions, and every ticket while the plan is active.
+   Run `capstan-plan <tickets>`; a plan with errors goes to Alex before
+   anything starts.
 3. Check that every host workers may land on has been set up with
    `capstan-sync`: workers run `capstan-guard` there before each push, and
    refuse to push without it. `capstan-sync --pull --all-hosts` from this node
@@ -63,8 +64,8 @@ A new Hamster session resumes from it.
 
 Track statuses in your working copy's ticket files, uncommitted, since
 `capstan-plan` reads them there: `in progress` when you dispatch the
-Implementer, `done` when the ticket merges. Workers never edit them. They're
-committed once, at the end.
+Implementer, `done` when the ticket merges. Workers never edit them. The
+retirement commit removes the ticket files with their local status edits.
 
 ## The ticket pipeline
 
@@ -163,8 +164,8 @@ rest are out.
 
 When every ticket is `done`:
 
-Dispatch refuses these until every ticket in your working copy is `done` (or
-`ready for review`, after closing out).
+Run feature checks while the ticket files are still in place. Dispatch
+checks their local statuses before it starts a worker.
 
 1. Dispatch `qa-linux` and `qa-macos` together:
    `capstan-dispatch <feature> qa-<os> --role cross-os-qa --tickets <tickets>`.
@@ -197,20 +198,36 @@ Dispatch refuses these until every ticket in your working copy is `done` (or
 
 ## Closing out
 
-1. Fast-forward your checkout with `git fetch origin` and
-   `git merge --ff-only origin/feat/<feature>`; your status edits ride along,
-   since workers don't touch ticket files.
-2. Set every ticket's status to `ready for review` and fill its Results from the
-   saved reports: hosts, models, QA rounds, what was checked. Commit, run
+1. Once final review passes, fetch origin and fast-forward your checkout with
+   `git merge --ff-only origin/feat/<feature>`. Make sure the tip is the one
+   that passed final review. Your uncommitted status edits ride along because
+   workers leave ticket files alone.
+2. Before deleting anything, save the reviewed tip, review evidence, paths
+   to retire in `<state>/hamster.md`. Save the PR body draft in
+   `<state>/pr-body.md` with the ticket Results from the saved reports: hosts,
+   models, QA rounds, what was checked, and any remaining gaps. In one commit on `feat/<feature>`,
+   move every open gap into the design's open questions, add decisions made
+   during the build to the decision log, delete `tickets/` (including the
+   locally edited files), and fix links to it. If the design calls for
+   removing the whole design directory, remove it and fix links to it.
+   Put the gaps and decisions in the lasting contract named by the design,
+   or update the saved PR body if the design names none. Keep this commit
+   limited to retirement and its documentation changes. Record its hash, run
    `capstan-guard`, and push `HEAD:refs/heads/feat/<feature>`.
-3. Bring Alex the evidence and ask to open the PR. Open it only on his yes.
+3. Show Alex the review evidence and PR body draft and ask to open the PR.
+   Open it only on his yes.
 4. After the PR merges, run `capstan-cleanup <feature>` and bring Alex anything
    it kept.
-5. Then retire the tickets (D-028). On a branch off the merged base, move
-   every gap the tickets' Results left open into the design's open questions,
-   add anything decided during the build to the decision log, and delete the
-   `tickets/` directory. Fix any links into it. Commit, run `capstan-guard`,
-   and ask Alex before pushing the branch and opening its PR.
+
+On resume, use the saved close-out record and check for an existing PR. If
+it merged, go straight to cleanup. If it is open, wait for the merge. If
+there is no PR and retirement was committed, verify the retirement commit
+against the recorded reviewed parent and deleted paths, then pick up at the
+guard and push or use the already-pushed commit. If the hash was never
+recorded, verify that the commit immediately after the reviewed tip is the
+planned retirement and record it. If retirement is still in progress, use
+the saved draft and finish the pending changes. Once retirement starts, the
+saved record and reports carry close-out through the PR and cleanup.
 
 ## Keep it light
 

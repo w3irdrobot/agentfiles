@@ -66,9 +66,11 @@ and its field rules.
 Run `capstan-plan <ticket directory>` until it reports no errors, and check
 that the tickets it lists as available are the ones you expect to start first.
 
-Tickets are deleted once the feature merges, so anything that should outlast
-the build goes in the design or the decision log, and the design must not link
-into `tickets/`.
+Hamster retires the tickets in the last commit before the PR. Put lasting
+requirements in the design or decision log and keep links to individual
+tickets inside the ticket plan where possible. If this feature should retire
+its entire design directory, say so in the design and name the lasting
+contract if there is one.
 
 ## 4. Hand off
 
