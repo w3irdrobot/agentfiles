@@ -629,3 +629,131 @@ tickets and carries the evidence for Alex's review in one place.
 **Tradeoff:** Readers use the PR and feature branch history for the build
 record. Hamster saves the draft and review evidence in local state before
 deleting the tickets so it can resume close-out.
+
+## D-033 — Secret approvals are value hashes scoped to one feature
+
+Accepted: 2026-12-08, by Alex.
+
+**Choice:** A known false positive from `capstan-guard` can be approved for one
+feature in one repo. An approval is the SHA-256 of the exact flagged value
+(gitleaks' `Secret`), kept with its rule, file, ticket, note, and time in one
+`approvals.yaml` per feature in the feature's state directory,
+`~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/`. `capstan-guard`
+finds the feature from its `wip/<feature>/<ticket>` or `feat/<feature>`
+branch, or `--feature`, and lets approved findings through, listing them.
+`capstan-merge`'s guard honors the same approvals. Unapproved findings still
+block. [Secret approvals](secret-approvals.md) has the flow.
+
+**Why:** The repo's own allowlists stay off, so a worker still can't allow
+its own secret, but a test vector no longer needs a change to Capstan's global
+config. The state directory scopes an approval to one repo and feature without
+Capstan knowing any repo's layout. A value hash survives rebases and squashes,
+unlike gitleaks fingerprints, which include the commit, and can't match any
+other value. One file per feature, not per ticket, so a fixture approved once
+still passes in later tickets, Fixers, and the squash merge.
+
+**Considered:** Global path allowlists, which need Capstan to know repo
+layouts and can hide a real secret in another repo with the same path, and
+per-ticket approvals.
+
+**Tradeoff:** An approved value passes anywhere in the feature, in any file.
+
+## D-034 — The global gitleaks config holds only public constants
+
+Accepted: 2026-12-08, by Alex.
+
+**Choice:** `capstan/gitleaks.toml` keeps gitleaks' defaults plus exact-value
+allowlists for public constants that can't be a secret in any repo, such as
+`X25519MLKEM768`. It never gets paths. Every other false positive is a
+feature approval (D-033).
+
+**Why:** A public algorithm name turns up in every Maple handshake feature;
+approving it per feature would be busywork with no safety gain.
+
+**Tradeoff:** Deciding what counts as a public constant is a judgment call
+made in a reviewed change to agentfiles.
+
+## D-035 — capstan-approve rescans on the ticket's host
+
+Accepted: 2026-12-08, by Alex.
+
+**Choice:** `capstan-approve <feature> <ticket>` runs `capstan-guard --hashes`
+in the ticket's placed checkout through `capstan-paseo run`, over the ticket's
+commits not on origin's feature base. The scan prints rule, file, line,
+commit, and hash, never the value. Without `--hash` the command lists those
+findings. With `--hash <prefix>` and `--note`, it records only hashes that
+scan returned, each prefix at least 12 hex digits and matching exactly one.
+
+**Why:** The flagged commit usually exists only on the worker's host because
+the guard stopped the push. Taking the hash from the worker's report would let
+the worker choose what gets approved.
+
+**Considered:** Recording the hash from the worker's report.
+
+**Tradeoff:** One Paseo terminal per listing and per recording, and the host
+needs a synced Capstan.
+
+## D-036 — Approvals are pushed to placement hosts
+
+Accepted: 2026-12-08, by Alex.
+
+**Choice:** `capstan-approve` writes the canonical file on `agent-node`, then
+copies it to every other host with a placement for the feature. A host it
+can't reach is reported, and `capstan-approve <feature> --sync` retries.
+`capstan-dispatch` copies the feature's approvals to the placed host on every
+dispatch. `capstan-cleanup` deletes the file on `agent-node` and every
+placement host, and reports a host it can't reach as kept.
+
+**Why:** A worker's guard runs on its own host before it pushes, so the
+approval has to be there without waiting for another dispatch.
+
+**Considered:** Copying only at the next dispatch, and leaving remote copies
+after cleanup.
+
+**Tradeoff:** Copies of the file live on several hosts for the feature's
+lifetime.
+
+## D-037 — Approvals trust the same boundary as gate flags
+
+Accepted: 2026-12-08, by Alex.
+
+**Choice:** Only Hamster records approvals, with `capstan-approve`, after
+Alex approves the specific hashes. Workers have no command for it and their
+brief forbids touching state. Workers run as the same Unix user as the state
+directory, so this is a convention, like the gate flags `capstan-merge`
+checks. `capstan-merge`'s guard, reading `agent-node`'s file, is the enforced
+check.
+
+**Why:** A worker's guard is already a convention, since a worker could skip
+it. Protecting the file from the worker would take a separate user or a key
+store on every host, which is out of proportion for this feature.
+
+**Considered:** Signing approvals with a key workers can't read.
+
+**Tradeoff:** A misbehaving worker could approve its own value on its host and
+push a `wip/` branch with it. The merge onto `feat/<feature>` would still need
+an approval in `agent-node`'s canonical file, unless that worker runs on
+`agent-node` itself.
+
+## D-038 — Hamster triages guard blocks before asking Alex
+
+Accepted: 2026-12-08, by Alex.
+
+**Choice:** When a worker reports a guard block, Hamster asks it what the
+value is and where it comes from, never the value itself. Live or needed
+credentials are never approved: the worker drops them from its unpushed
+history or reports `needs-secret`. Fixtures, test vectors, and public
+constants go to Alex as one question per guard run, with each finding's file
+and line, rule, hash prefix, host and worktree path, the worker's
+explanation, and Hamster's recommendation. Alex inspects the value on the host
+himself when he needs to. Hamster records only the hashes Alex names.
+
+**Why:** Alex shouldn't be asked about secrets that obviously have to go, and
+a value that might be real shouldn't pass through Hamster's context or its
+provider.
+
+**Considered:** Bringing every block to Alex, and showing a masked preview of
+the value.
+
+**Tradeoff:** Alex sometimes has to open a terminal on the host to judge a
+value.

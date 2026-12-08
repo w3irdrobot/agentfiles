@@ -164,7 +164,11 @@ from agentfiles, so `.env` files, keys, and anything else that never belongs in
 Git stay out of every repo without per-repo setup
 ([D-019](decisions.md#d-019--a-global-gitignore-from-agentfiles)). And the
 pre-push guard runs gitleaks over the outgoing commits to catch a secret pasted
-into a tracked file, which no ignore rule can see.
+into a tracked file, which no ignore rule can see. The guard uses Capstan's own
+gitleaks config, never the repo's, so a worker can't allowlist its own find.
+When it flags a known false positive such as a committed test vector, Alex can
+approve that exact value for the one feature through Hamster
+([secret approvals](secret-approvals.md)).
 
 ### Feature verification
 
@@ -322,6 +326,8 @@ Every settled choice is in [the decision log](decisions.md).
 ## Supporting documents
 
 - [Decision log](decisions.md)
+- [Secret approvals](secret-approvals.md), per-feature approvals for the
+  pre-push guard
 - [Ticket schema](../../../capstan/tickets.md). The build's own tickets are in
   Git history.
 - Existing workflows Capstan replaces:
