@@ -425,10 +425,12 @@ def state_lock(name):
 def find_ticket(directory, ticket_id):
     """The ticket from the plan in `directory`, or the stand-in for a feature check.
 
-    A feature check covers the whole feature, so every ticket must be merged
-    first: `done`, or `ready for review` once Hamster has closed out and a check
-    is rerun.
+    Feature checks run before ticket retirement, once every ticket is merged.
+    Accept `ready for review` for plans closed out under the old workflow.
     """
+    if not Path(directory).is_dir():
+        raise fleet.FleetError(f"ticket directory {directory} is missing; "
+                               "dispatch and merge require the active ticket plan")
     documents, read_errors = ticket_files.read_documents(directory)
     ticket_plan = tickets.build_plan(documents)
     if read_errors or ticket_plan.errors or not ticket_plan.tickets:

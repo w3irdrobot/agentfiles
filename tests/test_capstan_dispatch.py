@@ -3,10 +3,12 @@ where a repo with a workspace hook may be placed."""
 
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
+import cli  # noqa: E402
 import dispatch  # noqa: E402
 import hosts  # noqa: E402
 
@@ -147,6 +149,12 @@ class WorkerPromptTests(unittest.TestCase):
 
 
 class FeatureCheckTests(unittest.TestCase):
+    def test_final_review_requires_the_plan_before_retirement(self):
+        with tempfile.TemporaryDirectory() as checkout:
+            retired = Path(checkout, "docs", "feature", "tickets")
+            with self.assertRaisesRegex(cli.fleet.FleetError, "require the active ticket plan"):
+                cli.find_ticket(retired, "final-review")
+
     def test_os_checks_hold_a_build_slot_on_their_os(self):
         check = dispatch.feature_check("qa-macos-2")
 

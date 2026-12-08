@@ -1,9 +1,12 @@
 # Capstan tickets
 
-Tickets live in the repo while their feature is being built. After the
-feature's PR merges, open gaps move into the design and the tickets are
-deleted
-([D-028](../docs/designs/capstan/decisions.md#d-028--tickets-are-deleted-once-their-feature-merges)).
+Tickets stay on the feature branch through final review. Hamster deletes
+them in the last commit before the PR and fixes links to the deleted files.
+Open gaps and build decisions go into the design and decision log. If the
+feature's design calls for deleting the whole design directory, Hamster
+deletes it and records the gaps and decisions in the named lasting contract,
+or in the PR body if the design names none. Ticket Results go in the PR body
+([D-032](../docs/designs/capstan/decisions.md#d-032--tickets-are-retired-before-the-pull-request)).
 
 A ticket is one Markdown file named `NNN-<slug>.md` in a feature's ticket
 directory, with YAML frontmatter. The first four fields are `design-workflow`'s
