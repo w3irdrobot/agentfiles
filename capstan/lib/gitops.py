@@ -5,6 +5,7 @@ never touched and a conflict can't leave anything half-merged.
 """
 
 from contextlib import contextmanager
+import hashlib
 import json
 import os
 import re
@@ -46,7 +47,7 @@ NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]*$")
 
 def check_name(kind, value):
     """Feature names and ticket IDs go into branch names, paths, and shell scripts."""
-    if not NAME.match(value):
+    if not NAME.fullmatch(value):
         raise GitError(f"{kind} {value!r} may use only letters, digits, `-`, and `_`")
 
 
@@ -209,7 +210,7 @@ SCAN_LOG_OPTIONS = "-m --text --no-textconv --no-ext-diff"
 
 
 def gitleaks_findings(gitleaks, config, checkout, rev_range):
-    """Findings gitleaks reports in `rev_range`, with secrets redacted.
+    """Return finding metadata and value hashes for `rev_range`.
 
     Ignores the repo's own `.gitleaks.toml`, `.gitleaksignore`, and
     `gitleaks:allow` comments: they're under a worker's control, so honoring
@@ -220,17 +221,38 @@ def gitleaks_findings(gitleaks, config, checkout, rev_range):
     # gitleaks exits 0 and finds nothing when git can't read the range.
     git(checkout, "rev-list", "--quiet", *shlex.split(rev_range))
     command = [
-        str(gitleaks), "git", "--no-banner", "--redact", "--log-level", "error",
+        str(gitleaks), "git", "--no-banner", "--log-level", "error",
         "--config", str(config), "--gitleaks-ignore-path", str(config.parent),
         "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "-",
         "--exit-code", "0", "--log-opts", f"{SCAN_LOG_OPTIONS} {rev_range}", str(checkout),
     ]
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = subprocess.run(command, capture_output=True)
     if result.returncode != 0 or result.stderr.strip():
-        raise GitError(f"gitleaks failed: {result.stderr.strip()}")
+        # The unredacted scanner's diagnostics may contain a flagged value.
+        raise GitError("gitleaks failed to scan the range")
+    try:
+        return summarize_findings(json.loads(result.stdout or b"[]"))
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise GitError("gitleaks returned an invalid report") from None
+
+
+def summarize_findings(report):
+    """Reduce a report to finding metadata and value hashes, dropping the raw fields."""
+    if not isinstance(report, list):
+        raise ValueError("expected a list of findings")
     findings = []
-    for finding in json.loads(result.stdout or "[]"):
-        summary = {key: finding[key] for key in ("RuleID", "File", "StartLine", "Commit")}
+    for finding in report:
+        # Hash the value here and drop both raw fields, so nothing downstream can
+        # print or keep them.
+        digest = hashlib.sha256(finding.pop("Secret").encode("utf-8")).hexdigest()
+        finding.pop("Match", None)
+        summary = {
+            "rule": finding["RuleID"],
+            "file": finding["File"],
+            "line": finding["StartLine"],
+            "commit": finding["Commit"],
+            "hash": f"sha256:{digest}",
+        }
         if summary not in findings:  # `-m` reports a merge's finding once per parent
             findings.append(summary)
     return findings

@@ -38,6 +38,18 @@ class MergeTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
         self.tickets = Path(scratch.name, "tickets")
+        self.tickets.mkdir()
+        (self.tickets / "001-test-merge.md").write_text(
+            '---\n'
+            'id: "001"\n'
+            'status: planned\n'
+            'depends_on: []\n'
+            'blockers: []\n'
+            'os: any\n'
+            'workload: heavy\n'
+            '---\n\n'
+            '# Merge a ticket\n'
+        )
 
         origin, self.repo = f"{scratch.name}/origin.git", f"{scratch.name}/repo"
         gitops.git(scratch.name, "init", "--quiet", "--bare", "-b", "master", origin)
@@ -125,23 +137,36 @@ class MergeTests(unittest.TestCase):
         })
         self.gate(gate="qa")
 
-        self.tickets.mkdir()
-        (self.tickets / "001-test-merge.md").write_text(
-            '---\n'
-            'id: "001"\n'
-            'status: planned\n'
-            'depends_on: []\n'
-            'blockers: []\n'
-            'os: any\n'
-            'workload: heavy\n'
-            '---\n\n'
-            '# Merge a skipped ticket\n'
-        )
         with mock.patch.object(cli, "guard_range"), redirect_stdout(io.StringIO()):
             self.assertEqual(cli.merge(["f", "001", "--repo", self.repo,
                                         "--tickets", str(self.tickets)]), 0)
         self.assertEqual(self.ticket_state()["merged"]["tip"], tip)
         self.assertIsNone(self.remote_ref(self.WIP))
+
+    def test_squash_guard_uses_the_merging_features_approvals(self):
+        self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n"))
+        self.gate(gate="qa")
+        self.gate()
+        tip = self.remote_ref(self.WIP)
+        value_hash = "sha256:" + "a" * 64
+        finding = {"rule": "generic-api-key", "file": "notes.txt", "line": 1,
+                   "commit": tip, "hash": value_hash}
+        args = ["f", "001", "--repo", self.repo, "--tickets", str(self.tickets)]
+
+        with mock.patch.object(cli, "scan_range", return_value=[finding]):
+            with self.assertRaisesRegex(cli.fleet.FleetError, "refusing the push"):
+                cli.merge(args)
+            self.assertIsNone(self.remote_ref("feat/f"))
+            self.assertEqual(self.remote_ref(self.WIP), tip)
+
+            approvals = cli.fleet.approvals_path(self.REPO_KEY, "f")
+            approvals.write_text(f"approvals:\n  - hash: {value_hash}\n")
+            with redirect_stdout(io.StringIO()) as output, redirect_stderr(io.StringIO()) as log:
+                self.assertEqual(cli.merge(args), 0)
+
+        self.assertEqual(self.remote_ref("feat/f"), json.loads(output.getvalue())["commit"])
+        self.assertIsNone(self.remote_ref(self.WIP))
+        self.assertIn(f"notes.txt:1 generic-api-key {value_hash[:19]}", log.getvalue())
 
     def test_skip_refuses_35_lines_on_the_default_branch(self):
         self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n" * 34))

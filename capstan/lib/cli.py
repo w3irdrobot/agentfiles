@@ -3,6 +3,7 @@
 import argparse
 from contextlib import contextmanager
 import fcntl
+from functools import partial
 import json
 import os
 from pathlib import Path
@@ -389,15 +390,64 @@ def repo_root(path):
     return Path(gitops.output(path, "rev-parse", "--show-toplevel"))
 
 
-def guard_range(checkout, rev_range):
-    """Raise if gitleaks finds anything in `rev_range`, or isn't installed."""
+def guard_feature(branch, feature=None):
+    """The feature to load approvals for: `--feature`, else from `wip/` or `feat/`."""
+    if feature is None:
+        parts = branch.split("/")
+        is_wip = len(parts) == 3 and parts[0] == "wip"
+        is_feat = len(parts) == 2 and parts[0] == "feat"
+        feature = parts[1] if is_wip or is_feat else None
+    if feature is not None:
+        gitops.check_name("feature", feature)
+    return feature
+
+
+def split_findings(findings, approvals):
+    allowed, blocking = [], []
+    for finding in findings:
+        if finding["hash"] in approvals:
+            allowed.append(finding)
+        else:
+            blocking.append(finding)
+    return allowed, blocking
+
+
+def scan_range(checkout, rev_range):
     gitleaks = fleet.TOOLS / "bin/gitleaks"
     if not gitleaks.is_file():
         raise fleet.FleetError(f"gitleaks missing at {gitleaks}; rebuild capstan-tools")
-    findings = gitops.gitleaks_findings(gitleaks, fleet.GITLEAKS_CONFIG, checkout, rev_range)
-    if findings:
-        lines = [f"  {f['File']}:{f['StartLine']} {f['RuleID']} in {f['Commit'][:12]}"
-                 for f in findings]
+    return gitops.gitleaks_findings(gitleaks, fleet.GITLEAKS_CONFIG, checkout, rev_range)
+
+
+# `sha256:` plus 12 hex digits is enough to tell two findings apart on screen.
+DISPLAY_HASH_LENGTH = len("sha256:") + 12
+
+
+def guard_range(checkout, rev_range, feature=None):
+    """Raise if any finding in the range lacks an approval for this feature."""
+    branch = ""
+    if feature is None:
+        branch = gitops.output(checkout, "branch", "--show-current")
+    feature = guard_feature(branch, feature)
+    approvals = set()
+    if feature is not None:
+        origin = gitops.output(checkout, "config", "--get", "remote.origin.url")
+        approvals = fleet.load_approvals(gitops.repo_key(origin), feature)
+
+    allowed, blocking = split_findings(scan_range(checkout, rev_range), approvals)
+    if allowed:
+        # Leave stdout available for capstan-merge's JSON result.
+        print("capstan-guard: allowed by approval:", file=sys.stderr)
+        for finding in allowed:
+            prefix = finding["hash"][:DISPLAY_HASH_LENGTH]
+            print(f"  {finding['file']}:{finding['line']} {finding['rule']} {prefix}",
+                  file=sys.stderr)
+    if blocking:
+        lines = []
+        for finding in blocking:
+            prefix = finding["hash"][:DISPLAY_HASH_LENGTH]
+            lines.append(f"  {finding['file']}:{finding['line']} {finding['rule']} "
+                         f"in {finding['commit'][:12]} {prefix}")
         raise fleet.FleetError("possible secrets; refusing the push:\n" + "\n".join(lines))
 
 
@@ -406,10 +456,16 @@ def guard(argv):
         prog="capstan-guard", description="Refuse a push if gitleaks finds a likely secret.")
     parser.add_argument("range", nargs="?", default="HEAD --not --remotes=origin",
                         help="git log range to scan (default: commits origin doesn't have)")
+    parser.add_argument("--feature", help="feature whose approvals to use (default: from branch)")
+    parser.add_argument("--hashes", action="store_true", help="list all finding hashes as JSON")
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     args = parser.parse_args(argv)
 
-    guard_range(repo_root(args.repo), args.range)
+    checkout = repo_root(args.repo)
+    if args.hashes:
+        print(json.dumps(scan_range(checkout, args.range)))
+        return 0
+    guard_range(checkout, args.range, feature=args.feature)
     print("capstan-guard: no likely secrets")
     return 0
 
@@ -475,7 +531,8 @@ def merge(argv):
                 f"{', '.join(missing)} missing in {path}; each names the commit that passed")
         result = gitops.merge_ticket(
             repo, args.feature, args.ticket, qa_commit=state["qa_passed"],
-            deslop_commit=state["deslop_passed"], guard=guard_range,
+            deslop_commit=state["deslop_passed"],
+            guard=partial(guard_range, feature=args.feature),
             preserve_commits=ticket.preserve_commits, message=args.message)
     if result["result"] == "merged":
         # capstan-cleanup removes a worktree only while it's still at the merged tip.

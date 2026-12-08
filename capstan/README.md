@@ -25,7 +25,9 @@ together.
 - `capstan-dispatch` — start a worker for a ticket on its host and in its
   workspace: a plain worktree, or what the repo's [workspace hook](#workspace-hooks) makes.
 - `capstan-gate` — record the commit a Deslop or QA pass approved, for `capstan-merge`.
-- `capstan-guard` — refuse a push if gitleaks finds a likely secret.
+- `capstan-guard` — refuse a push if gitleaks finds a value without an approval
+  for the current feature. Use `--feature` to choose the feature or `--hashes`
+  to list all findings as JSON with full value hashes.
 - `capstan-merge` — land a passed ticket on its feature branch.
 
 ## Finishing

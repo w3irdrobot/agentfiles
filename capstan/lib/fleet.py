@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -20,6 +21,7 @@ TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
 GITLEAKS_CONFIG = CAPSTAN_ROOT / "gitleaks.toml"
 GLOBAL_GITIGNORE = CAPSTAN_ROOT.parent / "git/ignore"
 TAG_KEYS = ("os", "arch", "max_heavy", "reserve_for", "checkout_root")
+APPROVAL_HASH = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 class FleetError(RuntimeError):
@@ -74,6 +76,32 @@ def load_workspace_hooks():
 
 def load_model_pool():
     return yaml.safe_load(MODEL_POOL_PATH.read_text())
+
+
+def approvals_path(repo_key, feature):
+    return STATE_ROOT / repo_key / feature / "approvals.yaml"
+
+
+def load_approvals(repo_key, feature):
+    path = approvals_path(repo_key, feature)
+    try:
+        document = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError, yaml.YAMLError):
+        raise FleetError(f"cannot read approvals from {path}") from None
+
+    if not isinstance(document, dict) or not isinstance(document.get("approvals"), list):
+        raise FleetError(f"{path}: expected an approvals list")
+
+    hashes = set()
+    for index, entry in enumerate(document["approvals"], start=1):
+        value = entry.get("hash") if isinstance(entry, dict) else None
+        if not isinstance(value, str) or not APPROVAL_HASH.fullmatch(value):
+            raise FleetError(f"{path}: approval {index} needs a sha256: hash with "
+                             "64 lowercase hex digits")
+        hashes.add(value)
+    return hashes
 
 
 def ticket_state_path(repo, feature, ticket_id):
