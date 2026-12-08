@@ -17,9 +17,9 @@ below is the feature's ticket directory, and `<state>` is
 
 When your session's folder isn't that checkout, your prompt names the checkout.
 Then add `--repo <checkout>` to `capstan-dispatch`, `capstan-gate`,
-`capstan-merge`, `capstan-guard`, and `capstan-cleanup`, run Git as
-`git -C <checkout>`, and write `<tickets>` as an absolute path. "Your checkout"
-and "your working copy" below still mean that checkout.
+`capstan-merge`, `capstan-guard`, `capstan-approve`, and `capstan-cleanup`,
+run Git as `git -C <checkout>`, and write `<tickets>` as an absolute path.
+"Your checkout" and "your working copy" below still mean that checkout.
 
 ## What needs Alex
 
@@ -30,6 +30,8 @@ has one, so it shows in Paseo:
   that stays down, a merge conflict a worker couldn't resolve
 - a ticket that fails its third QA round, with the open findings
 - anything that needs a secret
+- approving a value `capstan-guard` flagged, once your triage says it isn't a
+  secret (see [A guard block](#a-guard-block))
 - a change to the plan: a new ticket, a dropped criterion, a shared cross-OS
   failure, a failed final review
 - opening the pull request, deploying, or anything else outside the fleet
@@ -115,7 +117,33 @@ after the PR merges.
 `capstan-merge` exits 2 with `conflict` when `feat/<feature>` moved under the
 ticket. Ask the Implementer to rebase onto `origin/feat/<feature>`, resolve, and
 push; then it goes through Deslop and QA again. A worker that reports `blocked`
-or `needs-secret` goes to Alex unless you can clear it from the plan.
+or `needs-secret` goes to Alex unless you can clear it from the plan. A
+`blocked` from `capstan-guard` goes through the triage below first.
+
+### A guard block
+
+When a worker's guard refuses its push, ask the worker what each flagged value
+is and where it comes from. Never ask for the value itself, and don't open the
+file to look; a value that might be real mustn't pass through your context.
+
+- A live or needed credential is never approved. Tell the worker to drop it
+  from its unpushed history, or to report `needs-secret` if the work needs one.
+- A fixture, test vector, or public constant goes to Alex. List what the scan
+  found on the ticket's host with `capstan-approve <feature> <id>`; it prints
+  each finding's hash, rule, file, line, commit, and whether it's approved.
+  Ask Alex one question per guard run, with each finding's file and line,
+  rule, hash prefix, the host and worktree path from the ticket's placement,
+  the worker's explanation, and your recommendation. He opens the file on the
+  host himself when the explanation isn't enough.
+
+Record only the hashes Alex names, with his reason as the note:
+`capstan-approve <feature> <id> --hash <prefix> [--hash ...] --note <text>`.
+It rescans, records only hashes that scan returned, and copies the feature's
+approvals to every host with a placement. If it names hosts it couldn't reach,
+retry with `capstan-approve <feature> --sync`. Once the record succeeds, tell
+the worker to run the guard and push again; it doesn't need a new dispatch.
+Note the approval in `<state>/hamster.md`. A scan that fails with an unknown
+`--hashes` option means the host needs `capstan-sync`.
 
 ### Reading reports
 

@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import fcntl
 from functools import partial
 import json
@@ -11,6 +12,7 @@ import platform
 import subprocess
 import sys
 
+import approvals
 import dispatch
 import fleet
 import gitops
@@ -549,7 +551,7 @@ def place_ticket(repo, key, feature, ticket, role, pick):
 
     `pick(label)` picks the worker's model on a host or raises; hosts it refuses
     aren't considered, so a placement is never saved on a host that can't run
-    the job. Returns the placement and the model picked there.
+    the job. Returns the placement, its host, and the model picked there.
     """
     _, fleet_hosts, counts = fleet_state()
     has_hook = workspaces.node_hook(key) is not None
@@ -589,7 +591,7 @@ def place_ticket(repo, key, feature, ticket, role, pick):
         "can_push": pushes,
         # Set when the repo's hook made the workspace, so cleanup hands it back.
         "hook_files": workspace.hook_files,
-    }, picks[host.label]
+    }, host, picks[host.label]
 
 
 def check_placed_host(placement, job_os, heavy, branch):
@@ -597,7 +599,7 @@ def check_placed_host(placement, job_os, heavy, branch):
 
     A heavy launch needs a free slot now; the ticket stays on its host
     (D-009), so Hamster retries later rather than moving it. When the worker
-    is told its branch, the worktree must still be on it.
+    is told its branch, the worktree must still be on it. Returns the host.
     """
     label = placement["host"]
     _, fleet_hosts, counts = fleet_state()
@@ -608,6 +610,7 @@ def check_placed_host(placement, job_os, heavy, branch):
         raise fleet.FleetError(f"{label} has no free heavy slot; retry when one frees up")
     if branch:
         workspaces.check_worktree(host, placement["directory"], placement["checkout"], branch)
+    return host
 
 
 def feature_states(key, feature):
@@ -695,12 +698,17 @@ def dispatch_worker(argv):
                 raise fleet.FleetError(
                     f"{placement['host']} can't push to {key}, so a {args.role} there "
                     f"couldn't hand its work back; bring {ticket.id}'s failure to Alex")
-            check_placed_host(placement, ticket.os, workload == hosts.HEAVY_WORKLOAD, branch)
+            host = check_placed_host(placement, ticket.os, workload == hosts.HEAVY_WORKLOAD,
+                                     branch)
             choice = pick(placement["host"])
         else:
-            placement, choice = place_ticket(repo, key, args.feature, ticket, args.role, pick)
+            placement, host, choice = place_ticket(repo, key, args.feature, ticket, args.role,
+                                                   pick)
             state["placement"] = placement
             fleet.save_ticket_state(key, args.feature, ticket.id, state)
+
+        # The worker's guard runs on its host, so it needs the approvals before it starts.
+        copy_approvals(host, placement, key, args.feature)
 
         provider = choice["provider"].split("/", 1)[0]
         server = ["--server", placement["server_id"]] if placement["server_id"] else []
@@ -728,6 +736,151 @@ def dispatch_worker(argv):
     print(json.dumps({**placement, "agent_id": launched["agentId"], **choice,
                       "avoided": avoided}, indent=2))
     return 0
+
+
+def copy_approvals(host, placement, key, feature):
+    """Copy the feature's approvals, if it has any, to a host other than this node.
+
+    Runs from the folder above the placement's workspace, as `check_worktree`
+    does, so the terminal's hidden workspace is never the worker's own.
+    """
+    path = fleet.approvals_path(key, feature)
+    if host.is_self or not path.exists():
+        return
+    script = approvals.copy_script(key, feature, path.read_text(encoding="utf-8"))
+    cwd = os.path.dirname(placement["directory"])
+    try:
+        workspaces.run_on(host, cwd, script)
+    except fleet.FleetError as error:
+        raise fleet.FleetError(f"couldn't copy {feature}'s approvals to {host.label}: "
+                               f"{error}") from None
+
+
+def sync_approvals(key, feature):
+    """Copy the feature's approvals to every placement host; the labels copied
+    to, and the hosts that failed with why."""
+    targets = approvals.sync_targets(feature_states(key, feature))
+    if not targets:
+        return [], []
+    _, fleet_hosts, _ = fleet_state()
+    by_label = {host.label: host for host in fleet_hosts}
+    synced, failed = [], []
+    for placement in targets:
+        label = placement["host"]
+        host = by_label.get(label)
+        if host is None or not host.online:
+            failed.append({"host": label, "error": "isn't connected"})
+            continue
+        try:
+            copy_approvals(host, placement, key, feature)
+        except fleet.FleetError as error:
+            failed.append({"host": label, "error": str(error)})
+        else:
+            synced.append(label)
+    return synced, failed
+
+
+def scan_ticket(repo, key, feature, ticket_id):
+    """The guard's findings for a ticket's commits, scanned in its placed checkout.
+
+    The flagged commits are usually only on the worker's host, since the guard
+    stopped the push, and a worker's report never supplies the hash (D-035).
+    """
+    placement = fleet.load_ticket_state(key, feature, ticket_id).get("placement")
+    if placement is None:
+        raise fleet.FleetError(f"{feature} {ticket_id} has no placement to scan")
+    base = gitops.feature_base(repo, feature)
+    checkout = placement["checkout"]
+    if placement["server_id"] is None:
+        base_ref = f"refs/remotes/origin/{base}"
+        gitops.git(checkout, "fetch", "--quiet", "origin", f"+refs/heads/{base}:{base_ref}")
+        return scan_range(checkout, approvals.ticket_range(feature, ticket_id, base))
+
+    _, fleet_hosts, _ = fleet_state()
+    host = next((host for host in fleet_hosts if host.label == placement["host"]), None)
+    if host is None or not host.online:
+        raise fleet.FleetError(f"{placement['host']} isn't connected; can't scan {ticket_id}")
+    script = approvals.scan_script(checkout, feature, ticket_id, base)
+    output = workspaces.run_on(host, os.path.dirname(placement["directory"]), script)
+    try:
+        return approvals.read_scan(output)
+    except approvals.ApprovalError as error:
+        raise fleet.FleetError(f"{error} on {host.label}:\n{output}") from None
+
+
+def record_approvals(key, feature, ticket_id, findings, note):
+    """Add approvals for `findings` to the feature's file; the hashes added."""
+    recorded = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    entries = fleet.read_approvals(key, feature)
+    entries, added = approvals.add_approvals(entries, findings, ticket_id, note, recorded)
+    if added:
+        fleet.save_approvals(key, feature, entries)
+    return added
+
+
+def report_sync(report):
+    """Print the report; non-zero, naming the hosts, when a copy failed."""
+    print(json.dumps(report, indent=2))
+    if not report["failed"]:
+        return 0
+    labels = ", ".join(entry["host"] for entry in report["failed"])
+    print(f"capstan-approve: approvals not copied to {labels}; retry with --sync",
+          file=sys.stderr)
+    return 1
+
+
+def approve(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-approve",
+        description="List a ticket's guard findings, or record the ones Alex approved.")
+    parser.add_argument("feature")
+    parser.add_argument("ticket", nargs="?", help="ticket or feature check ID")
+    parser.add_argument("--hash", action="append", default=[], dest="prefixes",
+                        metavar="PREFIX", help="record the finding with this hash prefix; "
+                        "repeatable")
+    parser.add_argument("--note", help="why the values are safe; needed with --hash")
+    parser.add_argument("--sync", action="store_true",
+                        help="copy the feature's approvals to its placement hosts again")
+    parser.add_argument("--repo", default=".", help="repository (default: current directory)")
+    args = parser.parse_args(argv)
+    if args.sync and (args.ticket or args.prefixes or args.note):
+        parser.error("--sync takes only the feature")
+    if not args.sync and not args.ticket:
+        parser.error("name a ticket, or pass --sync")
+    if bool(args.prefixes) != bool(args.note):
+        parser.error("--hash and --note go together")
+
+    gitops.check_name("feature", args.feature)
+    repo = repo_root(args.repo)
+    key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
+
+    if args.sync:
+        with state_lock("dispatch"):
+            if not fleet.approvals_path(key, args.feature).exists():
+                raise fleet.FleetError(f"{args.feature} has no approvals to copy")
+            synced, failed = sync_approvals(key, args.feature)
+        return report_sync({"synced": synced, "failed": failed})
+
+    gitops.check_name("ticket id", args.ticket)
+    findings = scan_ticket(repo, key, args.feature, args.ticket)
+    if not args.prefixes:
+        approved = fleet.load_approvals(key, args.feature)
+        print(json.dumps(approvals.listing(findings, approved), indent=2))
+        return 0
+
+    try:
+        chosen = approvals.match_prefixes(args.prefixes, findings)
+    except approvals.ApprovalError as error:
+        raise fleet.FleetError(str(error)) from None
+    # Held through the copies, as dispatch holds it through its own, so an older
+    # file can't land on a host after a newer one.
+    with state_lock("dispatch"):
+        added = record_approvals(key, args.feature, args.ticket, chosen, args.note)
+        synced, failed = sync_approvals(key, args.feature)
+    already = [finding["hash"] for finding in chosen if finding["hash"] not in added]
+    report = {"recorded": added, "already_approved": already, "synced": synced,
+              "failed": failed}
+    return report_sync(report)
 
 
 def gate(argv):
@@ -945,6 +1098,7 @@ COMMANDS = {
     "capstan-dispatch": dispatch_worker,
     "capstan-cleanup": cleanup,
     "capstan-gate": gate,
+    "capstan-approve": approve,
 }
 
 

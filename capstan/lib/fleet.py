@@ -82,26 +82,38 @@ def approvals_path(repo_key, feature):
     return STATE_ROOT / repo_key / feature / "approvals.yaml"
 
 
-def load_approvals(repo_key, feature):
+def read_approvals(repo_key, feature):
+    """A feature's approval records, each with a valid `hash`; none when there's no file."""
     path = approvals_path(repo_key, feature)
     try:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        return set()
+        return []
     except (OSError, ValueError, yaml.YAMLError):
         raise FleetError(f"cannot read approvals from {path}") from None
 
     if not isinstance(document, dict) or not isinstance(document.get("approvals"), list):
         raise FleetError(f"{path}: expected an approvals list")
 
-    hashes = set()
     for index, entry in enumerate(document["approvals"], start=1):
         value = entry.get("hash") if isinstance(entry, dict) else None
         if not isinstance(value, str) or not APPROVAL_HASH.fullmatch(value):
             raise FleetError(f"{path}: approval {index} needs a sha256: hash with "
                              "64 lowercase hex digits")
-        hashes.add(value)
-    return hashes
+    return document["approvals"]
+
+
+def load_approvals(repo_key, feature):
+    return {entry["hash"] for entry in read_approvals(repo_key, feature)}
+
+
+def save_approvals(repo_key, feature, entries):
+    """Replace the approvals file in one step, so a guard never reads half of it."""
+    path = approvals_path(repo_key, feature)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as staged:
+        staged.write(yaml.safe_dump({"approvals": entries}, sort_keys=False))
+    os.replace(staged.name, path)
 
 
 def ticket_state_path(repo, feature, ticket_id):

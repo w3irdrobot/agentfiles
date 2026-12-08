@@ -28,6 +28,9 @@ together.
 - `capstan-guard` — refuse a push if gitleaks finds a value without an approval
   for the current feature. Use `--feature` to choose the feature or `--hashes`
   to list all findings as JSON with full value hashes.
+- `capstan-approve` — list a ticket's guard findings as scanned on its host, or
+  record the hashes Alex approved with `--hash` and `--note` and copy the
+  feature's approvals to its hosts; `--sync` retries the copy.
 - `capstan-merge` — land a passed ticket on its feature branch.
 
 ## Finishing
