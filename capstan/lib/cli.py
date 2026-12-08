@@ -1044,6 +1044,32 @@ def ticket_keep_reason(key, feature, ticket_id, state, host):
     return workspaces.tear_down(host, key, feature, ticket_id, placement, tip)
 
 
+def delete_approvals(key, feature, ticket_states, by_label, report):
+    """Delete the feature's approvals everywhere they were copied, after the worktrees.
+
+    A host that isn't connected or whose delete fails goes in `kept`, like a
+    kept worktree, so a rerun retries it. A missing file is not an error.
+    """
+    try:
+        fleet.approvals_path(key, feature).unlink(missing_ok=True)
+    except OSError as error:
+        local = next((host.label for host in by_label.values() if host.is_self), "agent-node")
+        report["kept"].append({"host": local, "reason": str(error)})
+    for placement in approvals.delete_targets(ticket_states):
+        host = by_label.get(placement["host"])
+        if host is not None and host.is_self:
+            continue
+        if host is None or not host.online:
+            report["kept"].append({"host": placement["host"], "reason": "isn't connected"})
+            continue
+        directory = placement.get("directory")
+        cwd = os.path.dirname(directory) if directory else "/"
+        try:
+            workspaces.run_on(host, cwd, approvals.delete_script(key, feature))
+        except fleet.FleetError as error:
+            report["kept"].append({"host": host.label, "reason": str(error)})
+
+
 def cleanup(argv):
     parser = argparse.ArgumentParser(
         prog="capstan-cleanup",
@@ -1077,6 +1103,8 @@ def cleanup(argv):
                 state["cleaned_placement"] = state.pop("placement")
                 fleet.save_ticket_state(key, args.feature, ticket_id, state)
                 report["removed"].append(ticket_id)
+
+        delete_approvals(key, args.feature, ticket_states, by_label, report)
 
     leftover = gitops.output(repo, "ls-remote", "origin", f"refs/heads/wip/{args.feature}/*")
     for line in leftover.splitlines():

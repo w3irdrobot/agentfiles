@@ -14,6 +14,13 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
 import cli  # noqa: E402
 import gitops  # noqa: E402
+import hosts  # noqa: E402
+
+
+def hosts_host(label, online=True):
+    return hosts.Host(server_id=f"{label}-id", label=label, online=online,
+                      agents_known=True, os="linux", max_heavy=2, reserve_for=None,
+                      is_self=False)
 
 
 ISOLATED_GIT = {
@@ -98,6 +105,123 @@ class MergeTests(unittest.TestCase):
 
     def ticket_state(self):
         return cli.fleet.load_ticket_state(self.REPO_KEY, "f", "001")
+
+    def placement(self, label, workspace):
+        return {"host": label, "server_id": f"{label}-id", "workspace_id": workspace,
+                "directory": f"/work/{label}/f-001", "checkout": f"/work/{label}/f-001",
+                "base": "feat/f", "start": "0" * 40, "can_push": True,
+                "hook_files": None}
+
+    def land_two_ticket_pr(self):
+        """Two merged tickets on feat/f, retired, and squash-merged to master."""
+        first_ticket = "docs/feature/tickets/001-build.md"
+        second_ticket = "docs/feature/tickets/002-docs.md"
+        Path(self.repo, first_ticket).parent.mkdir(parents=True)
+        self.commit("feat/f", first_ticket, "# Build ticket\n")
+        self.commit("feat/f", "one.txt", "one\n")
+        landed_one = gitops.output(self.repo, "rev-parse", "HEAD")
+        self.commit("feat/f", second_ticket, "# Docs ticket\n")
+        self.commit("feat/f", "two.txt", "two\n")
+        landed_two = gitops.output(self.repo, "rev-parse", "HEAD")
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "001", {
+            "merged": {"tip": landed_one, "commit": landed_one},
+            "placement": self.placement("worker-one", "ws-one"),
+        })
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "002", {
+            "merged": {"tip": landed_two, "commit": landed_two},
+            "placement": self.placement("worker-two", "ws-two"),
+        })
+        gitops.git(self.repo, "rm", "--quiet", first_ticket, second_ticket)
+        gitops.git(self.repo, "commit", "--quiet", "-m", "Retire feature tickets")
+        pr_head = gitops.output(self.repo, "rev-parse", "HEAD")
+        gitops.git(self.repo, "checkout", "--quiet", "master")
+        gitops.git(self.repo, "merge", "--quiet", "--squash", "feat/f")
+        gitops.git(self.repo, "commit", "--quiet", "-m", "Merge feature PR")
+        return pr_head
+
+    def write_approvals(self):
+        path = cli.fleet.approvals_path(self.REPO_KEY, "f")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("approvals:\n"
+                        "  - hash: sha256:" + "ab" * 32 + "\n")
+        return path
+
+    def cleanup_with_hosts(self, pr_head, fleet_hosts, run_on, tear_down):
+        fleet_state = ({"agents": []}, fleet_hosts, {})
+        with (mock.patch.object(cli, "merged_pr_head", return_value=pr_head),
+              mock.patch.object(cli, "fleet_state", return_value=fleet_state),
+              mock.patch.object(cli, "workspace_is_empty", return_value=None),
+              mock.patch.object(cli.workspaces, "tear_down", side_effect=tear_down),
+              mock.patch.object(cli.workspaces, "run_on", side_effect=run_on),
+              redirect_stdout(io.StringIO()) as output):
+            code = cli.cleanup(["f", "--repo", self.repo])
+        return code, json.loads(output.getvalue())
+
+    def test_cleanup_deletes_approvals_on_agent_node_and_each_placement_host(self):
+        pr_head = self.land_two_ticket_pr()
+        path = self.write_approvals()
+        # worker-one's worktree goes; worker-two's is kept but still gets the delete.
+        tear_down = lambda host, *args: None if host.label == "worker-one" else "kept: dirty"
+        deletes = []
+
+        def run_on(host, cwd, script):
+            deletes.append((host.label, script))
+            return ""
+
+        fleet_hosts = [hosts_host("worker-one"), hosts_host("worker-two")]
+        code, report = self.cleanup_with_hosts(pr_head, fleet_hosts, run_on, tear_down)
+
+        self.assertEqual(code, 0)
+        self.assertFalse(path.exists())
+        self.assertEqual([host for host, _ in deletes], ["worker-one", "worker-two"])
+        for _, script in deletes:
+            self.assertIn("rm -f", script)
+            self.assertIn(f".local/state/capstan/{self.REPO_KEY}/f", script)
+        self.assertEqual(report["removed"], ["001"])
+        self.assertEqual(report["kept"], [{"ticket": "002", "reason": "kept: dirty"}])
+
+    def test_cleanup_reports_a_failing_host_and_still_cleans_the_rest(self):
+        pr_head = self.land_two_ticket_pr()
+        path = self.write_approvals()
+        tear_down = lambda host, *args: None if host.label == "worker-one" else "kept: dirty"
+        failing = {"worker-two"}
+
+        def run_on(host, cwd, script):
+            if host.label in failing:
+                raise cli.fleet.FleetError(f"setup on {host.label} failed with exit 1:\nboom")
+            return ""
+
+        fleet_hosts = [hosts_host("worker-one"), hosts_host("worker-two")]
+        code, report = self.cleanup_with_hosts(pr_head, fleet_hosts, run_on, tear_down)
+
+        self.assertEqual(code, 0)
+        self.assertFalse(path.exists())
+        host_kept = [entry for entry in report["kept"] if "host" in entry]
+        self.assertEqual([entry["host"] for entry in host_kept], ["worker-two"])
+        self.assertIn("boom", host_kept[0]["reason"])
+        self.assertEqual(report["removed"], ["001"])
+        # A rerun retries what the last one kept.
+        failing.clear()
+        code, report = self.cleanup_with_hosts(pr_head, fleet_hosts, run_on, tear_down)
+
+        self.assertEqual(code, 0)
+        self.assertEqual([entry for entry in report["kept"] if "host" in entry], [])
+
+    def test_cleanup_without_approvals_reports_nothing(self):
+        pr_head = self.land_two_ticket_pr()
+        tear_down = lambda host, *args: None if host.label == "worker-one" else "kept: dirty"
+        deletes = []
+
+        def run_on(host, cwd, script):
+            deletes.append(host.label)
+            return ""
+
+        fleet_hosts = [hosts_host("worker-one"), hosts_host("worker-two")]
+        code, report = self.cleanup_with_hosts(pr_head, fleet_hosts, run_on, tear_down)
+
+        self.assertEqual(code, 0)
+        self.assertEqual(deletes, ["worker-one", "worker-two"])
+        self.assertEqual([entry for entry in report["kept"] if "host" in entry], [])
 
     def test_cleanup_after_the_pr_merges_with_tickets_retired(self):
         ticket = "docs/feature/tickets/001-build.md"

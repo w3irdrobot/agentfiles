@@ -161,6 +161,35 @@ class CopyScriptTests(unittest.TestCase):
         self.assertEqual(list(target.parent.iterdir()), [target])
 
 
+class DeleteScriptTests(unittest.TestCase):
+    def test_delete_removes_the_copy_and_ignores_a_missing_file(self):
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        target = home / ".local/state/capstan" / REPO_KEY / FEATURE / "approvals.yaml"
+        target.parent.mkdir(parents=True)
+        target.write_text("approvals: []\n")
+
+        script = approvals.delete_script(REPO_KEY, FEATURE)
+        run_in_bash(script, {**os.environ, "HOME": str(home)})
+
+        self.assertFalse(target.exists())
+        run_in_bash(script, {**os.environ, "HOME": str(home)})
+
+
+class DeleteTargetTests(unittest.TestCase):
+    def test_remote_hosts_come_from_placements_and_cleaned_placements_once(self):
+        states = {
+            "001": {"placement": placement("worker")},
+            "002": {"cleaned_placement": placement("worker")},
+            "003": {"cleaned_placement": placement("old")},
+            "004": {"placement": placement("agent-node", is_self=True)},
+            "005": {},
+        }
+
+        targets = approvals.delete_targets(states)
+
+        self.assertEqual([target["host"] for target in targets], ["worker", "old"])
+
+
 class PrefixTests(unittest.TestCase):
     def test_a_prefix_with_or_without_the_algorithm_names_one_finding(self):
         cases = [("9f2c00e1a0b71", FIXTURE), ("sha256:9f2c00e1a0b71", FIXTURE),

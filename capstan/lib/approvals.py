@@ -154,3 +154,30 @@ def copy_script(repo_key, feature, text):
         body + HEREDOC_END,
         'mv "$staged" "$state/approvals.yaml"',
     ])
+
+
+def delete_targets(states):
+    """One placement per remote host to delete from, cleaned or not.
+
+    The states are a feature's ticket and check states. A placement on this
+    node needs no host; a placement whose worktree was torn down is kept in
+    `cleaned_placement`, and its host may still hold a copy.
+    """
+    targets = {}
+    for state in states.values():
+        for key in ("placement", "cleaned_placement"):
+            placement = state.get(key)
+            is_remote = placement is not None and placement.get("server_id") is not None
+            if is_remote:
+                targets.setdefault(placement["host"], placement)
+    return list(targets.values())
+
+
+def delete_script(repo_key, feature):
+    """A host script that removes the feature's approvals file, if it has one."""
+    state_dir = shlex.quote(f"{repo_key}/{feature}")
+    return "\n".join([
+        "set -e",
+        f"state=$HOME/.local/state/capstan/{state_dir}",
+        'rm -f "$state/approvals.yaml"',
+    ])

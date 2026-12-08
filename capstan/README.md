@@ -35,8 +35,9 @@ together.
 
 ## Finishing
 
-- `capstan-cleanup` — tear down a feature after its PR merges; keep and report
-  anything unsafe.
+- `capstan-cleanup` — tear down a feature after its PR merges, and delete its
+  approvals on this node and its placement hosts; keep and report anything
+  unsafe.
 
 ## Helper
 
