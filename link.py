@@ -19,11 +19,12 @@ INSTRUCTIONS = ROOT / "instructions/AGENTS.md"
 GIT_IGNORE = ROOT / "git/ignore"
 CAPSTAN_BIN = ROOT / "capstan/bin"
 CAPSTAN_PASEO = ROOT / "capstan/paseo"
-TOOLS = ("maple", "codex", "claude", "opencode")
+TOOLS = ("maple", "codex", "claude", "opencode", "antigravity")
 INSTRUCTION_PATHS = {
     "codex": ".codex/AGENTS.md",
     "claude": ".claude/CLAUDE.md",
     "opencode": ".config/opencode/AGENTS.md",
+    "antigravity": ".gemini/config/AGENTS.md",
 }
 # Capstan's commands are links to this shim, which isn't a command itself.
 CAPSTAN_SHIM = "capstan-command"
@@ -56,6 +57,8 @@ def links(home, tools=("maple",), capstan=False):
         if "opencode" in tools:
             # Keep explicit discovery working when external skill discovery is off.
             result.append((home / ".config/opencode/skills" / name, source))
+        if "antigravity" in tools:
+            result.append((home / ".gemini/config/skills" / name, source))
     if capstan:
         for command in sorted(CAPSTAN_BIN.glob("capstan-*")):
             if command.name != CAPSTAN_SHIM:

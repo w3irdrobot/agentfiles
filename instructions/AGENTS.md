@@ -15,6 +15,8 @@
   ran from what you only read.
 - An approval covers the step that was asked, not next steps listed beside it.
   Finish that step, report, and name what is available next without starting it.
+- Answer a question; don't treat it as an instruction to edit files or fix
+  something. If a fix is obvious, mention it and wait for a go-ahead.
 - When a message is only partly clear, do the clear part and ask about the rest.
   Dictation mangles names and numbers; restate what you understood before acting
   on anything beyond a plain read.

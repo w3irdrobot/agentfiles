@@ -1,7 +1,7 @@
 # Agentfiles
 
 My shared instructions and skills for coding agents (Claude Code, Codex,
-OpenCode, Maple), plus tooling for the machines they run on. It works the same
+OpenCode, Maple, Antigravity), plus tooling for the machines they run on. It works the same
 on my workstation and on worker nodes, and doesn't depend on my dotfiles.
 
 ```text
@@ -49,6 +49,7 @@ or the `deploy-agent-config` skill.
 | Codex | `~/.codex/AGENTS.md` | `~/.agents/skills/<name>` |
 | Claude Code | `~/.claude/CLAUDE.md` | `~/.claude/skills/<name>` |
 | OpenCode | `~/.config/opencode/AGENTS.md` | `~/.config/opencode/skills/<name>` |
+| Antigravity | `~/.gemini/config/AGENTS.md` | `~/.gemini/config/skills/<name>` |
 
 `~/.agents` and `~/.config/git/ignore` are always linked. Skills are linked one by one, so skills other
 installers put in those directories stay put.
