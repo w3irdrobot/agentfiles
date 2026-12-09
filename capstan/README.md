@@ -29,8 +29,9 @@ together.
 
 ## Finishing
 
-- `capstan-cleanup` — tear down a feature after its PR merges; keep and report
-  anything unsafe.
+- `capstan-cleanup` — tear down a feature after its PR merges or closes; keep
+  and report anything unsafe. `--abandon` tears down a feature dropped before
+  it had a PR, keeping any worktree with work that isn't on origin.
 
 ## Helper
 

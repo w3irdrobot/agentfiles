@@ -538,7 +538,7 @@ def feature_states(key, feature):
 def check_feature_not_cleaned(key, feature):
     """A cleaned-up feature's name can't start a new run.
 
-    Its state still holds the old run's merge records, which the old merged PR
+    Its state still holds the old run's merge records, which the old finished PR
     would vouch for, letting cleanup archive the new run's workers early.
     """
     if any("cleaned_placement" in state for state in feature_states(key, feature).values()):
@@ -722,19 +722,21 @@ def gate(argv):
     return 0
 
 
-def merged_pr_head(repo, key, feature):
-    """The head commit of the feature's merged PR in this repo, fetched locally.
+def finished_pr_head(repo, key, feature):
+    """The head commit of the feature's merged or closed PR in this repo, fetched locally.
 
-    Pinned to the repo with `--repo`, so a fork's PR from a same-named branch
-    can't stand in for it.
+    A closed PR counts: the feature was dropped, and its workspaces should go
+    just the same. Pinned to the repo with `--repo`, so a fork's PR from a
+    same-named branch can't stand in for it.
     """
     result = subprocess.run(
         ["gh", "pr", "view", f"feat/{feature}", "--repo", key,
          "--json", "state,number,headRefOid"],
         cwd=repo, capture_output=True, text=True)
     pr = json.loads(result.stdout) if result.returncode == 0 else {}
-    if pr.get("state") != "MERGED":
-        raise fleet.FleetError(f"no merged PR for feat/{feature} in {key}; nothing cleaned up")
+    if pr.get("state") not in ("MERGED", "CLOSED"):
+        raise fleet.FleetError(f"no merged or closed PR for feat/{feature} in {key}; "
+                               "nothing cleaned up")
     gitops.git(repo, "fetch", "--quiet", "origin", f"refs/pull/{pr['number']}/head")
     return pr["headRefOid"]
 
@@ -759,7 +761,7 @@ def archive_feature_agents(snapshot, key, feature):
 
 
 def check_tickets_in_pr(repo, ticket_states, pr_head):
-    """Refuse the whole cleanup unless every merged ticket landed in the merged PR.
+    """Refuse the whole cleanup unless every merged ticket landed in the feature's PR.
 
     Checked before anything is archived: a reused feature name could otherwise
     find an older merged PR and archive the current run's workers.
@@ -772,7 +774,7 @@ def check_tickets_in_pr(repo, ticket_states, pr_head):
     if not merged or outside:
         detail = (f"ticket(s) {', '.join(outside)} aren't in it" if outside
                   else "no ticket was merged")
-        raise fleet.FleetError(f"the merged PR doesn't match this run: {detail}; "
+        raise fleet.FleetError(f"the feature's PR doesn't match this run: {detail}; "
                                "nothing cleaned up")
 
 
@@ -793,12 +795,24 @@ def workspace_is_empty(host, workspace_id):
     return None
 
 
-def ticket_keep_reason(key, feature, ticket_id, state, host):
-    """Why a ticket's workspace can't be torn down, or None when it can."""
+def wip_tips(repo, feature):
+    """Each `wip/<feature>/<ticket>` branch on origin, as ticket ID to commit."""
+    prefix = f"refs/heads/wip/{feature}/"
+    listed = gitops.output(repo, "ls-remote", "origin", f"{prefix}*")
+    return {ref.removeprefix(prefix): commit
+            for commit, ref in (line.split() for line in listed.splitlines())}
+
+
+def ticket_keep_reason(key, feature, ticket_id, state, host, pushed=None):
+    """Why a ticket's workspace can't be torn down, or None when it can.
+
+    `pushed` maps ticket IDs to their `wip/` branch tips on origin, for an
+    abandoned feature whose tickets never merged.
+    """
     placement, merged = state["placement"], state.get("merged")
     # A worktree that never merged, such as a QA run that passed with no fix,
-    # goes only while it's still where it started.
-    tip = merged["tip"] if merged else placement.get("start")
+    # goes only while it's still where it started, or where origin has it.
+    tip = merged["tip"] if merged else (pushed or {}).get(ticket_id, placement.get("start"))
     if tip is None:
         return "never merged"
     if host is None or not host.online:
@@ -812,20 +826,25 @@ def ticket_keep_reason(key, feature, ticket_id, state, host):
 def cleanup(argv):
     parser = argparse.ArgumentParser(
         prog="capstan-cleanup",
-        description="Tear down a feature after its PR merges; keep and report anything unsafe.")
+        description="Tear down a feature after its PR merges or closes; "
+                    "keep and report anything unsafe.")
     parser.add_argument("feature")
+    parser.add_argument("--abandon", action="store_true",
+                        help="tear down a feature dropped before it had a PR")
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     args = parser.parse_args(argv)
 
     gitops.check_name("feature", args.feature)
     repo = repo_root(args.repo)
     key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
-    pr_head = merged_pr_head(repo, key, args.feature)
+    pr_head = None if args.abandon else finished_pr_head(repo, key, args.feature)
     report = {"archived_agents": [], "removed": [], "kept": []}
 
     with state_lock("dispatch"):
         ticket_states = feature_states(key, args.feature)
-        check_tickets_in_pr(repo, ticket_states, pr_head)
+        if pr_head:
+            check_tickets_in_pr(repo, ticket_states, pr_head)
+        pushed = wip_tips(repo, args.feature) if args.abandon else None
         snapshot, fleet_hosts, _ = fleet_state()
         by_label = {host.label: host for host in fleet_hosts}
         report["archived_agents"] = archive_feature_agents(snapshot, key, args.feature)
@@ -834,7 +853,7 @@ def cleanup(argv):
             if "placement" not in state:
                 continue
             host = by_label.get(state["placement"]["host"])
-            reason = ticket_keep_reason(key, args.feature, ticket_id, state, host)
+            reason = ticket_keep_reason(key, args.feature, ticket_id, state, host, pushed)
             if reason:
                 report["kept"].append({"ticket": ticket_id, "reason": reason})
             else:
@@ -843,10 +862,9 @@ def cleanup(argv):
                 fleet.save_ticket_state(key, args.feature, ticket_id, state)
                 report["removed"].append(ticket_id)
 
-    leftover = gitops.output(repo, "ls-remote", "origin", f"refs/heads/wip/{args.feature}/*")
-    for line in leftover.splitlines():
-        branch = line.split()[1].removeprefix("refs/heads/")
-        report["kept"].append({"branch": branch, "reason": "still on origin, never merged"})
+    for ticket_id in wip_tips(repo, args.feature):
+        report["kept"].append({"branch": f"wip/{args.feature}/{ticket_id}",
+                               "reason": "still on origin, never merged"})
     print(json.dumps(report, indent=2))
     return 0
 
