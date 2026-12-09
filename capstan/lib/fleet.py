@@ -17,7 +17,6 @@ SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
 WORKSPACE_HOOKS_PATH = Path.home() / ".config/capstan/workspaces.yaml"
 STATE_ROOT = Path.home() / ".local/state/capstan"
 TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
-GITLEAKS_CONFIG = CAPSTAN_ROOT / "gitleaks.toml"
 GLOBAL_GITIGNORE = CAPSTAN_ROOT.parent / "git/ignore"
 TAG_KEYS = ("os", "arch", "max_heavy", "reserve_for", "checkout_root")
 

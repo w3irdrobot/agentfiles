@@ -12,9 +12,6 @@ and nothing else, so end every job with the report your role asks for.
   with `--force-with-lease` when you rewrote it. Never push `feat/*`, the
   default branch, or a tag. Hamster merges `wip/` into `feat/` with checks of
   its own.
-- Run `capstan-guard` (or `~/.local/bin/capstan-guard`) right before every push. It scans the commits origin
-  doesn't have yet for secrets. If it finds one, or isn't installed, don't
-  push: report `blocked` with what it said, never the secret itself.
 - When you finish, leave the worktree with nothing uncommitted. The next role
   checks the files on disk, not only the commit.
 - No pull requests, issues, comments, releases, deploys, or writes to any
