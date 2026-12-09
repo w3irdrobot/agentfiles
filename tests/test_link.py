@@ -1,4 +1,4 @@
-"""link.py's links, its conflict reports, and capstan-sync's pull rule (D-003, D-019)."""
+"""link.py's links, stale-link cleanup, conflict reports, and capstan-sync's pull rule."""
 
 import contextlib
 import importlib.util
@@ -60,6 +60,77 @@ class LinkTests(unittest.TestCase):
 
         self.assertTrue(second)
         self.assertTrue(all(line.startswith("Already linked: ") for line in second), second)
+
+    def test_a_capstan_command_removed_from_the_checkout_is_unlinked(self):
+        self.link()
+        stale = self.home / ".local/bin/capstan-retired"
+        stale.symlink_to(os.path.relpath(ROOT / "capstan/bin/capstan-retired",
+                                         stale.parent))
+
+        output = self.link()
+
+        self.assertFalse(os.path.lexists(stale))
+        self.assertIn(f"Removed stale link: {stale}", output.splitlines())
+
+    def test_a_skill_removed_from_the_checkout_is_unlinked(self):
+        self.link()
+        shared = self.home / ".agents/skills/retired-skill"
+        claude = self.home / ".claude/skills/retired-skill"
+        for stale in (shared, claude):
+            stale.symlink_to(os.path.relpath(ROOT / "skills/retired-skill", stale.parent),
+                             target_is_directory=True)
+
+        self.link()
+
+        self.assertFalse(os.path.lexists(shared))
+        self.assertFalse(os.path.lexists(claude))
+
+    def test_stale_links_for_tools_not_selected_are_left_alone(self):
+        self.link()
+        stale = self.home / ".config/opencode/skills/retired-skill"
+        stale.parent.mkdir(parents=True)
+        stale.symlink_to(os.path.relpath(ROOT / "skills/retired-skill", stale.parent),
+                         target_is_directory=True)
+
+        self.link()
+
+        self.assertTrue(os.path.lexists(stale))
+
+    def test_stale_cleanup_leaves_foreign_links_and_files_alone(self):
+        self.link()
+        bin_dir = self.home / ".local/bin"
+        outside = Path(self.temp.name) / "outside"
+        outside.mkdir()
+        foreign_target = outside / "capstan-retired"
+        foreign_target.write_text("#!/bin/sh\n")
+        foreign = bin_dir / "capstan-retired"
+        foreign.symlink_to(foreign_target)
+        alias = bin_dir / "capstan-alias"
+        alias.symlink_to(os.path.relpath(ROOT / "capstan/bin/capstan-merge", bin_dir))
+        other_tool = bin_dir / "other-tool"
+        other_tool.symlink_to(os.path.relpath(ROOT / "capstan/bin/capstan-merge", bin_dir))
+        regular = bin_dir / "capstan-notes"
+        regular.write_text("mine\n")
+
+        self.link()
+
+        self.assertTrue(os.path.lexists(foreign))
+        self.assertTrue(os.path.lexists(alias))
+        self.assertTrue(os.path.lexists(other_tool))
+        self.assertEqual(regular.read_text(), "mine\n")
+
+    def test_a_dry_run_reports_stale_links_without_removing_them(self):
+        self.link()
+        stale = self.home / ".local/bin/capstan-retired"
+        stale.symlink_to(os.path.relpath(ROOT / "capstan/bin/capstan-retired",
+                                         stale.parent))
+        output = io.StringIO()
+
+        with contextlib.redirect_stdout(output):
+            link.link_all(self.home, ("maple", "claude"), capstan=True, dry_run=True)
+
+        self.assertTrue(os.path.lexists(stale))
+        self.assertIn(f"Would remove stale link: {stale}", output.getvalue().splitlines())
 
     def test_capstan_commands_are_left_out_unless_asked(self):
         self.link(capstan=False)

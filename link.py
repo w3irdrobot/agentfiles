@@ -3,7 +3,8 @@
 
 Run as `capstan-sync` (a link in ~/.local/bin), it updates this node for
 Capstan instead: optionally fast-forwards the checkout, builds Capstan's pinned
-tools, and relinks everything this checkout already provides here.
+tools, and relinks everything this checkout already provides here. Stale skill
+and Capstan command links into this checkout are removed.
 """
 
 import argparse
@@ -34,6 +35,18 @@ SYNC_BRANCH = "main"
 PULLED_VARIABLE = "CAPSTAN_SYNC_PULLED"
 
 
+def skill_directories(home, tools):
+    directories = [home / ".agents/skills"]
+    if "claude" in tools:
+        directories.append(home / ".claude/skills")
+    if "opencode" in tools:
+        # Keep explicit discovery working when external skill discovery is off.
+        directories.append(home / ".config/opencode/skills")
+    if "antigravity" in tools:
+        directories.append(home / ".gemini/config/skills")
+    return directories
+
+
 def links(home, tools=("maple",), capstan=False):
     if not tools or len(set(tools)) != len(tools) or any(tool not in TOOLS for tool in tools):
         raise ValueError("Select unique tools from: " + ", ".join(TOOLS))
@@ -47,18 +60,13 @@ def links(home, tools=("maple",), capstan=False):
     for tool in tools:
         if tool in INSTRUCTION_PATHS:
             result.append((home / INSTRUCTION_PATHS[tool], INSTRUCTIONS))
+    directories = skill_directories(home, tools)
     for name in names:
         source = SKILLS / name
         if not (source / "SKILL.md").is_file():
             raise ValueError(f"Missing skill: {name}")
-        result.append((home / ".agents/skills" / name, source))
-        if "claude" in tools:
-            result.append((home / ".claude/skills" / name, source))
-        if "opencode" in tools:
-            # Keep explicit discovery working when external skill discovery is off.
-            result.append((home / ".config/opencode/skills" / name, source))
-        if "antigravity" in tools:
-            result.append((home / ".gemini/config/skills" / name, source))
+        for directory in directories:
+            result.append((directory / name, source))
     if capstan:
         for command in sorted(CAPSTAN_BIN.glob("capstan-*")):
             if command.name != CAPSTAN_SHIM:
@@ -121,6 +129,28 @@ def check_environment(home, tools):
                              f"{excludes.stderr.strip()}")
 
 
+def remove_stale_links(home, tools, capstan, plan, dry_run):
+    """Remove links into this checkout that aren't part of the current plan."""
+    planned = {destination for destination, _ in plan}
+    scopes = [(directory, SKILLS, "*") for directory in skill_directories(home, tools)]
+    if capstan:
+        scopes.append((home / ".local/bin", CAPSTAN_BIN, "capstan-*"))
+    for directory, source_root, pattern in scopes:
+        if not directory.is_dir() or directory.is_symlink():
+            continue
+        for destination in sorted(directory.glob(pattern)):
+            if destination in planned or not destination.is_symlink():
+                continue
+            target = Path(os.path.abspath(destination.parent / os.readlink(destination)))
+            if target != source_root / destination.name:
+                continue
+            if dry_run:
+                print(f"Would remove stale link: {destination}")
+            else:
+                destination.unlink()
+                print(f"Removed stale link: {destination}")
+
+
 def link_all(home, tools, capstan=False, dry_run=False):
     check_environment(home, tools)
     plan = links(home, tools, capstan)
@@ -136,6 +166,7 @@ def link_all(home, tools, capstan=False, dry_run=False):
             destination.symlink_to(os.path.relpath(source, destination.parent),
                                    target_is_directory=source.is_dir())
             print(f"Linked: {destination} -> {source}")
+    remove_stale_links(home, tools, capstan, plan, dry_run)
 
 
 def linked_tools(home):

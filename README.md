@@ -91,11 +91,13 @@ commands and `capstan-sync` into `~/.local/bin`, then build its tools:
 
 `capstan-sync` builds the flake's tools to `~/.local/state/capstan/tools`,
 installs the Paseo helper's packages, and relinks the tools this checkout is
-already linked for. `capstan-sync --pull` first fast-forwards a clean checkout of
-`main` to `origin/main` (or `--rev <sha>`, a commit on `origin/main`), and stops on local changes or a
-diverged branch. `--pull --all-hosts` then brings every other connected Capstan
-host to the same commit the same way, through Paseo; each needs the one-time
-setup above first.
+already linked for. It also removes stale skill links and `capstan-*` command
+links whose targets are the matching paths in this checkout.
+`capstan-sync --pull` first fast-forwards a clean checkout of `main` to
+`origin/main` (or `--rev <sha>`, a commit on `origin/main`), and stops on local
+changes or a diverged branch. `--pull --all-hosts` then brings every other
+connected Capstan host to the same commit the same way, through Paseo; each
+needs the one-time setup above first.
 
 ## Updating a worker
 
