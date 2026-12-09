@@ -100,13 +100,41 @@ class MergeTests(unittest.TestCase):
         gitops.git(self.repo, "commit", "--quiet", "-m", "Merge feature PR")
         self.assertFalse(Path(self.repo, ticket).parent.exists())
 
-        with (mock.patch.object(cli, "merged_pr_head", return_value=pr_head),
+        with (mock.patch.object(cli, "finished_pr_head", return_value=pr_head),
               mock.patch.object(cli, "fleet_state", return_value=({"agents": []}, [], {})),
               redirect_stdout(io.StringIO()) as output):
             self.assertEqual(cli.cleanup(["f", "--repo", self.repo]), 0)
 
         self.assertEqual(json.loads(output.getvalue())["kept"], [
             {"ticket": "001", "reason": "offline-builder isn't connected"},
+        ])
+
+    def test_abandon_cleans_up_without_a_pr_against_the_pushed_tip(self):
+        start = gitops.output(self.repo, "rev-parse", "master")
+        self.push_branch(self.WIP, "master", ("notes.txt", "unfinished\n"))
+        pushed = self.remote_ref(self.WIP)
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "001", {
+            "placement": {"host": "builder", "workspace_id": "wks_1", "start": start},
+        })
+        host = mock.Mock(label="builder", online=True)
+        torn_down = []
+
+        def tear_down(host, key, feature, ticket_id, placement, tip):
+            torn_down.append((ticket_id, tip))
+
+        with (mock.patch.object(cli, "finished_pr_head") as pr_head,
+              mock.patch.object(cli, "fleet_state", return_value=({"agents": []}, [host], {})),
+              mock.patch.object(cli, "workspace_is_empty", return_value=None),
+              mock.patch.object(cli.workspaces, "tear_down", side_effect=tear_down),
+              redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(cli.cleanup(["f", "--abandon", "--repo", self.repo]), 0)
+
+        pr_head.assert_not_called()
+        self.assertEqual(torn_down, [("001", pushed)])
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["removed"], ["001"])
+        self.assertEqual(report["kept"], [
+            {"branch": self.WIP, "reason": "still on origin, never merged"},
         ])
 
     def test_skips_34_lines_against_the_feature_merge_base_and_merges(self):
@@ -231,6 +259,31 @@ class MergeTests(unittest.TestCase):
         with self.assertRaisesRegex(gitops.GitError, "QA passed"):
             self.merge(approved)
         self.assertIsNone(self.remote_ref("feat/f"))
+
+
+class FinishedPrTests(unittest.TestCase):
+    """Which PR states let cleanup run, with gh and the fetch stubbed out."""
+
+    def pr_head(self, returncode, pr):
+        result = mock.Mock(returncode=returncode, stdout=json.dumps(pr))
+        with (mock.patch.object(cli.subprocess, "run", return_value=result),
+              mock.patch.object(cli.gitops, "git") as git):
+            head = cli.finished_pr_head("/repo", "example.invalid/test/repo", "f")
+        git.assert_called_once_with("/repo", "fetch", "--quiet", "origin", "refs/pull/7/head")
+        return head
+
+    def test_a_merged_or_closed_pr_gives_its_head(self):
+        for state in ("MERGED", "CLOSED"):
+            with self.subTest(state=state):
+                pr = {"state": state, "number": 7, "headRefOid": "abc123"}
+                self.assertEqual(self.pr_head(0, pr), "abc123")
+
+    def test_an_open_or_missing_pr_refuses(self):
+        for returncode, pr in ((0, {"state": "OPEN", "number": 7, "headRefOid": "abc123"}),
+                               (1, {})):
+            with self.subTest(pr=pr), self.assertRaisesRegex(
+                    cli.fleet.FleetError, "no merged or closed PR"):
+                self.pr_head(returncode, pr)
 
 
 if __name__ == "__main__":

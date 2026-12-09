@@ -46,7 +46,8 @@ assume one machine and a PM that babysits every slice team. In practice:
 6. When every ticket is merged, Linux and macOS QA runners pull `feat/<feature>`
    in parallel, and a cold Final Reviewer reads the whole branch.
 7. Hamster pings me with the evidence and asks to open the PR. After the PR
-   merges, `capstan-cleanup <feature>` removes worktrees and archives agents.
+   merges or closes, `capstan-cleanup <feature>` removes worktrees and archives
+   agents.
 
 I can step in at any point: pause a ticket, swap a model, reorder work. Hamster
 only interrupts me for a blocker, a ticket that fails its third QA round, anything

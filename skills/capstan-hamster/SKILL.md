@@ -214,14 +214,16 @@ checks their local statuses before it starts a worker.
    push `HEAD:refs/heads/feat/<feature>`.
 3. Show Alex the review evidence and PR body draft and ask to open the PR.
    Open it only on his yes.
-4. After the PR merges, run `capstan-cleanup <feature>` and bring Alex anything
-   it kept.
+4. After the PR merges, or Alex closes it unmerged, run
+   `capstan-cleanup <feature>` and bring Alex anything it kept. If Alex drops
+   the feature before it has a PR, delete the heartbeat and run
+   `capstan-cleanup <feature> --abandon` instead.
 
 On resume, use the saved close-out record and check for an existing PR. If
-it merged, go straight to cleanup. If it is open, wait for the merge. If
-there is no PR and retirement was committed, verify the retirement commit
-against the recorded reviewed parent and deleted paths, then push or use the
-already-pushed commit. If the hash was never
+it merged or closed, go straight to cleanup. If it is open, wait for the
+merge. If there is no PR and retirement was committed, verify the retirement
+commit against the recorded reviewed parent and deleted paths, then push or
+use the already-pushed commit. If the hash was never
 recorded, verify that the commit immediately after the reviewed tip is the
 planned retirement and record it. If retirement is still in progress, use
 the saved draft and finish the pending changes. Once retirement starts, the
