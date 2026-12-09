@@ -50,8 +50,10 @@ assume one machine and a PM that babysits every slice team. In practice:
    agents.
 
 I can step in at any point: pause a ticket, swap a model, reorder work. Hamster
-only interrupts me for a blocker, a ticket that fails its third QA round, anything
-that needs a secret, and outward-facing steps like opening a PR or deploying.
+only interrupts me for a blocker, a ticket that fails its third QA round, a
+failed final review, a live trial the plan waits on, a branch that has outgrown
+its plan, anything that needs a secret, and outward-facing steps like opening a
+PR or deploying.
 
 ## Goals and boundaries
 
@@ -127,6 +129,17 @@ the named lasting contract or, if there is none, the PR body. The PR body
 holds the ticket Results
 ([D-032](decisions.md#d-032--tickets-are-retired-before-the-pull-request)).
 
+A plan is shaped to find out early whether the thing works. A design says who
+the feature trusts and what it leaves out, and QA and the Final Reviewer treat
+a weakness outside that as a note
+([D-033](decisions.md#d-033--a-design-says-who-it-trusts-and-reviews-hold-to-it)).
+When the main path runs through something workers can't reach, the first
+tickets build the thinnest path through it and the rest wait on my live trial
+of those ([D-034](decisions.md#d-034--plans-reach-the-real-thing-before-they-widen)).
+The plan also carries an expected size. Hamster measures the branch against it
+after every merge and asks me when it has doubled
+([D-036](decisions.md#d-036--plans-carry-a-size-estimate-and-hamster-watches-it)).
+
 A ticket stays on one node and one worktree from start to finish so the build
 cache stays warm:
 
@@ -183,6 +196,14 @@ back through a regular ticket.
 The Final Reviewer starts cold on `feat/<feature>` and excludes whichever model
 family did most of the ticket work. That review has caught things in-team review
 passed before, so it always runs.
+
+It fails the feature only for a broken acceptance criterion or design promise,
+lost data, a leaked secret, or a described path that doesn't work. Everything
+else it finds is a note. On a failure Hamster brings me each finding with a
+recommendation to fix it, record it, or drop it, and the fix ticket carries
+only what I chose to fix. One more review then checks the fixes, with the first
+report in hand, and that one is the last unless I ask for another
+([D-035](decisions.md#d-035--final-review-fails-only-on-broken-promises-and-runs-twice)).
 
 ### Handoff
 

@@ -33,6 +33,15 @@ no stated reason are plan errors. A ticket is available when its status is
 `planned`, it has no blockers, and every dependency is `done`. A plan with any
 error has nothing available, so fix the plan before Hamster starts work.
 
+A blocker can name a live trial only Alex can run, such as
+`"Alex's live trial of 001-002"`. Hamster asks for the trial once those tickets
+merge and clears the blocker in its working copy when he reports the result
+([D-034](../docs/designs/capstan/decisions.md#d-034--plans-reach-the-real-thing-before-they-widen)).
+
+The ticket directory's `README.md` carries the plan's `Expected size` in
+changed lines. Hamster measures the feature branch against it after every merge
+([D-036](../docs/designs/capstan/decisions.md#d-036--plans-carry-a-size-estimate-and-hamster-watches-it)).
+
 Hamster also dispatches feature checks under reserved IDs: `qa-linux` and
 `qa-macos` for cross-OS QA, `final-review` for the Final Reviewer, with a `-2`
 and so on for a rerun in a fresh workspace. They aren't files, and since ticket

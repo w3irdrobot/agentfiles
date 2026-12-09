@@ -21,6 +21,12 @@ Status: <draft or accepted direction; only what's known.>
 
 <One or two concrete scenarios, API examples, or flows. Label pseudocode.>
 
+## Boundaries and trust
+
+<What this deliberately doesn't do. Who writes its inputs, who it trusts, and
+who it has to hold up against. QA and the Final Reviewer hold the build to this
+section: a weakness against someone trusted here is a note, not a failure.>
+
 ## Current behavior
 
 <For a change to existing code: the code paths and contracts it touches, and
@@ -76,9 +82,15 @@ The ticket plan for [<feature>](../design.md). Each file's frontmatter is
 canonical over this list. Hamster starts every available ticket once Alex
 approves the plan.
 
+Expected size: about <N> changed lines for the whole feature, tests included.
+
 1. [001 — <Observable outcome>](001-<slug>.md) — planned.
 2. [002 — <Observable outcome>](002-<slug>.md) — planned; depends on 001.
+3. [003 — <Observable outcome>](003-<slug>.md) — planned; depends on 002, and
+   waits on Alex's live trial of 001–002.
 ```
+
+Hamster reads the estimate from the `Expected size` line, so keep that label.
 
 ## Ticket: `tickets/NNN-<slug>.md`
 
@@ -91,7 +103,9 @@ approves the plan.
 - `depends_on`: quoted IDs of tickets that must be `done` first, or `[]`. No
   cycles, and no ticket depending on itself.
 - `blockers`: non-empty strings for anything else in the way, or `[]`. A
-  `blocked` ticket needs a dependency or a blocker.
+  `blocked` ticket needs a dependency or a blocker. A ticket that waits on a
+  live trial says so here, naming the tickets Alex has to try first:
+  `"Alex's live trial of 001-002"`.
 - `os` (optional): `any` (default), `linux`, or `macos`.
 - `workload` (optional): `heavy` (default) takes a build slot; `light` doesn't.
 - `preserve_commits` (optional): `true` lands the ticket's commits as they are
