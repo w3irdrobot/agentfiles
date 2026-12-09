@@ -10,7 +10,7 @@ skills/                  # One directory per skill, each with a SKILL.md
 git/ignore               # Global gitignore for secrets and local clutter
 link.py                  # Links the above into each tool's home; also capstan-sync
 capstan/                 # Capstan, the multi-node agent harness (docs/designs/capstan)
-flake.nix                # Capstan's pinned tools: Python, Node, pnpm, gitleaks
+flake.nix                # Capstan's pinned tools: Python, Node, pnpm
 SETUP.md                 # Workflow for an agent deploying this to a node
 examples/node.md         # Template for per-machine guidance
 scripts/, docs/, tests/  # Worker-node tooling (node-cleanup, cargo-metrics)

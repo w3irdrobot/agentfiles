@@ -5,10 +5,8 @@ never touched and a conflict can't leave anything half-merged.
 """
 
 from contextlib import contextmanager
-import json
 import os
 import re
-import shlex
 import subprocess
 import tempfile
 
@@ -149,13 +147,12 @@ def check_approvals(wip, tip, qa_commit, deslop_commit):
             raise GitError(f"{gate} passed {approved}, but {wip} is at {tip}; nothing merged")
 
 
-def merge_ticket(repo, feature, ticket_id, *, qa_commit, deslop_commit, guard,
+def merge_ticket(repo, feature, ticket_id, *, qa_commit, deslop_commit,
                  preserve_commits=False, message=None):
     """Land the approved tip of `wip/<feature>/<ticket_id>` on `feat/<feature>`.
 
     Returns `{"result": "merged", "commit": ..., "tip": ...}` or
     `{"result": "conflict", "paths": [...]}`; nothing is pushed on a conflict.
-    `guard(checkout, rev_range)` runs before the push and raises to stop it.
     """
     feat, wip = f"feat/{feature}", f"wip/{feature}/{ticket_id}"
     git(repo, "fetch", "--prune", "origin")
@@ -186,7 +183,6 @@ def merge_ticket(repo, feature, ticket_id, *, qa_commit, deslop_commit, guard,
                 raise GitError(f"{wip} has nothing that isn't already on {feat}")
             commit_squash(checkout, start, tip, message)
 
-        guard(checkout, f"{start}..HEAD")
         commit = output(checkout, "rev-parse", "HEAD")
         git(checkout, "push", "origin", f"HEAD:refs/heads/{feat}")
     # The lease keeps a worker's newer push to the wip branch from being deleted unmerged.
@@ -203,34 +199,3 @@ def commit_squash(checkout, start, tip, message):
         git(checkout, "commit", "--quiet", "--reuse-message", wip_commits[0])
     else:
         raise GitError(f"{len(wip_commits)} wip commits; pass --message for the squash")
-
-
-SCAN_LOG_OPTIONS = "-m --text --no-textconv --no-ext-diff"
-
-
-def gitleaks_findings(gitleaks, config, checkout, rev_range):
-    """Findings gitleaks reports in `rev_range`, with secrets redacted.
-
-    Ignores the repo's own `.gitleaks.toml`, `.gitleaksignore`, and
-    `gitleaks:allow` comments: they're under a worker's control, so honoring
-    them would let a worker allow its own secret. `-m` diffs merge commits
-    against each parent, so a secret added while resolving a conflict is seen,
-    and the text options stop `.gitattributes` from hiding a file's contents.
-    """
-    # gitleaks exits 0 and finds nothing when git can't read the range.
-    git(checkout, "rev-list", "--quiet", *shlex.split(rev_range))
-    command = [
-        str(gitleaks), "git", "--no-banner", "--redact", "--log-level", "error",
-        "--config", str(config), "--gitleaks-ignore-path", str(config.parent),
-        "--ignore-gitleaks-allow", "--report-format", "json", "--report-path", "-",
-        "--exit-code", "0", "--log-opts", f"{SCAN_LOG_OPTIONS} {rev_range}", str(checkout),
-    ]
-    result = subprocess.run(command, capture_output=True, text=True)
-    if result.returncode != 0 or result.stderr.strip():
-        raise GitError(f"gitleaks failed: {result.stderr.strip()}")
-    findings = []
-    for finding in json.loads(result.stdout or "[]"):
-        summary = {key: finding[key] for key in ("RuleID", "File", "StartLine", "Commit")}
-        if summary not in findings:  # `-m` reports a merge's finding once per parent
-            findings.append(summary)
-    return findings

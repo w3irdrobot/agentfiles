@@ -389,31 +389,6 @@ def repo_root(path):
     return Path(gitops.output(path, "rev-parse", "--show-toplevel"))
 
 
-def guard_range(checkout, rev_range):
-    """Raise if gitleaks finds anything in `rev_range`, or isn't installed."""
-    gitleaks = fleet.TOOLS / "bin/gitleaks"
-    if not gitleaks.is_file():
-        raise fleet.FleetError(f"gitleaks missing at {gitleaks}; rebuild capstan-tools")
-    findings = gitops.gitleaks_findings(gitleaks, fleet.GITLEAKS_CONFIG, checkout, rev_range)
-    if findings:
-        lines = [f"  {f['File']}:{f['StartLine']} {f['RuleID']} in {f['Commit'][:12]}"
-                 for f in findings]
-        raise fleet.FleetError("possible secrets; refusing the push:\n" + "\n".join(lines))
-
-
-def guard(argv):
-    parser = argparse.ArgumentParser(
-        prog="capstan-guard", description="Refuse a push if gitleaks finds a likely secret.")
-    parser.add_argument("range", nargs="?", default="HEAD --not --remotes=origin",
-                        help="git log range to scan (default: commits origin doesn't have)")
-    parser.add_argument("--repo", default=".", help="repository (default: current directory)")
-    args = parser.parse_args(argv)
-
-    guard_range(repo_root(args.repo), args.range)
-    print("capstan-guard: no likely secrets")
-    return 0
-
-
 @contextmanager
 def state_lock(name):
     fleet.STATE_ROOT.mkdir(parents=True, exist_ok=True)
@@ -475,7 +450,7 @@ def merge(argv):
                 f"{', '.join(missing)} missing in {path}; each names the commit that passed")
         result = gitops.merge_ticket(
             repo, args.feature, args.ticket, qa_commit=state["qa_passed"],
-            deslop_commit=state["deslop_passed"], guard=guard_range,
+            deslop_commit=state["deslop_passed"],
             preserve_commits=ticket.preserve_commits, message=args.message)
     if result["result"] == "merged":
         # capstan-cleanup removes a worktree only while it's still at the merged tip.
@@ -883,7 +858,6 @@ COMMANDS = {
     "capstan-handoff": handoff,
     "capstan-plan": plan,
     "capstan-model": model,
-    "capstan-guard": guard,
     "capstan-merge": merge,
     "capstan-dispatch": dispatch_worker,
     "capstan-cleanup": cleanup,

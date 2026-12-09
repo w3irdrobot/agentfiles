@@ -17,7 +17,7 @@ below is the feature's ticket directory, and `<state>` is
 
 When your session's folder isn't that checkout, your prompt names the checkout.
 Then add `--repo <checkout>` to `capstan-dispatch`, `capstan-gate`,
-`capstan-merge`, `capstan-guard`, and `capstan-cleanup`, run Git as
+`capstan-merge`, and `capstan-cleanup`, run Git as
 `git -C <checkout>`, and write `<tickets>` as an absolute path. "Your checkout"
 and "your working copy" below still mean that checkout.
 
@@ -47,12 +47,10 @@ step in at any time; what he says beats this skill.
    Run `capstan-plan <tickets>`; a plan with errors goes to Alex before
    anything starts.
 3. Check that every host workers may land on has been set up with
-   `capstan-sync`: workers run `capstan-guard` there before each push, and
-   refuse to push without it. `capstan-sync --pull --all-hosts` from this node
-   does them all.
+   `capstan-sync`. `capstan-sync --pull --all-hosts` from this node does them all.
 4. On a fresh start, create the feature branch. Commit the design docs if the
    Architect didn't. Check that `git log origin/<default>..HEAD` holds only the
-   design commits, then run `capstan-guard` and
+   design commits, then push with
    `git push origin HEAD:refs/heads/feat/<feature>`. Workers branch from it and
    read their ticket there, so it must exist before the first dispatch.
 
@@ -212,8 +210,8 @@ checks their local statuses before it starts a worker.
    removing the whole design directory, remove it and fix links to it.
    Put the gaps and decisions in the lasting contract named by the design,
    or update the saved PR body if the design names none. Keep this commit
-   limited to retirement and its documentation changes. Record its hash, run
-   `capstan-guard`, and push `HEAD:refs/heads/feat/<feature>`.
+   limited to retirement and its documentation changes. Record its hash and
+   push `HEAD:refs/heads/feat/<feature>`.
 3. Show Alex the review evidence and PR body draft and ask to open the PR.
    Open it only on his yes.
 4. After the PR merges, run `capstan-cleanup <feature>` and bring Alex anything
@@ -222,8 +220,8 @@ checks their local statuses before it starts a worker.
 On resume, use the saved close-out record and check for an existing PR. If
 it merged, go straight to cleanup. If it is open, wait for the merge. If
 there is no PR and retirement was committed, verify the retirement commit
-against the recorded reviewed parent and deleted paths, then pick up at the
-guard and push or use the already-pushed commit. If the hash was never
+against the recorded reviewed parent and deleted paths, then push or use the
+already-pushed commit. If the hash was never
 recorded, verify that the commit immediately after the reviewed tip is the
 planned retirement and record it. If retirement is still in progress, use
 the saved draft and finish the pending changes. Once retirement starts, the

@@ -65,7 +65,6 @@
             (pkgs.python3.withPackages (python: [ python.pyyaml ]))
             pkgs.nodejs_22
             (capstanPnpm pkgs)
-            pkgs.gitleaks
           ];
         };
     in

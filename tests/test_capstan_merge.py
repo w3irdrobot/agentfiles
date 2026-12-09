@@ -70,13 +70,8 @@ class MergeTests(unittest.TestCase):
     def merge(self, approved=None, **options):
         """Merge wip/f/001 with QA and Deslop approving `approved` (default: its tip)."""
         approved = approved or self.remote_ref("wip/f/001")
-        self.guarded = []
-
-        def guard(checkout, rev_range):
-            self.guarded.append((rev_range, self.remote_ref("feat/f")))
-
         return gitops.merge_ticket(self.repo, "f", "001", qa_commit=approved,
-                                   deslop_commit=approved, guard=guard, **options)
+                                   deslop_commit=approved, **options)
 
     def gate(self, *options, gate="deslop", commit=None):
         tip = commit or self.remote_ref(self.WIP)
@@ -137,7 +132,7 @@ class MergeTests(unittest.TestCase):
             '---\n\n'
             '# Merge a skipped ticket\n'
         )
-        with mock.patch.object(cli, "guard_range"), redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()):
             self.assertEqual(cli.merge(["f", "001", "--repo", self.repo,
                                         "--tickets", str(self.tickets)]), 0)
         self.assertEqual(self.ticket_state()["merged"]["tip"], tip)
@@ -215,8 +210,6 @@ class MergeTests(unittest.TestCase):
         result = self.merge(message="Add a and b")
 
         self.assertEqual(result["result"], "merged")
-        master = gitops.output(self.repo, "rev-parse", "origin/master")
-        self.assertEqual(self.guarded, [(f"{master}..HEAD", None)], "guarded before the push")
         self.assertEqual(self.remote_ref("feat/f"), result["commit"])
         log = gitops.output(self.repo, "log", "--format=%s", "origin/master..origin/feat/f")
         self.assertEqual(log, "Add a and b")

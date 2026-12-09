@@ -1,7 +1,7 @@
 # Global gitignore that link.py links to ~/.config/git/ignore on every node
 # (Capstan D-019). Files that never belong in any repository: secrets first.
 # A rule here doesn't untrack a file or stop `git add -f`, and it can't see a
-# secret pasted into a tracked file; Capstan's pre-push guard covers those.
+# secret pasted into a tracked file.
 
 # Environment files; the checked-in examples stay visible.
 .env
