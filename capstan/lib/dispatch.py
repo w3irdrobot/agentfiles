@@ -145,13 +145,16 @@ def dominant_families(ticket_states):
     """The families that implemented the most tickets, for the Final Reviewer to avoid.
 
     Each ticket counts once per family that implemented it, so a replaced
-    Implementer counts for both families. Ties all count as dominant.
+    Implementer counts for both families. When multiple implementing families all
+    have the same count, none dominates; otherwise, every top-count family does.
     """
     counts = Counter()
     for state in ticket_states:
         counts.update({agent["family"] for agent in state.get("agents", [])
                        if agent["role"] == "implementer"})
     if not counts:
+        return []
+    if len(counts) > 1 and len(set(counts.values())) == 1:
         return []
     top = max(counts.values())
     return sorted(family for family, count in counts.items() if count == top)

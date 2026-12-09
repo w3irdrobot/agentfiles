@@ -49,11 +49,26 @@ class FinalReviewerTests(unittest.TestCase):
 
         self.assertEqual(dispatch.dominant_families(states), ["anthropic"])
 
-    def test_a_tie_avoids_every_tied_family(self):
+    def test_an_all_family_tie_has_no_dominant_family(self):
+        families = ("anthropic", "openai", "google", "zhipu", "moonshot")
+        states = [{"agents": [{"role": "implementer", "family": family}]}
+                  for family in families]
+
+        self.assertEqual(dispatch.dominant_families(states), [])
+
+    def test_a_partial_tie_avoids_every_tied_leader(self):
         states = [{"agents": [{"role": "implementer", "family": "anthropic"}]},
-                  {"agents": [{"role": "implementer", "family": "openai"}]}]
+                  {"agents": [{"role": "implementer", "family": "anthropic"}]},
+                  {"agents": [{"role": "implementer", "family": "openai"}]},
+                  {"agents": [{"role": "implementer", "family": "openai"}]},
+                  {"agents": [{"role": "implementer", "family": "google"}]}]
 
         self.assertEqual(dispatch.dominant_families(states), ["anthropic", "openai"])
+
+    def test_a_single_family_is_dominant(self):
+        states = [{"agents": [{"role": "implementer", "family": "anthropic"}]}]
+
+        self.assertEqual(dispatch.dominant_families(states), ["anthropic"])
 
     def test_a_replaced_implementer_counts_its_ticket_once_per_family(self):
         states = [{"agents": [{"role": "implementer", "family": "anthropic"},
