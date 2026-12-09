@@ -6,8 +6,9 @@ together.
 
 ## Setup
 
-- `capstan-sync` — update this node for Capstan: build the pinned tools and
-  relink what this checkout provides; `--pull` fast-forwards the checkout first.
+- `capstan-sync` — update this node for Capstan: build the pinned tools,
+  relink what this checkout provides, and remove stale skill and command links
+  into it; `--pull` fast-forwards the checkout first.
 - `capstan-host-add` — tag a host for Capstan; prompt for its tags and save
   them once you confirm.
 
