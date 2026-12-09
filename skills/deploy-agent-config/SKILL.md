@@ -1,6 +1,6 @@
 ---
 name: deploy-agent-config
-description: Deploy reviewed shared agent instructions and skills onto an existing execution node using the agentfiles link helper, with explicit tool selection and non-secret node guidance. Use for Maple, Codex, Claude, or OpenCode configuration deployment, not application installation, provider authentication, or workstation provisioning.
+description: Deploy reviewed shared agent instructions and skills onto an existing execution node using the agentfiles link helper, with explicit tool selection and non-secret node guidance. Use for Maple, Codex, Claude, OpenCode, or Antigravity configuration deployment, not application installation, provider authentication, or workstation provisioning.
 ---
 
 # Deploy shared agent configuration

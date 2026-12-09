@@ -4,7 +4,7 @@ Use this workflow when asked to install shared instructions and skills on a node
 It is configuration deployment, not workstation provisioning or agent installation.
 
 1. Confirm which OS user/home executes tasks and which tools to configure:
-   `maple`, `codex`, `claude`, and/or `opencode`. For Paseo, select the actual
+   `maple`, `codex`, `claude`, `opencode`, and/or `antigravity`. For Paseo, select the actual
    providers and use their execution home on the daemon host. Ask if unclear.
    Check Git, Python 3, and the selected applications; report missing
    prerequisites rather than installing them without approval.

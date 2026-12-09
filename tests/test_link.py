@@ -102,6 +102,15 @@ class LinkTests(unittest.TestCase):
 
         self.assertEqual(link.linked_tools(self.home), ("maple", "claude"))
 
+    def test_antigravity_links_instructions_and_skills(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            link.link_all(self.home, ("antigravity",))
+
+        self.assertTrue((self.home / ".gemini/config/AGENTS.md").samefile(ROOT / "instructions/AGENTS.md"))
+        skill = sorted(path.name for path in (ROOT / "skills").iterdir() if (path / "SKILL.md").is_file())[0]
+        self.assertTrue((self.home / ".gemini/config/skills" / skill).samefile(ROOT / "skills" / skill))
+        self.assertEqual(link.linked_tools(self.home), ("maple", "antigravity"))
+
 
 class PullTests(unittest.TestCase):
     """capstan-sync --pull against a real origin and clone."""

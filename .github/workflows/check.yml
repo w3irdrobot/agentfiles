@@ -24,13 +24,14 @@ jobs:
           link_home="$(mktemp -d)"
           link() {
             env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME \
-              ./link.py --home "$link_home" --tools maple,codex,claude,opencode --capstan
+              ./link.py --home "$link_home" --tools maple,codex,claude,opencode,antigravity --capstan
           }
           link
           test "$link_home/.agents/AGENTS.md" -ef instructions/AGENTS.md
           test "$link_home/.codex/AGENTS.md" -ef instructions/AGENTS.md
           test "$link_home/.claude/CLAUDE.md" -ef instructions/AGENTS.md
           test "$link_home/.config/opencode/AGENTS.md" -ef instructions/AGENTS.md
+          test "$link_home/.gemini/config/AGENTS.md" -ef instructions/AGENTS.md
           test "$link_home/.config/git/ignore" -ef git/ignore
           test "$link_home/.local/bin/capstan-sync" -ef link.py
           for command in capstan/bin/capstan-*; do
@@ -46,6 +47,7 @@ jobs:
             test "$link_home/.agents/skills/$name/SKILL.md" -ef "$skill"
             test "$link_home/.claude/skills/$name/SKILL.md" -ef "$skill"
             test "$link_home/.config/opencode/skills/$name/SKILL.md" -ef "$skill"
+            test "$link_home/.gemini/config/skills/$name/SKILL.md" -ef "$skill"
           done
           second_run="$(link)"
           if grep -v '^Already linked:' <<< "$second_run"; then
