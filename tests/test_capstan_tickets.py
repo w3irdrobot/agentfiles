@@ -42,6 +42,53 @@ class AvailabilityTests(unittest.TestCase):
         self.assertEqual(ids, [])
 
 
+class TicketIdTests(unittest.TestCase):
+    def assert_ids_accepted(self, *ticket_ids):
+        for ticket_id in ticket_ids:
+            plan = tickets.build_plan([document(ticket_id)])
+            self.assertEqual(plan.errors, [], ticket_id)
+
+    def assert_ids_rejected(self, expected, *ticket_ids):
+        for ticket_id in ticket_ids:
+            plan = tickets.build_plan([document(ticket_id)])
+            self.assertTrue(any(expected in error for error in plan.errors),
+                            (ticket_id, plan.errors))
+
+    def test_alphanumeric_ids_with_dashes_are_accepted(self):
+        self.assert_ids_accepted("001", "ENG-142", "sc-123", "a1-b2-c3")
+
+    def test_reserved_feature_check_ids_are_rejected(self):
+        self.assert_ids_rejected("reserved for feature checks",
+                                 "qa-linux", "qa-macos", "final-review",
+                                 "qa-linux-2", "final-review-3")
+
+    def test_ids_with_invalid_characters_are_rejected(self):
+        self.assert_ids_rejected("may use only letters and digits",
+                                 "", "001 x", "001_2", "eng_142", "-001", "001-",
+                                 "001--2", "001.", "001\n")
+
+    def test_id_must_match_the_file_prefix(self):
+        frontmatter = document("002")[2]
+
+        plan = tickets.build_plan([("001-ticket.md", "002 — ticket", frontmatter)])
+
+        self.assertTrue(any("doesn't match the file name" in error
+                            for error in plan.errors), plan.errors)
+
+    def test_a_file_without_a_slug_is_rejected(self):
+        frontmatter = document("001")[2]
+
+        plan = tickets.build_plan([("001-.md", "001 — ticket", frontmatter)])
+
+        self.assertTrue(any("doesn't match the file name" in error
+                            for error in plan.errors), plan.errors)
+
+    def test_a_source_without_a_file_skips_the_file_check(self):
+        frontmatter = document("001")[2]
+
+        self.assertEqual(tickets.field_problems(None, frontmatter), [])
+
+
 class PlanErrorTests(unittest.TestCase):
     def assert_plan_error(self, documents, expected):
         plan = tickets.build_plan(documents)

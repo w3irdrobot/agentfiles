@@ -5,12 +5,21 @@ PyYAML. `ticket_files.py` reads the documents.
 """
 
 from dataclasses import dataclass, field
+import re
 
 
 STATUSES = ("planned", "blocked", "in progress", "checks pending", "ready for review", "done")
 JOB_OSES = ("any", "linux", "macos")
 WORKLOADS = ("heavy", "light")
 DEFAULTS = {"os": "any", "workload": "heavy", "preserve_commits": False}
+
+# Ticket IDs are alphanumeric with dashes between the groups: `001`, `ENG-142`.
+# They name branches and files, so no spaces, underscores, or leading dashes.
+# fullmatch, not `$`: `$` would let a trailing newline through.
+TICKET_ID = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
+# Stand-in IDs for feature checks (D-022): `qa-linux`, `qa-macos`, `final-review`,
+# and a `-2` rerun. A ticket can never take one of these names.
+FEATURE_CHECK = re.compile(r"(?:qa-(?P<os>linux|macos)|final-review)(?:-[0-9]+)?")
 
 
 @dataclass
@@ -36,15 +45,40 @@ def is_list_of_strings(value):
     return isinstance(value, list) and all(isinstance(item, str) and item for item in value)
 
 
+def id_problems(ticket_id):
+    """Why `ticket_id` can't name a ticket; an empty list when it can.
+
+    The reserved feature-check names keep a check's stand-in ID from ever
+    colliding with a real ticket (D-022).
+    """
+    if not isinstance(ticket_id, str):
+        return ['id must be a quoted string such as "001"']
+    if not TICKET_ID.fullmatch(ticket_id):
+        return [f"id {ticket_id!r} may use only letters and digits, with dashes "
+                'between the groups, such as "001" or "ENG-142"']
+    if FEATURE_CHECK.fullmatch(ticket_id):
+        return [f"id {ticket_id} is reserved for feature checks"]
+    return []
+
+
+def file_problems(file, ticket_id):
+    """The file must be named `<id>-<slug>.md`; sources without a file have no rule."""
+    if not file:
+        return []
+    prefix = f"{ticket_id}-"
+    has_slug = len(file) > len(prefix) + len(".md")
+    if not file.startswith(prefix) or not file.endswith(".md") or not has_slug:
+        return [f"id {ticket_id} doesn't match the file name"]
+    return []
+
+
 def field_problems(file, frontmatter):
     """Problems with one ticket's own fields, before looking at the others."""
     problems = []
     ticket_id = frontmatter.get("id")
-    file_prefix = file.split("-", 1)[0]
-    if not isinstance(ticket_id, str):
-        problems.append('id must be a quoted string such as "001"')
-    elif ticket_id != file_prefix:
-        problems.append(f"id {ticket_id} doesn't match the file name")
+    problems += id_problems(ticket_id)
+    if not problems:
+        problems += file_problems(file, ticket_id)
 
     if frontmatter.get("status") not in STATUSES:
         problems.append(f"status must be one of: {', '.join(STATUSES)}")
@@ -58,7 +92,7 @@ def field_problems(file, frontmatter):
         problems.append(f"workload must be one of: {', '.join(WORKLOADS)}")
     if not isinstance(frontmatter.get("preserve_commits", False), bool):
         problems.append("preserve_commits must be true or false")
-    return [f"{file}: {problem}" for problem in problems]
+    return [f"{file or ticket_id}: {problem}" for problem in problems]
 
 
 def ticket_from(file, title, frontmatter):

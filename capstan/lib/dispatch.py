@@ -5,7 +5,6 @@ Pure, so they test without Paseo or PyYAML; cli.py does the I/O.
 
 from collections import Counter
 import json
-import re
 
 import hosts
 import tickets
@@ -16,10 +15,10 @@ SLOT_ROLES = {"implementer", "fixer", "ticket-qa", "cross-os-qa"}
 DIFFERENT_FAMILY_FROM = {"ticket-qa": "implementer", "implementer": "ticket-qa"}
 # Roles that can't launch until the role they must differ from is recorded.
 NEEDS_OTHER_ROLE = {"ticket-qa"}
-# Runs over the whole feature branch after every ticket merges (D-010). Ticket
-# IDs are all digits, so these names can't collide with one. A `-2` and so on
-# names a rerun that needs its own workspace.
-FEATURE_CHECK = re.compile(r"^(?:qa-(?P<os>linux|macos)|final-review)(?:-[0-9]+)?$")
+# Runs over the whole feature branch after every ticket merges (D-010). The
+# names are reserved, so a ticket ID can never collide with one. A `-2` and so
+# on names a rerun that needs its own workspace.
+FEATURE_CHECK = tickets.FEATURE_CHECK
 
 
 def workload(role, ticket_workload):
@@ -53,7 +52,7 @@ def feature_check(check_id):
     It gives a check the same placement, gates, and merge path as a ticket, so a
     Fixer's change in a QA runner's workspace lands like any other.
     """
-    found = FEATURE_CHECK.match(check_id)
+    found = FEATURE_CHECK.fullmatch(check_id)
     if not found:
         return None
     job_os = found["os"] or "any"
@@ -83,7 +82,7 @@ CHECK_FIRST_ROLE = {"qa": "cross-os-qa", "final-review": "final-reviewer"}
 
 def check_role_problem(ticket_id, role, state):
     """Why `role` can't run on this feature check now, or None (also for tickets)."""
-    found = FEATURE_CHECK.match(ticket_id)
+    found = FEATURE_CHECK.fullmatch(ticket_id)
     if not found:
         return None
     kind = "qa" if found["os"] else "final-review"

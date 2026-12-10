@@ -15,6 +15,7 @@ MODEL_POOL_PATH = CAPSTAN_ROOT / "models.yaml"
 ROLES_DIR = CAPSTAN_ROOT / "roles"
 SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
 WORKSPACE_HOOKS_PATH = Path.home() / ".config/capstan/workspaces.yaml"
+BACKENDS_CONFIG_PATH = Path.home() / ".config/capstan/backends.yaml"
 STATE_ROOT = Path.home() / ".local/state/capstan"
 TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
 GLOBAL_GITIGNORE = CAPSTAN_ROOT.parent / "git/ignore"
@@ -69,6 +70,13 @@ def load_workspace_hooks():
     if not WORKSPACE_HOOKS_PATH.exists():
         return {}
     return yaml.safe_load(WORKSPACE_HOOKS_PATH.read_text()) or {}
+
+
+def load_backends_config():
+    """Which ticket backend each repository uses; absent means repo-files everywhere."""
+    if not BACKENDS_CONFIG_PATH.exists():
+        return {}
+    return yaml.safe_load(BACKENDS_CONFIG_PATH.read_text()) or {}
 
 
 def load_model_pool():
