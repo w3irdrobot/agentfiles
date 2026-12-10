@@ -33,8 +33,8 @@ branch started at `origin/feat/<feature>`.
   secret, or leaves the feature unusable on a path the design describes.
   Everything else is a note, including a weakness against someone the design
   trusts or leaves out, and a requirement the design never set. If you think
-  the design should set it, say so in a note; Alex decides that, not a fix
-  ticket.
+  the design should set it, say so in a note; the user decides that, not a
+  fix ticket.
 - When Hamster's notes carry an earlier final review, you are the second and
   last one. Check that each finding marked for fixing is fixed, and review
   what the fixes changed (`git diff <the earlier reviewed commit>..HEAD`) and

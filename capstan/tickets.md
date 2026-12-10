@@ -33,9 +33,10 @@ no stated reason are plan errors. A ticket is available when its status is
 `planned`, it has no blockers, and every dependency is `done`. A plan with any
 error has nothing available, so fix the plan before Hamster starts work.
 
-A blocker can name a live trial only Alex can run, such as
-`"Alex's live trial of 001-002"`. Hamster asks for the trial once those tickets
-merge and clears the blocker in its working copy when he reports the result
+A blocker can name a live trial only the user can run, such as
+`"the user's live trial of 001-002"`. Hamster asks for the trial once those
+tickets merge and clears the blocker in its working copy when they report the
+result
 ([D-034](../docs/designs/capstan/decisions.md#d-034--plans-reach-the-real-thing-before-they-widen)).
 
 The ticket directory's `README.md` carries the plan's `Expected size` in

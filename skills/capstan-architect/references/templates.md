@@ -87,7 +87,7 @@ Expected size: about <N> changed lines for the whole feature, tests included.
 1. [001 — <Observable outcome>](001-<slug>.md) — planned.
 2. [002 — <Observable outcome>](002-<slug>.md) — planned; depends on 001.
 3. [003 — <Observable outcome>](003-<slug>.md) — planned; depends on 002, and
-   waits on Alex's live trial of 001–002.
+   waits on the user's live trial of 001–002.
 ```
 
 Hamster reads the estimate from the `Expected size` line, so keep that label.
@@ -104,8 +104,8 @@ Hamster reads the estimate from the `Expected size` line, so keep that label.
   cycles, and no ticket depending on itself.
 - `blockers`: non-empty strings for anything else in the way, or `[]`. A
   `blocked` ticket needs a dependency or a blocker. A ticket that waits on a
-  live trial says so here, naming the tickets Alex has to try first:
-  `"Alex's live trial of 001-002"`.
+  live trial says so here, naming the tickets the user has to try first:
+  `"the user's live trial of 001-002"`.
 - `os` (optional): `any` (default), `linux`, or `macos`.
 - `workload` (optional): `heavy` (default) takes a build slot; `light` doesn't.
 - `preserve_commits` (optional): `true` lands the ticket's commits as they are
