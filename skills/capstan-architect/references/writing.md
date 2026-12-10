@@ -1,4 +1,4 @@
-# Writing designs Alex wants to read
+# Writing designs the user wants to read
 
 Write developer-to-developer: conversational, concrete, and technically precise.
 The reader should understand what we are building and why before encountering a

@@ -1,7 +1,7 @@
 # Orchestration notes
 
 Practical details for running slice teams. The roster and the tool notes
-describe Alex's setup as of November 2026. Check what the current node and
+describe the user's setup as of November 2026. Check what the current node and
 orchestration tool actually offer before relying on any of it.
 
 ## Roster
@@ -41,7 +41,7 @@ that matters.
 - **Some providers prompt before every write outside their workspace.** A
   reviewer told to keep build output elsewhere can raise dozens of prompts, each
   waking the PM. Give it a git-ignored scratch directory inside its workspace,
-  or have Alex set its permission mode before it starts. The PM cannot and
+  or have the user set its permission mode before it starts. The PM cannot and
   should not raise a sub-agent's permissions itself.
 - **Read a command before approving it.** Turn down a recursive delete written
   through a shell variable and ask for the full literal path.

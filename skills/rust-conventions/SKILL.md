@@ -1,6 +1,6 @@
 ---
 name: rust-conventions
-description: Apply Alex's Rust conventions when implementing, refactoring, reviewing, or testing Rust code, including crate organization, errors, serialization contracts, and development workflows. Use for substantive Rust work in new or existing projects. Project-specific instructions and established architecture take precedence. For scaffolding a new project, use create-project as well.
+description: Apply the user's Rust conventions when implementing, refactoring, reviewing, or testing Rust code, including crate organization, errors, serialization contracts, and development workflows. Use for substantive Rust work in new or existing projects. Project-specific instructions and established architecture take precedence. For scaffolding a new project, use create-project as well.
 ---
 
 # Rust conventions

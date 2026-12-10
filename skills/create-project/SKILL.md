@@ -1,6 +1,6 @@
 ---
 name: create-project
-description: Create and verify a new project using Alex's project-templates repository and cargo-generate, in a new directory or directly in an existing/current directory. Use when asked to create, scaffold, initialize, or start a project from personal templates, including Rust CLIs and workspaces. Resolve the project type from the prompt or ask; there is no default type. Do not use for cloning existing repositories or adding features to existing projects.
+description: Create and verify a new project using the user's project-templates repository and cargo-generate, in a new directory or directly in an existing/current directory. Use when asked to create, scaffold, initialize, or start a project from personal templates, including Rust CLIs and workspaces. Resolve the project type from the prompt or ask; there is no default type. Do not use for cloning existing repositories or adding features to existing projects.
 ---
 
 # Create a project

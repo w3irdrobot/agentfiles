@@ -105,8 +105,8 @@ decision before it is built, such as a hand-written parser.>
   its proof (a file, a test name, or a command result) or the reason it is
   open, models used, review rounds, what was run versus only read, what was not
   checked, and the exact commands to reproduce.
-- `QUESTIONS.md`: anything that needs Alex, batched. Keep working on what is not
-  blocked.
+- `QUESTIONS.md`: anything that needs the user, batched. Keep working on what is
+  not blocked.
 - When finished or truly blocked, the manager sends the PM a few lines pointing
   at the report. Nothing else goes to the PM.
 ```

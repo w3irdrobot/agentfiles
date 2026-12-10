@@ -1,6 +1,6 @@
 ---
 name: opentofu-conventions
-description: Apply Alex's OpenTofu conventions when implementing, refactoring, reviewing, or troubleshooting infrastructure as code, including environment directories, file placement, reusable modules, remote state, locking, and plan/apply workflows. Use for substantive OpenTofu work and relevant Terraform/HCL work; respect the project's chosen CLI and compatibility. Do not migrate an existing Terraform project merely to apply these defaults.
+description: Apply the user's OpenTofu conventions when implementing, refactoring, reviewing, or troubleshooting infrastructure as code, including environment directories, file placement, reusable modules, remote state, locking, and plan/apply workflows. Use for substantive OpenTofu work and relevant Terraform/HCL work; respect the project's chosen CLI and compatibility. Do not migrate an existing Terraform project merely to apply these defaults.
 ---
 
 # OpenTofu conventions

@@ -1,6 +1,6 @@
 ---
 name: program-pm
-description: Act as the program manager for a feature that spans several slices. Reconcile the design with the slice plan, record decisions, find unblocked work, delegate each slice to an implement/review team of sub-agents, run an independent final review, and bring outward-facing steps to Alex. Use when asked to manage, coordinate, or "PM" multi-slice work, to run slice teams, or to resume such a program. Not for writing the design or slice plan (use design-workflow), for implementing one slice in a single session, or for a standalone code review. Loading it does not authorize starting a slice or spawning agents.
+description: Act as the program manager for a feature that spans several slices. Reconcile the design with the slice plan, record decisions, find unblocked work, delegate each slice to an implement/review team of sub-agents, run an independent final review, and bring outward-facing steps to the user. Use when asked to manage, coordinate, or "PM" multi-slice work, to run slice teams, or to resume such a program. Not for writing the design or slice plan (use design-workflow), for implementing one slice in a single session, or for a standalone code review. Loading it does not authorize starting a slice or spawning agents.
 ---
 
 # Program PM
@@ -10,11 +10,11 @@ description: Act as the program manager for a feature that spans several slices.
 > finish; finish those with it, and start new work with Capstan.
 
 One long-lived session keeps a multi-slice feature moving. It owns the plan and
-the conversation with Alex, and it hands the building and the checking to
+the conversation with the user, and it hands the building and the checking to
 others:
 
 ```text
-Alex
+The user
  └─ Program PM (this session, strongest model)
      ├─ owns the slices and the design, records decisions, decides nothing alone
      ├─ per slice, in its own workspace:
@@ -48,21 +48,21 @@ Update it as things change so a new PM session can pick up from it.
 
 - Update a slice's frontmatter and results the moment a decision is made or work
   lands, and keep the index in sync.
-- Turn Alex's answers into written decisions, with the date and the reason, in
-  the slice and in the decision log when they change the design. Nobody should
-  have to remember a chat.
+- Turn the user's answers into written decisions, with the date and the reason,
+  in the slice and in the decision log when they change the design. Nobody
+  should have to remember a chat.
 - When work is waiting on a person, list what else can move and recommend an
   order.
 
-## What needs Alex
+## What needs the user
 
-Bring him real decisions: anything outward-facing or hard to reverse, such as
+Bring them real decisions: anything outward-facing or hard to reverse, such as
 pushing to a public repository, opening a pull request or issue, publishing a
-package, or writing to a public log. Bring him changes to accepted scope too.
+package, or writing to a public log. Bring them changes to accepted scope too.
 Do the rest.
 
-An approval covers the step he was asked about. Starting a slice needs its own
-go-ahead; name the next slice as available and wait.
+An approval covers the step they were asked about. Starting a slice needs its
+own go-ahead; name the next slice as available and wait.
 
 Batch questions, lead with a recommendation, and keep unblocked work moving
 while you wait.
@@ -78,7 +78,7 @@ gets a single brief and runs the team:
 - It checks every acceptance criterion against a file, a test name, or a command
   result.
 - It writes a report in the slice's evidence directory and sends the PM a few
-  lines pointing at it. Questions for Alex go in a questions file, batched.
+  lines pointing at it. Questions for the user go in a questions file, batched.
 
 Detail lives in files; messages between layers stay short. The PM should wake
 for two things only, "done" and "question", so it costs nothing while idle.
@@ -108,7 +108,7 @@ stop is the PM's job:
   bad be accepted or would it only fail? Order fixes for the first kind. A
   fail-closed crash on impossible input gets a line in the report.
 - Cap review rounds, three by default. After the cap, remaining findings go to
-  Alex as a short list, not back to the implementer.
+  the user as a short list, not back to the implementer.
 - Ask before adding a new rule or check to settle a hypothetical.
 - Make sure someone ran the real tool on real-sized input. Review effort spent
   on impossible inputs has missed the one ordinary input we knew was coming.

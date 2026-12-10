@@ -1,6 +1,6 @@
 ---
 name: design-workflow
-description: Collaboratively design new projects or scoped features in existing systems, including new API endpoints. Interview Alex, create or iterate on conversational technical proposals, record significant accepted choices, and plan testable implementation slices. Continue using this workflow for follow-up design revisions and, when requested, selected-slice implementation or GitHub issue publication. Reuse existing project docs and conventions; a new project-wide design doc is not required. Do not use for every code edit, routine README work, or standalone code review; planning does not authorize implementation or issue creation.
+description: Collaboratively design new projects or scoped features in existing systems, including new API endpoints. Interview the user, create or iterate on conversational technical proposals, record significant accepted choices, and plan testable implementation slices. Continue using this workflow for follow-up design revisions and, when requested, selected-slice implementation or GitHub issue publication. Reuse existing project docs and conventions; a new project-wide design doc is not required. Do not use for every code edit, routine README work, or standalone code review; planning does not authorize implementation or issue creation.
 ---
 
 # Design workflow

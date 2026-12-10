@@ -1,6 +1,6 @@
 ---
 name: bash-conventions
-description: Apply Alex's Bash conventions when implementing, refactoring, reviewing, or debugging shell scripts and sourced Bash helpers, including strict mode, DEBUG tracing, main/function organization, ShellCheck, and shfmt. Prefer Bash and Linux for new scripts; respect existing project targets and shell requirements. Do not migrate interactive functions to scripts when they must affect the caller's shell.
+description: Apply the user's Bash conventions when implementing, refactoring, reviewing, or debugging shell scripts and sourced Bash helpers, including strict mode, DEBUG tracing, main/function organization, ShellCheck, and shfmt. Prefer Bash and Linux for new scripts; respect existing project targets and shell requirements. Do not migrate interactive functions to scripts when they must affect the caller's shell.
 ---
 
 # Bash conventions

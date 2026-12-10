@@ -1,4 +1,4 @@
-# Alex's Bash conventions
+# Bash conventions
 
 Accepted personal defaults. Apply them where the project has not made a
 different choice; avoid unrelated rewrites to make existing code match them.

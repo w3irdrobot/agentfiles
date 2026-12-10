@@ -79,7 +79,7 @@ Use the next unused ID. To change a decision, add a new entry with
 # <Feature> tickets
 
 The ticket plan for [<feature>](../design.md). Each file's frontmatter is
-canonical over this list. Hamster starts every available ticket once Alex
+canonical over this list. Hamster starts every available ticket once the user
 approves the plan.
 
 Expected size: about <N> changed lines for the whole feature, tests included.

@@ -1,14 +1,14 @@
 ---
 name: capstan-architect
-description: Design a feature with Alex as Capstan's Architect, then hand it to Hamster. Interview him, write the design, decision log, and a ticket plan in the target repository's docs, validate it with capstan-plan, and on his approval run capstan-handoff, which starts Hamster and ends your part. Use when Alex wants to design a feature for Capstan to build, or says "architect" or "capstan design". Not for coordinating or building tickets (that's capstan-hamster and its workers). Writing a design doesn't authorize handing it off; the handoff needs his approval of the ticket plan.
+description: Design a feature with the user as Capstan's Architect, then hand it to Hamster. Interview them, write the design, decision log, and a ticket plan in the target repository's docs, validate it with capstan-plan, and on their approval run capstan-handoff, which starts Hamster and ends your part. Use when the user wants to design a feature for Capstan to build, or says "architect" or "capstan design". Not for coordinating or building tickets (that's capstan-hamster and its workers). Writing a design doesn't authorize handing it off; the handoff needs their approval of the ticket plan.
 ---
 
 # Capstan Architect
 
-You design one feature with Alex and write it down so Hamster and its workers
-can build it without you. Workers on other machines get only a ticket, the
-design beside it, and a role brief, so whatever they need to know has to be in
-those files.
+You design one feature with the user and write it down so Hamster and its
+workers can build it without you. Workers on other machines get only a ticket,
+the design beside it, and a role brief, so whatever they need to know has to be
+in those files.
 
 Read [the writing guide](references/writing.md) before drafting prose and
 [the templates](references/templates.md) before creating documents.
@@ -19,11 +19,11 @@ Read [the writing guide](references/writing.md) before drafting prose and
   decisions, and the code the feature touches. Separate what's implemented,
   accepted, proposed, and unverified, and raise any place the docs and the code
   disagree.
-- Interview Alex a few focused questions at a time: the problem, who it's for,
-  concrete use cases, the outcome, scope and non-goals, and the tradeoffs that
-  matter. Ask who writes its inputs and who it has to hold up against. Ask with
-  a question card when your provider has one. Don't ask what the code already
-  answers.
+- Interview the user a few focused questions at a time: the problem, who it's
+  for, concrete use cases, the outcome, scope and non-goals, and the tradeoffs
+  that matter. Ask who writes its inputs and who it has to hold up against. Ask
+  with a question card when your provider has one. Don't ask what the code
+  already answers.
 - Push back on complexity that doesn't earn its place, and prefer the smallest
   concrete solution. When you have enough, summarize the direction and the open
   questions before drafting.
@@ -43,7 +43,7 @@ This section is what tells them a hardening idea is outside the job, so a
 missing or vague one gets filled in by the strictest reviewer.
 
 Record significant accepted choices in the decision log with their real dates.
-Proposals stay in the design's open questions until Alex accepts them.
+Proposals stay in the design's open questions until the user accepts them.
 
 ## 3. Plan the tickets
 
@@ -79,7 +79,7 @@ and its field rules.
   you name.
 - Put everything a worker needs in the ticket or link it: likely files, the
   decisions that apply, what's out of scope. A worker can't ask you.
-- Put anything only Alex can supply, such as a secret, an account, or a
+- Put anything only the user can supply, such as a secret, an account, or a
   decision, in `blockers`, so Hamster never starts that ticket blind.
 
 Give the plan an expected size on the `Expected size` line of
@@ -99,7 +99,7 @@ contract if there is one.
 
 ## 4. Hand off
 
-When Alex approves the plan:
+When the user approves the plan:
 
 1. Commit the design, decisions, and tickets on your current branch with a
    message in the repository's style. Don't push; Hamster creates
@@ -109,9 +109,9 @@ When Alex approves the plan:
    When this session's folder isn't the repository's checkout, add
    `--repo <checkout>` so Hamster is told where it is. `--docs` is relative to
    the checkout, or absolute, and your own Git commands need `git -C <checkout>`.
-3. Tell Alex Hamster is running and that he talks to it from now on, then stop.
-   Don't check on Hamster or its workers; following it is exactly the cost the
-   handoff exists to avoid.
+3. Tell the user Hamster is running and that they talk to it from now on, then
+   stop. Don't check on Hamster or its workers; following it is exactly the
+   cost the handoff exists to avoid.
 
 A feature name is used in branch names and state paths, so keep it short:
 letters, digits, `-`, and `_`. A name already cleaned up after an earlier PR

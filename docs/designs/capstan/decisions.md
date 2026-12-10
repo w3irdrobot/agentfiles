@@ -3,7 +3,7 @@
 Significant accepted choices for [Capstan](design.md). Proposals stay in the
 design's open questions until accepted.
 
-These were all agreed with Alex in the design conversation that was handed off to
+These were all agreed with me in the design conversation that was handed off to
 this workspace on 2026-12-03. The exact day of each agreement wasn't carried over,
 so they're dated "by 2026-12-03". The **Why** lines summarize the reasoning
 as it was handed off; correct any that misstate it.
@@ -59,10 +59,10 @@ hand.
 Accepted: by 2026-12-03
 
 **Choice:** Over Tailscale, `agent-node` runs the Architect and Hamster and is
-also a Linux worker. Alex's devices talk only to it. Other workers register on it
+also a Linux worker. My devices talk only to it. Other workers register on it
 with `paseo host add --meta ...`, via `capstan-host-add`.
 
-**Why:** One place holds state, locks, and the merge checkout, and Alex has one
+**Why:** One place holds state, locks, and the merge checkout, and I have one
 thing to connect to from a laptop or phone.
 
 **Tradeoff:** `agent-node` is a single point of failure for coordination, and its
@@ -79,20 +79,20 @@ waiting and with `notifyOnFinish=false`, then immediately runs
 **Why:** The Architect's job ends at an approved plan. If it keeps tracking
 Hamster it wakes and spends tokens for the whole feature.
 
-**Tradeoff:** Nothing reports Hamster's progress back to the Architect; Alex
-follows Hamster directly. Depends on Paseo behavior that ticket 001 must verify.
+**Tradeoff:** Nothing reports Hamster's progress back to the Architect; I
+follow Hamster directly. Depends on Paseo behavior that ticket 001 must verify.
 
 ## D-006 — Hamster runs unblocked tickets on its own
 
 Accepted: by 2026-12-03
 
 **Choice:** By default Hamster starts every available ticket in parallel without
-asking. Alex can micro-manage at any time. Hamster interrupts Alex only for
+asking. I can micro-manage at any time. Hamster interrupts me only for
 blockers, a ticket failing its third QA round, anything needing a secret, and
 outward-facing steps such as opening a PR or deploying.
 
 **Why:** `program-pm` needs a go-ahead per slice. Approving the ticket plan
-should be enough to start it, and Alex can still step in.
+should be enough to start it, and I can still step in.
 
 **Tradeoff:** Work starts without a per-ticket check-in, so a bad plan burns more
 compute before anyone notices.
@@ -105,9 +105,9 @@ Accepted: by 2026-12-03
 branch. Workers build on `wip/<feature>/<ticket>`, run implement, deslop, and QA
 on the same node, and push. Capstan may push `wip/<feature>/*` and
 `feat/<feature>` on private and public repos without asking. Secrets are never
-committed; if one is needed, work stops and Hamster brings it to Alex. A pre-push
+committed; if one is needed, work stops and Hamster brings it to me. A pre-push
 guard blocks likely secrets (see D-018 and D-019 for how). Opening PRs and deploying
-still need Alex.
+still need me.
 
 **Why:** Pushing is how remote workers hand off and how cross-OS QA gets the
 branch. Asking each time would stall the fleet; the guard and the no-secrets rule
@@ -126,7 +126,7 @@ the ticket sets `preserve_commits: true`, pushes, deletes the remote `wip/`
 branch, and returns JSON: `merged`, or `conflict` after `git merge --abort`.
 
 **Why:** One enforced path means the gates can't be skipped and conflicts are
-handled in one place. One commit per ticket gives Alex a history that reads like
+handled in one place. One commit per ticket gives me a history that reads like
 the ticket plan.
 
 **Tradeoff:** Merges serialize through one node and one lock.
@@ -166,7 +166,7 @@ runner's Paseo workspace to fix and push, then rerun QA. A fresh Final Reviewer
 reviews `feat/<feature>` cold, on a model family other than the one that did
 most of the tickets.
 
-**Why:** macOS breakage used to surface on Alex's machine. Testing the pushed
+**Why:** macOS breakage used to surface on my machine. Testing the pushed
 branch tests what a reviewer sees, and fixing where the failure reproduces skips
 a cold rebuild. Independent review has caught blockers in-team review passed.
 
@@ -183,7 +183,7 @@ Hamster, against the host's `max_heavy` tag. It prefers general Linux nodes and
 keeps one slot free on scarce hosts such as the Mac for jobs that need that OS.
 A file lock at `~/.local/state/capstan/dispatch.lock` serializes dispatch across
 Hamsters. `capstan-host-add` probes a node over SSH, confirms `max_heavy`,
-`reserve_for`, and `checkout_root` with Alex, and registers it.
+`reserve_for`, and `checkout_root` with me, and registers it.
 
 **Why:** Paseo already knows what's running, so a separate ledger would only
 drift. The node's heavy-build limit is a convention, not a semaphore; this makes
@@ -202,7 +202,7 @@ with the host's installed providers, enforces cross-family diversity, and omits
 
 | Role | Models |
 | --- | --- |
-| Architect | `claude/claude-fable-5-2`, `antigravity/gemini-4-neon`, or whatever strong model Alex opens |
+| Architect | `claude/claude-fable-5-2`, `antigravity/gemini-4-neon`, or whatever strong model I open |
 | Hamster | `claude/claude-opus-5-5` (medium), `claude/claude-sonnet-5-5`, `codex/gpt-6.2-sol` |
 | Implementer and Fixer | `claude/claude-opus-5-5`, `codex/gpt-6.2-sol`, `antigravity/gemini-4-neon`, `maple/ergo`, `maple/inkling-2-small`, `maple/glm-5-3` |
 | Deslop | `claude/claude-sonnet-5-5`, `codex/gpt-6-luna`, `maple/ergo`, `maple/glm-5-3-flash`, `maple/deepseek-v4-1-flash`, `maple/inkling-2-small` |
@@ -215,7 +215,7 @@ with the host's installed providers, enforces cross-family diversity, and omits
 **Why:** Different families catch different mistakes, and cheap models are good
 enough for a focused deslop pass.
 
-**Tradeoff:** Hamster has no Gemini option for now; Alex chose `gpt-6.2-sol`
+**Tradeoff:** Hamster has no Gemini option for now; I chose `gpt-6.2-sol`
 over checking `6.1-sol` pricing on 2026-12-03.
 
 ## D-013 — Repo workspace setup when present, plain worktrees otherwise
@@ -384,7 +384,7 @@ with the daemon's version. The TypeScript stays limited to Paseo I/O.
 
 ## D-022 — Feature checks run as stand-in tickets
 
-Accepted: 2026-12-04, proposed by the Capstan lead and confirmed by Alex.
+Accepted: 2026-12-04, proposed by the Capstan lead and confirmed by me.
 
 **Choice:** Cross-OS QA and the final review are dispatched under reserved IDs
 (`qa-linux`, `qa-macos`, `final-review`, with `-2` and so on for reruns) that
@@ -405,7 +405,7 @@ cleanup.
 
 ## D-023 — Hamster's own commits on feat/<feature>
 
-Accepted: 2026-12-04, proposed by the Capstan lead and confirmed by Alex.
+Accepted: 2026-12-04, proposed by the Capstan lead and confirmed by me.
 
 Amends: [D-008](#d-008--hamster-is-the-only-writer-to-featfeature)
 
@@ -420,11 +420,11 @@ must be on `feat/<feature>` before the first dispatch. Committing every status
 change would put a commit between every ticket merge.
 
 **Tradeoff:** Two writes skip the deslop and QA gates; they only touch the
-design docs, which Alex reviews with the PR.
+design docs, which I review with the PR.
 
 ## D-024 — Small fix rounds carry Deslop's pass
 
-Accepted: 2026-12-04, by Alex.
+Accepted: 2026-12-04, by me.
 
 Amends: [D-009](#d-009--same-node-and-worktree-for-a-tickets-whole-pipeline)
 
@@ -441,7 +441,7 @@ in the ticket's state.
 ancestry and the recorded pass keeps 004's guarantee: nothing pushed after QA
 merges without QA, and a carry can't skip work Deslop never saw on the branch.
 
-**Considered:** A fresh Deslop every round, proposed first; Alex chose the
+**Considered:** A fresh Deslop every round, proposed first; I chose the
 cheaper carry.
 
 **Tradeoff:** Whether a round is small is Hamster's judgment, and a carried
@@ -449,14 +449,14 @@ round's lines get QA's readability check but not Deslop's.
 
 ## D-025 — Push access is asked per host and repo
 
-Accepted: 2026-12-04, by Alex.
+Accepted: 2026-12-04, by me.
 
 **Choice:** When `capstan-dispatch` first places a ticket, it asks the
 chosen host whether its Git credentials can push to the repo, with a dry-run
 push of an unused ref. A host that can't push doesn't get tickets. A
 Cross-OS QA runner can still run there, since it never pushes. Its placement
 records the answer, and dispatch then refuses a Fixer or Deslop on that check,
-so Hamster brings an OS-specific failure there to Alex.
+so Hamster brings an OS-specific failure there to me.
 
 **Why:** The Mac mini's token is scoped to MaplePrivacyLabs by design, so it
 can push Maple branches but not `w3irdrobot/agentfiles` ones. Asking Git
@@ -465,11 +465,11 @@ owners would drift from the real token.
 
 **Tradeoff:** One extra Paseo terminal per placement, and a cloned checkout on
 the host before the check. A macOS-only failure in a repo the Mac can't push
-to needs Alex instead of an in-place Fixer.
+to needs me instead of an in-place Fixer.
 
 ## D-026 — Cleanup treats ignored files as build output, except secrets
 
-Accepted: 2026-12-04, by Alex.
+Accepted: 2026-12-04, by me.
 
 **Choice:** `capstan-cleanup` removes a worktree whose only extra files are
 ignored ones, unless they match the global gitignore's patterns, such as
@@ -488,21 +488,21 @@ build directories, or having cleanup only report worktrees.
 
 ## D-027 — Hamster runs unattended
 
-Accepted: 2026-12-04, by Alex.
+Accepted: 2026-12-04, by me.
 
 **Choice:** `capstan-handoff` starts Hamster in the model pool's unattended
 mode for its provider, as dispatch does for workers.
 
 **Why:** Hamster runs `capstan-dispatch`, `capstan-gate`, `capstan-merge`, and
-Git commands all day. Approving each would put Alex back to babysitting.
+Git commands all day. Approving each would put me back to babysitting.
 
 **Tradeoff:** Capstan's scripts and the skill's rules are Hamster's only
-gates. Opening a PR and deploying still go to Alex by the skill, not by a
+gates. Opening a PR and deploying still go to me by the skill, not by a
 permission prompt.
 
 ## D-028 — Tickets are deleted once their feature merges
 
-Accepted: 2026-12-04, by Alex.
+Accepted: 2026-12-04, by me.
 
 Superseded by: [D-032](#d-032--tickets-are-retired-before-the-pull-request)
 
@@ -522,7 +522,7 @@ the PR, and the follow-up change is one more PR per feature.
 
 ## D-029 — Plain worktrees for every repo; node setup in `node.md`
 
-Accepted: 2026-12-04, by Alex.
+Accepted: 2026-12-04, by me.
 
 Superseded by: [D-031](#d-031--per-repo-workspace-hooks-in-node-config)
 
@@ -567,7 +567,7 @@ the readability pass cheaper on tickets that need it.
 
 ## D-031 — Per-repo workspace hooks in node config
 
-Accepted: 2026-12-08, by Alex.
+Accepted: 2026-12-08, by me.
 
 Supersedes [D-029](#d-029--plain-worktrees-for-every-repo-node-setup-in-nodemd).
 
@@ -612,7 +612,7 @@ can do for a listed repo is pinned to it until hooks can run on other hosts.
 
 ## D-032 — Tickets are retired before the pull request
 
-Accepted: _Alex to confirm the date._
+Accepted: _date not yet confirmed._
 
 **Choice:** After final review passes, Hamster retires the tickets in the
 last commit on the feature branch before the PR. Move open gaps into the
@@ -624,7 +624,7 @@ design, or in the PR body if it names none. Ticket statuses stay uncommitted
 during the build. Put ticket Results and check evidence in the PR body.
 
 **Why:** The feature PR leaves the default branch free of finished build
-tickets and carries the evidence for Alex's review in one place.
+tickets and carries the evidence for my review in one place.
 
 **Tradeoff:** Readers use the PR and feature branch history for the build
 record. Hamster saves the draft and review evidence in local state before

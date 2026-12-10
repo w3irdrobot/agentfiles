@@ -1,4 +1,4 @@
-# Alex's Rust conventions
+# Rust conventions
 
 Accepted personal defaults, captured 2026-10-07. Apply them where the project has
 not made a different choice. These are judgment-based preferences, not reasons

@@ -231,7 +231,7 @@ def hamster_prompt(feature, repo, docs, starts_in_repo):
     prompt = (
         f"You are Hamster, Capstan's coordinator for the feature `{feature}` in the "
         f"repository checked out at {repo}. Its design and tickets are in {docs}. "
-        "Load the capstan-hamster skill and follow it. Alex talks to you directly "
+        "Load the capstan-hamster skill and follow it. The user talks to you directly "
         "from here on."
     )
     if not starts_in_repo:
@@ -276,7 +276,7 @@ def handoff(argv):
         prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo)
 
     # Hamster runs unattended like its workers; Capstan's scripts and the
-    # skill's rules are its gates, and the PR and deploys still go to Alex.
+    # skill's rules are its gates, and the PR and deploys still go to the user.
     provider = args.provider.split("/", 1)[0]
     unattended = fleet.load_model_pool().get("unattended", {}).get(provider, {})
     # The helper's SDK client isn't an agent, so Hamster starts with no parent:
@@ -612,7 +612,7 @@ def dispatch_worker(argv):
             if args.role in dispatch.PUSHING_ROLES and placement.get("can_push") is False:
                 raise fleet.FleetError(
                     f"{placement['host']} can't push to {key}, so a {args.role} there "
-                    f"couldn't hand its work back; bring {ticket.id}'s failure to Alex")
+                    f"couldn't hand its work back; bring {ticket.id}'s failure to the user")
             check_placed_host(placement, ticket.os, workload == hosts.HEAVY_WORKLOAD, branch)
             choice = pick(placement["host"])
         else:

@@ -1,6 +1,6 @@
 ---
 name: de-slop
-description: Hold code, tests, docs, and commit history to the standard of something a human maintainer would be glad to read, merge, and own. Load when implementing or reviewing code that Alex or an outside maintainer will read, when briefing an implementer or reviewer sub-agent, or when asked to polish, clean up, or "de-slop" a branch. It covers readability and craftsmanship, not correctness or security review, and it does not replace the project's own formatter, linter, or language conventions.
+description: Hold code, tests, docs, and commit history to the standard of something a human maintainer would be glad to read, merge, and own. Load when implementing or reviewing code that the user or an outside maintainer will read, when briefing an implementer or reviewer sub-agent, or when asked to polish, clean up, or "de-slop" a branch. It covers readability and craftsmanship, not correctness or security review, and it does not replace the project's own formatter, linter, or language conventions.
 ---
 
 # De-slop
@@ -9,7 +9,7 @@ Code that passes its tests can still read like a machine wrote it: dense
 one-liners, positional flags, pasted expressions, magic values, tests generated
 by loops, and "fixed in round 2" commits. Reviews aimed at correctness and
 security do not catch this, and reviewer agents are generous about it. The cost
-shows up later as a whole extra polish pass, or as Alex rejecting work two
+shows up later as a whole extra polish pass, or as the user rejecting work two
 reviewers had passed.
 
 The standard is a question: would a maintainer who has never seen this change be
@@ -40,8 +40,8 @@ choose. Write new files in the cleanest version of the same idiom.
   or how the change came to be. Add one where the code does something deliberate
   that looks like a mistake.
 - Flag a hand-rolled parser or similar custom machinery for a decision before
-  building it. Alex is wary of them; prefer the smallest thing that does the job
-  with a library the project already trusts.
+  building it. The user is wary of them; prefer the smallest thing that does
+  the job with a library the project already trusts.
 
 The difference in practice:
 
@@ -114,5 +114,5 @@ Add these to the plan for any slice or task that produces code:
 - [ ] Anything bound for an upstream project is on its own branch with none of
       our plumbing in it.
 
-Agent reviews are not the final gate for readability. Get code in front of Alex
-early and in small pieces instead of after several review rounds.
+Agent reviews are not the final gate for readability. Get code in front of the
+user early and in small pieces instead of after several review rounds.

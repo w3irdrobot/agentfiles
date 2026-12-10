@@ -1,6 +1,6 @@
 ---
 name: upstream-contribution
-description: Prepare work for a project someone else maintains. Read its contribution rules, AI policy, PR template, and DCO/CLA requirements first, write the constraints into the plan, and shape the branch to fit them. Load before starting any fork, patch, issue, or pull request aimed at an outside project, and when briefing sub-agents for that work. Not for changes to Alex's own repositories or his team's. It does not authorize pushing, opening issues or pull requests, or replying to maintainers.
+description: Prepare work for a project someone else maintains. Read its contribution rules, AI policy, PR template, and DCO/CLA requirements first, write the constraints into the plan, and shape the branch to fit them. Load before starting any fork, patch, issue, or pull request aimed at an outside project, and when briefing sub-agents for that work. Not for changes to the user's own repositories or their team's. It does not authorize pushing, opening issues or pull requests, or replying to maintainers.
 ---
 
 # Upstream contribution
@@ -31,16 +31,17 @@ Turn the rules into concrete constraints for whoever builds the change, and put
 them in every sub-agent brief. The ones that come up most:
 
 - **AI disclosure.** If the project asks for it, the contribution says so.
-- **A human owns it.** Alex must understand the change, be able to explain every
-  choice, and do the talking. He handles all maintainer conversation himself.
-  Whether an agent may draft issue or pull request text depends on the project's
-  policy; where it forbids AI-written explanations, leave that text to him.
+- **A human owns it.** The user must understand the change, be able to explain
+  every choice, and do the talking. They handle all maintainer conversation
+  themselves. Whether an agent may draft issue or pull request text depends on
+  the project's policy; where it forbids AI-written explanations, leave that
+  text to them.
 - **Issue first** for anything larger than a tiny fix, when the project expects
-  it. The issue is Alex's to open.
+  it. The issue is the user's to open.
 - **Size limits.** Split to fit the project's limit. Plan the split up front.
 - **Tests with every change**, in the project's own style.
 - **Sign-off.** Agents never add `Signed-off-by` or otherwise certify a DCO or
-  CLA. Only the human contributor can. Leave that line for Alex.
+  CLA. Only the human contributor can. Leave that line for the user.
 
 When a rule and the planned work conflict, stop and raise it. Do not shape the
 work to slip past the rule.
@@ -59,6 +60,6 @@ work to slip past the rule.
 ## 4. Stop at the gate
 
 Pushing to a public fork, opening an issue or pull request, commenting, and
-anything else a maintainer will see are Alex's decisions each time. Prepare the
-branch locally, report what is ready and which project rules it was checked
-against, and wait.
+anything else a maintainer will see are the user's decisions each time. Prepare
+the branch locally, report what is ready and which project rules it was
+checked against, and wait.
