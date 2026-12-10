@@ -629,3 +629,86 @@ tickets and carries the evidence for Alex's review in one place.
 **Tradeoff:** Readers use the PR and feature branch history for the build
 record. Hamster saves the draft and review evidence in local state before
 deleting the tickets so it can resume close-out.
+
+## D-033 — A design says who it trusts, and reviews hold to it
+
+Accepted: 2026-12-09
+
+**Choice:** Every design has a "Boundaries and trust" section: what the
+feature leaves out, who writes its inputs, who it trusts, and who it has to
+hold up against. Ticket QA and the Final Reviewer ask who would supply an
+input before calling it a finding, and report a weakness against someone the
+design trusts as a note. A requirement the design never set reaches a ticket
+only after I accept it into the design or decision log.
+
+**Why:** Keel's design never said who the execution user was to root. The
+first final review assumed the strictest answer, ticket 015 wrote it in as an
+outcome, and every later reviewer read that ticket and reviewed against it.
+The same gap let QA spend three rounds hardening `keel-check` against hostile
+fleet files that only I write.
+
+**Tradeoff:** A reviewer will now pass something a stricter reading would
+catch. If the section is wrong, the fix is to change the section, which takes
+me and not a worker.
+
+## D-034 — Plans reach the real thing before they widen
+
+Accepted: 2026-12-09
+
+**Choice:** When a feature's main path runs through something workers can't
+reach, such as a cloud account, hardware, or an interactive login, the first
+tickets build the thinnest path through it. Every ticket that builds on that
+path carries a blocker naming my live trial of those tickets. Hamster asks for
+the trial as soon as they merge and clears the blocker on my word. If I decide
+to build without a trial, that is a recorded decision and the plan covers only
+what the first real run needs.
+
+**Why:** Keel put two providers, adoption, and ten roles on the branch in 31
+hours, about 17,600 lines, before any of it had booted a machine. With nothing
+real to run, checking turned into tests and reviewers turned to hypotheticals.
+The review of the finished pull request still found a likely reboot bug on the
+basic path.
+
+**Tradeoff:** The build stops and waits for me partway through, which is the
+cost Capstan exists to avoid. A trial also needs the accounts and hardware to
+exist before the plan is done.
+
+## D-035 — Final review fails only on broken promises, and runs twice
+
+Accepted: 2026-12-09
+
+**Choice:** The Final Reviewer fails a feature only for a broken acceptance
+criterion or design promise, lost data, a leaked secret, or a path the design
+describes that doesn't work. Everything else is a note. On a failure, Hamster
+recommends fix, record, or drop for each finding, and the fix ticket carries
+only what I chose to fix. A second review gets the first report and my
+decisions, checks the fixes and what they touched, and is the last unless I
+ask for another. If it fails too, shipping with the gaps recorded is one of
+the choices.
+
+**Why:** Keel went through five final reviews, and the four that failed came
+inside one day. Each reviewer started cold with no bar and no memory of the
+last, any finding failed the whole feature, and nits rode along in the fix
+tickets. Review 3's top finding was widened by
+review 2's fix, and review 4 found a regression from review 3's.
+
+**Tradeoff:** The second review isn't cold, so it can miss what a fresh read
+would find. A feature can ship with a known failure if I choose that.
+
+## D-036 — Plans carry a size estimate and Hamster watches it
+
+Accepted: 2026-12-09
+
+**Choice:** The Architect puts an expected size on the plan: changed lines for
+the whole feature, tests included. Hamster records
+`git diff --shortstat origin/<default>...origin/feat/<feature>` after every
+merge. When the branch passes twice the estimate, it lets running workers
+finish, starts nothing new, and asks me whether to carry on, trim, or stop.
+The final size goes in the PR body.
+
+**Why:** No role owned the total. Hamster is told not to read diffs, Deslop
+can't cut scope, QA only adds, and the Architect leaves at handoff, so Keel
+reached 22,000 lines without anyone being asked.
+
+**Tradeoff:** Line counts are a crude measure and the estimate is a guess, so
+a good feature will sometimes trip it. It costs one question when that happens.

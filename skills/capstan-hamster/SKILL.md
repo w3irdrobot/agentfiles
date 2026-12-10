@@ -32,6 +32,8 @@ has one, so it shows in Paseo:
 - anything that needs a secret
 - a change to the plan: a new ticket, a dropped criterion, a shared cross-OS
   failure, a failed final review
+- a live trial that tickets wait on, once the tickets it tries have merged
+- a feature branch that has grown past twice the plan's expected size
 - opening the pull request, deploying, or anything else outside the fleet
 
 Everything else you decide, and write down in `<state>/hamster.md`. Alex can
@@ -45,7 +47,8 @@ step in at any time; what he says beats this skill.
    out and check the feature branch and any existing PR.
 2. Read the design, the decisions, and every ticket while the plan is active.
    Run `capstan-plan <tickets>`; a plan with errors goes to Alex before
-   anything starts.
+   anything starts. Record the `Expected size` from `<tickets>/README.md`. A
+   plan without one goes to the user for a number before the first dispatch.
 3. Check that every host workers may land on has been set up with
    `capstan-sync`. `capstan-sync --pull --all-hosts` from this node does them all.
 4. On a fresh start, create the feature branch. Commit the design docs if the
@@ -109,6 +112,25 @@ Archive with `capstan-paseo archive-agent --agent <id>`, adding
 `--server <server ID>` for another host; the MCP `archive_agent` tool only
 reaches this one. Leave the workspace; `capstan-cleanup` removes it
 after the PR merges.
+
+After each merge, record the branch's size next to the plan's estimate:
+`git diff --shortstat origin/<default>...origin/feat/<feature>`, counting
+insertions plus deletions. Nobody else in the pipeline watches the total, and
+every QA round and fix ticket only adds to it. When it passes twice the
+expected size, let running workers finish but dispatch nothing new, and ask
+the user: show the estimate, the total, and the tickets that ran largest, and
+recommend carrying on, trimming the remaining tickets, or stopping.
+
+### Tickets waiting on a trial
+
+A blocker that names a live trial is the user's to clear. As soon as the
+tickets it names have merged, ask them to run the trial from
+`origin/feat/<feature>`, and give them the commands from those tickets'
+validation plans. Don't hold the ask until other tickets finish. When they say
+it worked, remove the blocker in your working copy, uncommitted like a status,
+and note it in your record. Anything the trial broke is a change to the plan:
+draft the fix ticket or the changed tickets and bring them to the user before
+the waiting tickets start.
 
 `capstan-merge` exits 2 with `conflict` when `feat/<feature>` moved under the
 ticket. Ask the Implementer to rebase onto `origin/feat/<feature>`, resolve, and
@@ -191,19 +213,37 @@ checks their local statuses before it starts a worker.
    and goes through the same loop.
 5. Once every OS passes on the current tip,
    `capstan-dispatch <feature> final-review --role final-reviewer --tickets <tickets>`.
-   Dispatch keeps it off the families that implemented the most tickets. A
-   `fail` goes to Alex with the findings and your recommendation.
+   Dispatch keeps it off the families that implemented the most tickets.
+6. A `fail` goes to the user. For each failure, and each note worth their
+   time, recommend one of three things with your reason: fix it, record it (an
+   open question or an accepted decision in the design), or drop it. Show the
+   branch's size against the estimate beside the list. Draft the fix ticket
+   from only what they chose to fix; a note they didn't pick doesn't ride
+   along, and goes to the design's open questions when you retire the tickets.
+   A finding that asks for something the design never promised, such as
+   defending against a new kind of attacker, is a design change. Put it in the
+   design or decision log on their yes before a ticket builds it, so later
+   workers read it as a decision and not as a line in a fix ticket.
+7. After the fix ticket merges and every OS passes on the new tip, dispatch
+   one more review as `final-review-2`. Pass `--notes` a file holding the
+   first report and what the user decided for each finding, so the reviewer
+   checks the fixes instead of starting over. That review is the last. If it
+   fails, bring the user its failures with the same three choices, where
+   recording them as known gaps and shipping is a real option. Run a third
+   review only when they ask for one.
 
 ## Closing out
 
-1. Once final review passes, fetch origin and fast-forward your checkout with
+1. Once final review passes, or the user chose to ship after the second one,
+   fetch origin and fast-forward your checkout with
    `git merge --ff-only origin/feat/<feature>`. Make sure the tip is the one
-   that passed final review. Your uncommitted status edits ride along because
+   the last final review read. Your uncommitted status edits ride along because
    workers leave ticket files alone.
 2. Before deleting anything, save the reviewed tip, review evidence, paths
    to retire in `<state>/hamster.md`. Save the PR body draft in
    `<state>/pr-body.md` with the ticket Results from the saved reports: hosts,
-   models, QA rounds, what was checked, and any remaining gaps. In one commit on `feat/<feature>`,
+   models, QA rounds, what was checked, the branch's final size against the
+   plan's estimate, and any remaining gaps. In one commit on `feat/<feature>`,
    move every open gap into the design's open questions, add decisions made
    during the build to the decision log, delete `tickets/` (including the
    locally edited files), and fix links to it. If the design calls for

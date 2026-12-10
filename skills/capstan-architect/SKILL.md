@@ -21,8 +21,9 @@ Read [the writing guide](references/writing.md) before drafting prose and
   disagree.
 - Interview Alex a few focused questions at a time: the problem, who it's for,
   concrete use cases, the outcome, scope and non-goals, and the tradeoffs that
-  matter. Ask with a question card when your provider has one. Don't ask what
-  the code already answers.
+  matter. Ask who writes its inputs and who it has to hold up against. Ask with
+  a question card when your provider has one. Don't ask what the code already
+  answers.
 - Push back on complexity that doesn't earn its place, and prefer the smallest
   concrete solution. When you have enough, summarize the direction and the open
   questions before drafting.
@@ -35,6 +36,12 @@ it when there are choices worth recording. Keep the design a readable story:
 the problem, what using it looks like, the approach, tradeoffs, open questions.
 Link existing contracts instead of copying them.
 
+Write the design's "Boundaries and trust" section from what the user told you:
+what the feature leaves out, whose input it takes as honest, and who it
+defends against. Reviewers come to the work cold and assume things were missed.
+This section is what tells them a hardening idea is outside the job, so a
+missing or vague one gets filled in by the strictest reviewer.
+
 Record significant accepted choices in the decision log with their real dates.
 Proposals stay in the design's open questions until Alex accepts them.
 
@@ -46,6 +53,18 @@ and its field rules.
 
 - Each ticket delivers a small observable outcome end to end, with tests. Avoid
   layer-only tickets, scaffolding milestones, and a giant first ticket.
+- Reach the real thing before the plan widens. When the feature's main path
+  runs through something workers can't reach, such as a cloud account,
+  hardware, or an interactive login, make the first tickets the thinnest path
+  through it. Give every ticket that builds on that path a blocker naming the
+  user's live trial of those tickets. Workers build the thin path, the user
+  runs it, and the rest starts from what the trial found. If the user decides
+  to build without a trial, record that in the decision log and plan only what
+  the first real run needs. The rest goes in the design as later work, not in
+  tickets.
+- Each rule a ticket sets, such as an input to reject, gets tests and a QA
+  agent looking for ways around it. Write the rules the design needs, and none
+  that defend against someone the design trusts.
 - Make independent tickets independent: Hamster runs every available ticket in
   parallel on different machines, so a hidden dependency becomes a merge
   conflict. Two tickets that edit the same files should depend on each other.
@@ -62,6 +81,12 @@ and its field rules.
   decisions that apply, what's out of scope. A worker can't ask you.
 - Put anything only Alex can supply, such as a secret, an account, or a
   decision, in `blockers`, so Hamster never starts that ticket blind.
+
+Give the plan an expected size on the `Expected size` line of
+`tickets/README.md`: a rough count of changed lines for the whole feature,
+tests included. Hamster measures the branch against it after every merge and
+asks the user when it passes twice that, so estimate honestly instead of low,
+and tell the user the number when you show them the plan.
 
 Run `capstan-plan <ticket directory>` until it reports no errors, and check
 that the tickets it lists as available are the ones you expect to start first.

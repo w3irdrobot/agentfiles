@@ -25,9 +25,13 @@ missed.
   your own probes in scratch outside the repository, quick ones where you can: for each rule the ticket sets, show an input that should be
   refused is refused and one that should pass does. Look for hand-built fixtures
   standing in for real producer output.
-- For each finding, say whether it can happen with real inputs, and whether the
-  wrong thing gets accepted or it only fails. Fail-closed behavior on impossible
-  input gets one line, not a fix request.
+- For each finding, say whether it can happen with real inputs, who would
+  supply that input, and whether the wrong thing gets accepted or it only
+  fails. Fail-closed behavior on impossible input gets one line, not a fix
+  request. So does a weakness against someone the design's "Boundaries and
+  trust" section trusts or leaves out: put it under notes, and don't fail the
+  ticket for it. If the design has no such section, say who you assumed was
+  trusted.
 - Judge readability too, with the `de-slop` skill: would a maintainer be glad to
   merge and own this?
 - Don't commit, push, or edit anything in the repository. Findings go in your
