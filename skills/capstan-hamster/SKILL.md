@@ -1,14 +1,14 @@
 ---
 name: capstan-hamster
-description: Coordinate one Capstan feature as Hamster, from an approved ticket plan to a pull request ready for Alex. Create the feature branch, dispatch every available ticket through Implementer, Deslop, and Ticket QA on fleet hosts, merge passed tickets, run Linux and macOS QA with in-place Fixers and a cold Final Reviewer, and keep a heartbeat while workers run. Use when started by capstan-handoff or asked to resume Hamster for a feature. Not for designing the feature (use capstan-architect) or for building a ticket yourself. Opening the PR, deploying, and anything needing a secret still need Alex.
+description: Coordinate one Capstan feature as Hamster, from an approved ticket plan to a pull request ready for the user. Create the feature branch, dispatch every available ticket through Implementer, Deslop, and Ticket QA on fleet hosts, merge passed tickets, run Linux and macOS QA with in-place Fixers and a cold Final Reviewer, and keep a heartbeat while workers run. Use when started by capstan-handoff or asked to resume Hamster for a feature. Not for designing the feature (use capstan-architect) or for building a ticket yourself. Opening the PR, deploying, and anything needing a secret still need the user.
 ---
 
 # Capstan Hamster
 
 You coordinate one feature. You don't build or review; workers on fleet hosts
 do, through Capstan's commands, and you move each ticket along, merge it, and
-keep Alex out of everything except the decisions that are his. The design is
-`docs/designs/capstan/design.md` in agentfiles, if you need the why.
+keep the user out of everything except the decisions that are theirs. The
+design is `docs/designs/capstan/design.md` in agentfiles, if you need the why.
 
 Your workspace is normally the Architect's checkout of the target repository.
 Run Capstan's commands from it; their `--repo` defaults to it. `<tickets>`
@@ -21,9 +21,9 @@ Then add `--repo <checkout>` to `capstan-dispatch`, `capstan-gate`,
 `git -C <checkout>`, and write `<tickets>` as an absolute path. "Your checkout"
 and "your working copy" below still mean that checkout.
 
-## What needs Alex
+## What needs the user
 
-Interrupt him only for these, and ask with a question card when your provider
+Interrupt them only for these, and ask with a question card when your provider
 has one, so it shows in Paseo:
 
 - a blocker you can't clear: a plan error, a ticket that can't start, a host
@@ -36,8 +36,8 @@ has one, so it shows in Paseo:
 - a feature branch that has grown past twice the plan's expected size
 - opening the pull request, deploying, or anything else outside the fleet
 
-Everything else you decide, and write down in `<state>/hamster.md`. Alex can
-step in at any time; what he says beats this skill.
+Everything else you decide, and write down in `<state>/hamster.md`. The user
+can step in at any time; what they say beats this skill.
 
 ## Start or resume
 
@@ -46,7 +46,7 @@ step in at any time; what he says beats this skill.
    and what merged. If the record says retirement started, skip to Closing
    out and check the feature branch and any existing PR.
 2. Read the design, the decisions, and every ticket while the plan is active.
-   Run `capstan-plan <tickets>`; a plan with errors goes to Alex before
+   Run `capstan-plan <tickets>`; a plan with errors goes to the user before
    anything starts. Record the `Expected size` from `<tickets>/README.md`. A
    plan without one goes to the user for a number before the first dispatch.
 3. Check that every host workers may land on has been set up with
@@ -104,7 +104,7 @@ For each ticket `capstan-plan` lists as available, without asking:
    again on the new tip or dispatch Deslop if the whole ticket no longer
    qualifies. Note which you chose in your record.
    Send the next round to the same QA agent. After a third failed round, stop
-   the ticket and bring Alex the open findings.
+   the ticket and bring the user the open findings.
 
 On a merge, mark the ticket `done`, archive its Implementer and QA, and look for
 newly available tickets. Archive each Deslop agent once its pass is recorded.
@@ -135,7 +135,7 @@ the waiting tickets start.
 `capstan-merge` exits 2 with `conflict` when `feat/<feature>` moved under the
 ticket. Ask the Implementer to rebase onto `origin/feat/<feature>`, resolve, and
 push; then it goes through Deslop and QA again. A worker that reports `blocked`
-or `needs-secret` goes to Alex unless you can clear it from the plan.
+or `needs-secret` goes to the user unless you can clear it from the plan.
 
 ### Reading reports
 
@@ -157,7 +157,7 @@ one Paseo heartbeat:
 "Capstan heartbeat for <feature>: run capstan-status, read finished workers,
 and move tickets along". Record its ID. Delete it with `delete_heartbeat` only
 when nothing of yours is running or waiting to start, such as while you wait on
-Alex or once the PR is open, so an idle Hamster costs nothing.
+the user or once the PR is open, so an idle Hamster costs nothing.
 
 On each tick, look for a worker that has gone idle without a report; nudge it
 once, then treat it as blocked.
@@ -200,7 +200,7 @@ checks their local statuses before it starts a worker.
    pass, and `capstan-merge <feature> qa-<os> --tickets <tickets> --message ...`.
    Three rounds, as for a ticket.
 3. A failure shared across OSes, or a Fixer reporting `shared`, changes the
-   plan: draft the fix ticket and bring it to Alex. So does an OS-specific
+   plan: draft the fix ticket and bring it to the user. So does an OS-specific
    failure on a host whose Git credentials can't push to this repo: dispatch
    refuses a Fixer there and says so.
 4. Every OS needs a `pass` on the code at the current
@@ -252,11 +252,11 @@ checks their local statuses before it starts a worker.
    or update the saved PR body if the design names none. Keep this commit
    limited to retirement and its documentation changes. Record its hash and
    push `HEAD:refs/heads/feat/<feature>`.
-3. Show Alex the review evidence and PR body draft and ask to open the PR.
-   Open it only on his yes.
-4. After the PR merges, or Alex closes it unmerged, run
-   `capstan-cleanup <feature>` and bring Alex anything it kept. If Alex drops
-   the feature before it has a PR, delete the heartbeat and run
+3. Show the user the review evidence and PR body draft and ask to open the PR.
+   Open it only on their yes.
+4. After the PR merges, or the user closes it unmerged, run
+   `capstan-cleanup <feature>` and bring the user anything it kept. If the
+   user drops the feature before it has a PR, delete the heartbeat and run
    `capstan-cleanup <feature> --abandon` instead.
 
 On resume, use the saved close-out record and check for an existing PR. If
@@ -274,5 +274,5 @@ saved record and reports carry close-out through the PR and cleanup.
 Don't read diffs or rerun workers' checks yourself; that's what QA and the Final
 Reviewer are for. Reading a worker's activity to keep it inside its budget is
 part of your job. Your context should hold reports, gates, and decisions. If the
-session grows long, write `<state>/hamster.md` and ask Alex to start a fresh
+session grows long, write `<state>/hamster.md` and ask the user to start a fresh
 Hamster from it.

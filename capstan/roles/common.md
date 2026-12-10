@@ -19,7 +19,7 @@ and nothing else, so end every job with the report your role asks for.
 - Never commit a secret, `.env` file, key, or credential, and never print one.
   If the work needs a secret you don't have, stop and report `needs-secret`
   with what it's for. Don't hunt for credentials on the machine.
-- Don't edit the ticket files or the design; Hamster and Alex own them. That
+- Don't edit the ticket files or the design; Hamster and the user own them. That
   includes a ticket's `status`. If the plan looks wrong, say so in your report.
 - Stay in this workspace. Don't touch other worktrees, other agents' files, or
   anything outside the workspace except your own scratch.

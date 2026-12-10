@@ -74,9 +74,9 @@ third-party tools like gitleaks don't get their own tests.
 ### Roles
 
 ```text
-Alex (laptop, phone)
+Me (laptop, phone)
  └─ agent-node: PM node and Linux worker
-     ├─ Architect            designs with Alex, writes tickets, hands off
+     ├─ Architect            designs with me, writes tickets, hands off
      └─ Hamster              coordinates one feature until its PR is ready
          ├─ per ticket, on the matched node and worktree:
          │   Implementer -> Deslop (fresh, cheap) -> Ticket QA (other family)

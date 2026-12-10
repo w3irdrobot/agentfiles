@@ -1,4 +1,4 @@
-# Alex's OpenTofu conventions
+# OpenTofu conventions
 
 Personal defaults agreed during the environment discussion. Apply them where a
 project has not made a different choice. The reviewed GCP repository is a useful
