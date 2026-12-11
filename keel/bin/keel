@@ -1,0 +1,292 @@
+#!/usr/bin/env bash
+# keel: create, reach, and destroy Keel nodes with the OpenTofu and jq pinned in
+# the agentfiles flake. Every subcommand takes a fleet directory, an OpenTofu
+# root in the private fleet repository.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+TOOLS="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
+TOFU="$TOOLS/bin/tofu"
+JQ="$TOOLS/bin/jq"
+IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
+
+# Filled in by parse_args.
+fleet=""
+node=""
+ssh_user=""
+bootstrap_ssh=false
+ssh_cidr=""
+parsed_count=0
+
+usage() {
+	cat <<'EOF'
+Usage: keel <command> [arguments]
+
+Commands:
+  init <fleet> [-- <tofu args>]       Run tofu init in the fleet directory.
+  plan <fleet> [ssh option] [-- <tofu args>]
+                                      Run tofu plan.
+  apply <fleet> [ssh option] [-- <tofu args>]
+                                      Run tofu apply.
+  destroy <fleet> [-- <tofu args>]    Run tofu destroy.
+  output <fleet> [-- <tofu args>]     Run tofu output.
+  ssh <fleet> <node> [--user <user>] [-- <ssh args>]
+                                      SSH to a node's public IP as its
+                                      execution user, or as --user.
+  version                             Print the pinned tofu and jq versions.
+  help, --help, -h                    Show this help.
+
+SSH options for plan and apply (pick at most one; port 22 stays closed without):
+  --bootstrap-ssh    Open port 22 to this machine's current public IPv4 address.
+  --ssh-cidr <cidr>  Open port 22 to <cidr>.
+
+Environment:
+  KEEL_TOOLS   Pinned tools (default: ~/.local/state/keel/tools)
+  KEEL_IP_URL  Public IP lookup for --bootstrap-ssh
+               (default: https://checkip.amazonaws.com)
+  DEBUG=1      Trace every command keel runs.
+
+Examples:
+  keel init fleets/personal
+  keel apply fleets/personal --bootstrap-ssh
+  keel ssh fleets/personal builder-1 --user root
+  keel destroy fleets/personal
+EOF
+}
+
+die() {
+	printf 'keel: %s\n' "$1" >&2
+	exit 1
+}
+
+usage_error() {
+	die "$1; see keel --help"
+}
+
+# ~/.local/bin/keel links to keel/bin/keel; following the link finds the
+# checkout that holds the flake.
+agentfiles_root() {
+	local script bin_dir
+	script="$(readlink -f "${BASH_SOURCE[0]}")"
+	bin_dir="$(dirname "$script")"
+	dirname "$(dirname "$bin_dir")"
+}
+
+require_tools() {
+	if [[ -x "$TOFU" && -x "$JQ" ]]; then
+		return
+	fi
+	printf 'keel: tools missing at %s; build them with:\n' "$TOOLS" >&2
+	printf '  nix build %q --out-link %q\n' "$(agentfiles_root)#keel-tools" "$TOOLS" >&2
+	exit 1
+}
+
+# Reads the fleet, the node for ssh, and the options the command allows.
+# Everything after "--" is left for the caller, which shifts parsed_count away.
+parse_args() {
+	local command="$1"
+	shift
+	local total=$#
+
+	while (($# > 0)); do
+		case "$1" in
+		--)
+			shift
+			break
+			;;
+		-h | --help)
+			usage
+			exit 0
+			;;
+		--bootstrap-ssh)
+			require_option_for "$command" "$1" plan apply
+			bootstrap_ssh=true
+			;;
+		--ssh-cidr)
+			require_option_for "$command" "$1" plan apply
+			require_value "$@"
+			ssh_cidr="$2"
+			shift
+			;;
+		--user)
+			require_option_for "$command" "$1" ssh
+			require_value "$@"
+			ssh_user="$2"
+			shift
+			;;
+		-*)
+			usage_error "unknown option for keel $command: $1"
+			;;
+		*)
+			set_positional "$command" "$1"
+			;;
+		esac
+		shift
+	done
+
+	parsed_count=$((total - $#))
+
+	if [[ -z "$fleet" ]]; then
+		usage_error "keel $command needs a fleet directory"
+	fi
+	if [[ "$command" == "ssh" && -z "$node" ]]; then
+		usage_error "keel ssh needs a node name"
+	fi
+	if [[ "$bootstrap_ssh" == true && -n "$ssh_cidr" ]]; then
+		usage_error "pass --bootstrap-ssh or --ssh-cidr, not both"
+	fi
+}
+
+require_option_for() {
+	local command="$1" option="$2"
+	shift 2
+	local allowed
+	for allowed in "$@"; do
+		if [[ "$command" == "$allowed" ]]; then
+			return
+		fi
+	done
+	usage_error "keel $command doesn't take $option"
+}
+
+require_value() {
+	local option="$1"
+	if (($# < 2)) || [[ -z "$2" ]]; then
+		usage_error "$option needs a value"
+	fi
+}
+
+set_positional() {
+	local command="$1" argument="$2"
+	if [[ -z "$fleet" ]]; then
+		fleet="$argument"
+	elif [[ "$command" == "ssh" && -z "$node" ]]; then
+		node="$argument"
+	else
+		usage_error "unexpected argument for keel $command: $argument"
+	fi
+}
+
+trim() {
+	local text="$1"
+	local leading="${text%%[![:space:]]*}"
+	text="${text#"$leading"}"
+	local trailing="${text##*[![:space:]]}"
+	printf '%s' "${text%"$trailing"}"
+}
+
+is_ipv4() {
+	local octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+	local pattern="^$octet\\.$octet\\.$octet\\.$octet\$"
+	[[ "$1" =~ $pattern ]]
+}
+
+public_ipv4() {
+	local response address
+	if ! response="$(curl -fsS "$IP_URL")"; then
+		die "couldn't look up this machine's public IP from $IP_URL"
+	fi
+	address="$(trim "$response")"
+	if ! is_ipv4 "$address"; then
+		die "$IP_URL returned '$address', not an IPv4 address"
+	fi
+	printf '%s' "$address"
+}
+
+# The fleet's aws-network module opens port 22 only when this variable is set.
+export_bootstrap_cidr() {
+	local address
+	if [[ "$bootstrap_ssh" == true ]]; then
+		address="$(public_ipv4)"
+		export TF_VAR_bootstrap_ssh_cidr="$address/32"
+	elif [[ -n "$ssh_cidr" ]]; then
+		export TF_VAR_bootstrap_ssh_cidr="$ssh_cidr"
+	fi
+}
+
+run_tofu() {
+	local command="$1"
+	shift
+	parse_args "$command" "$@"
+	shift "$parsed_count"
+	export_bootstrap_cidr
+	exec "$TOFU" "-chdir=$fleet" "$command" "$@"
+}
+
+node_field() {
+	local nodes="$1" field="$2"
+	# $node and $field are jq variables, bound with --arg.
+	# shellcheck disable=SC2016
+	"$JQ" -r --arg node "$node" --arg field "$field" '.[$node][$field] // empty' <<<"$nodes"
+}
+
+ssh_to_node() {
+	parse_args ssh "$@"
+	shift "$parsed_count"
+
+	local nodes has_node public_ip user
+	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	# $node is a jq variable, bound with --arg.
+	# shellcheck disable=SC2016
+	has_node="$("$JQ" --arg node "$node" 'has($node)' <<<"$nodes")"
+	if [[ "$has_node" != true ]]; then
+		die "no node named $node in $fleet"
+	fi
+
+	public_ip="$(node_field "$nodes" public_ip)"
+	if [[ -z "$public_ip" ]]; then
+		die "node $node in $fleet has no public_ip"
+	fi
+
+	user="$ssh_user"
+	if [[ -z "$user" ]]; then
+		user="$(node_field "$nodes" exec_user)"
+	fi
+	if [[ -z "$user" ]]; then
+		die "node $node in $fleet has no exec_user; pass --user"
+	fi
+
+	exec ssh "$user@$public_ip" "$@"
+}
+
+print_versions() {
+	if (($# > 0)); then
+		usage_error "keel version takes no arguments"
+	fi
+	"$TOFU" version
+	"$JQ" --version
+}
+
+main() {
+	if (($# == 0)); then
+		usage >&2
+		exit 1
+	fi
+
+	local command="$1"
+	shift
+	case "$command" in
+	help | --help | -h)
+		usage
+		return
+		;;
+	init | plan | apply | destroy | output | ssh | version) ;;
+	*)
+		usage_error "unknown command: $command"
+		;;
+	esac
+
+	require_tools
+	case "$command" in
+	version) print_versions "$@" ;;
+	ssh) ssh_to_node "$@" ;;
+	*) run_tofu "$command" "$@" ;;
+	esac
+}
+
+main "$@"

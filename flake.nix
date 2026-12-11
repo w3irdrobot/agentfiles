@@ -1,5 +1,5 @@
 {
-  description = "Pinned tools for Capstan, the agent harness in agentfiles";
+  description = "Pinned tools for Capstan and Keel in agentfiles";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
 
@@ -67,10 +67,22 @@
             (capstanPnpm pkgs)
           ];
         };
+
+      # What the keel CLI runs, kept out of the workstation's own profile.
+      keelTools =
+        pkgs:
+        pkgs.buildEnv {
+          name = "keel-tools";
+          paths = [
+            pkgs.opentofu
+            pkgs.jq
+          ];
+        };
     in
     {
       packages = forEachSystem (pkgs: {
         capstan-tools = capstanTools pkgs;
+        keel-tools = keelTools pkgs;
         default = capstanTools pkgs;
       });
 

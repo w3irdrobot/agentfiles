@@ -20,6 +20,8 @@ INSTRUCTIONS = ROOT / "instructions/AGENTS.md"
 GIT_IGNORE = ROOT / "git/ignore"
 CAPSTAN_BIN = ROOT / "capstan/bin"
 CAPSTAN_PASEO = ROOT / "capstan/paseo"
+KEEL_BIN = ROOT / "keel/bin"
+KEEL_COMMAND = KEEL_BIN / "keel"
 TOOLS = ("maple", "codex", "claude", "opencode", "antigravity")
 INSTRUCTION_PATHS = {
     "codex": ".codex/AGENTS.md",
@@ -47,7 +49,7 @@ def skill_directories(home, tools):
     return directories
 
 
-def links(home, tools=("maple",), capstan=False):
+def links(home, tools=("maple",), capstan=False, keel=False):
     if not tools or len(set(tools)) != len(tools) or any(tool not in TOOLS for tool in tools):
         raise ValueError("Select unique tools from: " + ", ".join(TOOLS))
     names = sorted(path.name for path in SKILLS.iterdir()
@@ -72,6 +74,8 @@ def links(home, tools=("maple",), capstan=False):
             if command.name != CAPSTAN_SHIM:
                 result.append((home / ".local/bin" / command.name, command))
         result.append((home / ".local/bin" / SYNC_COMMAND, Path(__file__).resolve()))
+    if keel:
+        result.append((home / ".local/bin" / KEEL_COMMAND.name, KEEL_COMMAND))
     return result
 
 
@@ -129,12 +133,14 @@ def check_environment(home, tools):
                              f"{excludes.stderr.strip()}")
 
 
-def remove_stale_links(home, tools, capstan, plan, dry_run):
+def remove_stale_links(home, tools, capstan, keel, plan, dry_run):
     """Remove links into this checkout that aren't part of the current plan."""
     planned = {destination for destination, _ in plan}
     scopes = [(directory, SKILLS, "*") for directory in skill_directories(home, tools)]
     if capstan:
         scopes.append((home / ".local/bin", CAPSTAN_BIN, "capstan-*"))
+    if keel:
+        scopes.append((home / ".local/bin", KEEL_BIN, "keel*"))
     for directory, source_root, pattern in scopes:
         if not directory.is_dir() or directory.is_symlink():
             continue
@@ -151,9 +157,9 @@ def remove_stale_links(home, tools, capstan, plan, dry_run):
                 print(f"Removed stale link: {destination}")
 
 
-def link_all(home, tools, capstan=False, dry_run=False):
+def link_all(home, tools, capstan=False, keel=False, dry_run=False):
     check_environment(home, tools)
-    plan = links(home, tools, capstan)
+    plan = links(home, tools, capstan, keel)
     preflight(home, plan)
     for destination, source in plan:
         if destination.exists() and destination.resolve() == source.resolve():
@@ -166,7 +172,7 @@ def link_all(home, tools, capstan=False, dry_run=False):
             destination.symlink_to(os.path.relpath(source, destination.parent),
                                    target_is_directory=source.is_dir())
             print(f"Linked: {destination} -> {source}")
-    remove_stale_links(home, tools, capstan, plan, dry_run)
+    remove_stale_links(home, tools, capstan, keel, plan, dry_run)
 
 
 def linked_tools(home):
@@ -330,10 +336,13 @@ def main():
                         help="comma-separated selection: " + ",".join(TOOLS))
     parser.add_argument("--capstan", action="store_true",
                         help="also link Capstan's commands into ~/.local/bin")
+    parser.add_argument("--keel", action="store_true",
+                        help="also link the keel command into ~/.local/bin")
     args = parser.parse_args()
     home = args.home.expanduser().resolve()
     try:
-        link_all(home, tuple(args.tools.split(",")), args.capstan, args.dry_run)
+        link_all(home, tuple(args.tools.split(",")), capstan=args.capstan, keel=args.keel,
+                 dry_run=args.dry_run)
     except (OSError, ValueError, RuntimeError) as error:
         print(f"agentfiles: {error}", file=sys.stderr)
         return 1
