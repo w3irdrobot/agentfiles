@@ -1,0 +1,25 @@
+#cloud-config
+ssh_pwauth: false
+disable_root: false
+allow_public_ssh_keys: false
+
+users:
+  - name: root
+    lock_passwd: true
+    ssh_authorized_keys: ${jsonencode(ssh_public_keys)}
+  - name: ${jsonencode(exec_user)}
+    sudo: false
+    lock_passwd: true
+    shell: /bin/bash
+    ssh_authorized_keys: ${jsonencode(ssh_public_keys)}
+
+write_files:
+  - path: /etc/ssh/sshd_config.d/10-keel.conf
+    permissions: '0644'
+    content: |
+      AuthenticationMethods publickey
+      PermitRootLogin prohibit-password
+
+runcmd:
+  - [chmod, '0700', /root/.ssh, /home/${exec_user}/.ssh]
+  - [chmod, '0600', /root/.ssh/authorized_keys, /home/${exec_user}/.ssh/authorized_keys]
