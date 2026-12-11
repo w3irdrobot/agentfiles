@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # keel: create, reach, and destroy Keel nodes with the OpenTofu and jq pinned in
-# the agentfiles flake. Every subcommand takes a fleet directory, an OpenTofu
-# root in the private fleet repository.
+# the agentfiles flake. Fleet commands work on the current directory unless
+# --fleet names another OpenTofu root in the private fleet repository.
 set -euo pipefail
 
 if [[ "${DEBUG:-0}" == "1" ]]; then
@@ -19,29 +19,39 @@ node=""
 ssh_user=""
 bootstrap_ssh=false
 ssh_cidr=""
+assume_yes=false
 parsed_count=0
 
 usage() {
 	cat <<'EOF'
-Usage: keel <command> [arguments]
+Usage: keel <command> [options] [-- <tofu or ssh arguments>]
 
 Commands:
-  init <fleet> [-- <tofu args>]       Run tofu init in the fleet directory.
-  plan <fleet> [ssh option] [-- <tofu args>]
-                                      Run tofu plan.
-  apply <fleet> [ssh option] [-- <tofu args>]
-                                      Run tofu apply.
-  destroy <fleet> [-- <tofu args>]    Run tofu destroy.
-  output <fleet> [-- <tofu args>]     Run tofu output.
-  ssh <fleet> <node> [--user <user>] [-- <ssh args>]
+  init [--fleet <dir>] [-- <tofu args>]
+                                      Run tofu init in the fleet directory.
+  plan [--fleet <dir>] [ssh option] [-- <tofu args>]
+                                      Run tofu plan and save it to tfplan.
+  apply [--fleet <dir>] [-- <tofu args>]
+                                      Apply the fleet's saved tfplan.
+  destroy [--fleet <dir>] [--yes] [-- <tofu args>]
+                                      Run tofu destroy.
+  output [--fleet <dir>] [-- <tofu args>]
+                                      Run tofu output.
+  ssh [--fleet <dir>] <node> [--user <user>] [-- <ssh args>]
                                       SSH to a node's public IP as its
                                       execution user, or as --user.
   version                             Print the pinned tofu and jq versions.
   help, --help, -h                    Show this help.
 
-SSH options for plan and apply (pick at most one; port 22 stays closed without):
+Fleet option for every command:
+  --fleet <dir>      Work on <dir> instead of the current directory.
+
+SSH options for plan (pick at most one; port 22 stays closed without):
   --bootstrap-ssh    Open port 22 to this machine's current public IPv4 address.
   --ssh-cidr <cidr>  Open port 22 to <cidr>.
+
+Destroy option:
+  -y, --yes          Pass -auto-approve to tofu destroy.
 
 Environment:
   KEEL_TOOLS   Pinned tools (default: ~/.local/state/keel/tools)
@@ -50,10 +60,12 @@ Environment:
   DEBUG=1      Trace every command keel runs.
 
 Examples:
-  keel init fleets/personal
-  keel apply fleets/personal --bootstrap-ssh
-  keel ssh fleets/personal builder-1 --user root
-  keel destroy fleets/personal
+  keel init
+  keel plan --bootstrap-ssh
+  keel apply
+  keel ssh builder-1 --user root
+  keel destroy --yes
+  keel plan --fleet ~/projects/fleets/personal --bootstrap-ssh
 EOF
 }
 
@@ -97,15 +109,26 @@ parse_args() {
 			shift
 			break
 			;;
+		--fleet)
+			require_value "$@"
+			fleet="$2"
+			shift
+			;;
 		--bootstrap-ssh)
-			require_option_for "$command" "$1" plan apply
+			reject_apply_ssh_option "$command" "$1"
+			require_option_for "$command" "$1" plan
 			bootstrap_ssh=true
 			;;
 		--ssh-cidr)
-			require_option_for "$command" "$1" plan apply
+			reject_apply_ssh_option "$command" "$1"
+			require_option_for "$command" "$1" plan
 			require_value "$@"
 			ssh_cidr="$2"
 			shift
+			;;
+		--yes | -y)
+			require_option_for "$command" "$1" destroy
+			assume_yes=true
 			;;
 		--user)
 			require_option_for "$command" "$1" ssh
@@ -126,7 +149,7 @@ parse_args() {
 	parsed_count=$((total - $#))
 
 	if [[ -z "$fleet" ]]; then
-		usage_error "keel $command needs a fleet directory"
+		fleet="."
 	fi
 	if [[ "$command" == "ssh" && -z "$node" ]]; then
 		usage_error "keel ssh needs a node name"
@@ -148,6 +171,14 @@ require_option_for() {
 	usage_error "keel $command doesn't take $option"
 }
 
+# The saved plan carries the SSH CIDR into apply, so only plan takes these.
+reject_apply_ssh_option() {
+	local command="$1" option="$2"
+	if [[ "$command" == "apply" ]]; then
+		usage_error "keel apply doesn't take $option; pass it to keel plan"
+	fi
+}
+
 require_value() {
 	local option="$1"
 	if (($# < 2)) || [[ -z "$2" ]]; then
@@ -157,9 +188,7 @@ require_value() {
 
 set_positional() {
 	local command="$1" argument="$2"
-	if [[ -z "$fleet" ]]; then
-		fleet="$argument"
-	elif [[ "$command" == "ssh" && -z "$node" ]]; then
+	if [[ "$command" == "ssh" && -z "$node" ]]; then
 		node="$argument"
 	else
 		usage_error "unexpected argument for keel $command: $argument"
@@ -203,12 +232,35 @@ export_bootstrap_cidr() {
 	fi
 }
 
+require_saved_plan() {
+	local plan_file="$fleet/tfplan"
+	if [[ ! -f "$plan_file" ]]; then
+		die "no saved plan at $plan_file; run keel plan first"
+	fi
+}
+
 run_tofu() {
 	local command="$1"
 	shift
 	parse_args "$command" "$@"
 	shift "$parsed_count"
 	export_bootstrap_cidr
+
+	case "$command" in
+	plan)
+		set -- -out=tfplan "$@"
+		;;
+	apply)
+		require_saved_plan
+		set -- "$@" tfplan
+		;;
+	destroy)
+		if [[ "$assume_yes" == true ]]; then
+			set -- -auto-approve "$@"
+		fi
+		;;
+	esac
+
 	exec "$TOFU" "-chdir=$fleet" "$command" "$@"
 }
 

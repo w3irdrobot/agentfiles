@@ -98,8 +98,9 @@ class KeelTestCase(unittest.TestCase):
         path.chmod(0o755)
 
     def keel(self, *args):
+        # Run from the scratch directory, standing in for a fleet directory.
         return subprocess.run([str(KEEL), *args], env=self.environment,
-                              capture_output=True, text=True)
+                              cwd=self.scratch, capture_output=True, text=True)
 
     def calls(self, command):
         log = self.scratch / "calls.jsonl"
@@ -151,7 +152,7 @@ class HelpTests(KeelTestCase):
                     self.assertIn("Usage: keel", result.stdout)
 
     def test_help_wins_over_arguments_the_command_would_reject(self):
-        result = self.keel("destroy", "fleets/personal", "-auto-approve", "--help")
+        result = self.keel("destroy", "-auto-approve", "--help")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Usage: keel", result.stdout)
@@ -164,7 +165,7 @@ class HelpTests(KeelTestCase):
         self.assertIn("Usage: keel", result.stderr)
 
     def test_an_unknown_command_fails(self):
-        result = self.keel("provision", "fleets/personal")
+        result = self.keel("provision")
 
         self.assert_fails(result, "unknown command: provision")
         self.assertEqual(self.calls("tofu"), [])
@@ -174,7 +175,7 @@ class ToolsTests(KeelTestCase):
     def test_missing_tools_print_the_nix_build_command(self):
         shutil.rmtree(self.tools)
 
-        result = self.keel("init", "fleets/personal")
+        result = self.keel("init")
 
         self.assert_fails(result, f"tools missing at {self.tools}")
         self.assertIn(f"nix build {ROOT}#keel-tools --out-link {self.tools}", result.stderr)
@@ -194,50 +195,112 @@ class ToolsTests(KeelTestCase):
 
 
 class TofuCommandTests(KeelTestCase):
-    def test_each_command_runs_tofu_in_the_fleet_with_the_extra_arguments(self):
+    def test_commands_default_to_the_current_directory(self):
+        for command in ("init", "plan", "destroy", "output"):
+            with self.subTest(command=command):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel(command)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.only_call("tofu")["args"][0], "-chdir=.")
+
+    def test_init_and_output_pass_extra_arguments_to_tofu(self):
+        for command in ("init", "output"):
+            with self.subTest(command=command):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel(command, "--", "-input=false")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.only_call("tofu")["args"],
+                                 ["-chdir=.", command, "-input=false"])
+
+    def test_fleet_option_points_commands_at_another_directory(self):
+        fleet = self.scratch / "fleets/personal"
+        fleet.mkdir(parents=True)
+        (fleet / "tfplan").write_text("saved plan")
+
         for command in ("init", "plan", "apply", "destroy", "output"):
             with self.subTest(command=command):
                 (self.scratch / "calls.jsonl").unlink(missing_ok=True)
 
-                result = self.keel(command, "fleets/personal", "--", "-input=false", "--extra")
+                result = self.keel(command, "--fleet", str(fleet))
 
                 self.assertEqual(result.returncode, 0, result.stderr)
-                tofu = self.only_call("tofu")
-                self.assertEqual(tofu["args"],
-                                 ["-chdir=fleets/personal", command, "-input=false", "--extra"])
+                self.assertEqual(self.only_call("tofu")["args"][0], f"-chdir={fleet}")
+
+    def test_plan_saves_tfplan(self):
+        result = self.keel("plan")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"],
+                         ["-chdir=.", "plan", "-out=tfplan"])
+
+    def test_plan_passes_extra_arguments_after_the_plan_path(self):
+        result = self.keel("plan", "--", "-input=false")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"],
+                         ["-chdir=.", "plan", "-out=tfplan", "-input=false"])
+
+    def test_apply_runs_the_saved_plan(self):
+        (self.scratch / "tfplan").write_text("saved plan")
+
+        result = self.keel("apply")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"], ["-chdir=.", "apply", "tfplan"])
+
+    def test_apply_passes_extra_arguments_before_the_plan(self):
+        (self.scratch / "tfplan").write_text("saved plan")
+
+        result = self.keel("apply", "--", "-input=false")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"],
+                         ["-chdir=.", "apply", "-input=false", "tfplan"])
+
+    def test_apply_without_a_saved_plan_fails_without_running_tofu(self):
+        result = self.keel("apply")
+
+        self.assert_fails(result, "run keel plan first")
+        self.assertEqual(self.calls("tofu"), [])
 
     def test_help_after_the_separator_goes_to_tofu(self):
-        result = self.keel("plan", "fleets/personal", "--", "--help")
+        result = self.keel("plan", "--", "--help")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("Usage: keel", result.stdout)
         self.assertEqual(self.only_call("tofu")["args"],
-                         ["-chdir=fleets/personal", "plan", "--help"])
+                         ["-chdir=.", "plan", "-out=tfplan", "--help"])
 
-    def test_the_fleet_is_required(self):
-        result = self.keel("init")
+    def test_fleet_needs_a_value(self):
+        result = self.keel("plan", "--fleet")
 
-        self.assert_fails(result, "keel init needs a fleet directory")
+        self.assert_fails(result, "--fleet needs a value")
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_a_positional_fleet_argument_is_rejected(self):
+        result = self.keel("plan", "fleets/personal")
+
+        self.assert_fails(result, "unexpected argument for keel plan: fleets/personal")
+        self.assertEqual(self.calls("tofu"), [])
 
     def test_an_argument_outside_the_passthrough_is_rejected(self):
-        result = self.keel("destroy", "fleets/personal", "-auto-approve")
+        result = self.keel("destroy", "-auto-approve")
 
         self.assert_fails(result, "unknown option for keel destroy: -auto-approve")
         self.assertEqual(self.calls("tofu"), [])
 
-    def test_a_second_fleet_is_rejected(self):
-        result = self.keel("init", "fleets/personal", "fleets/work")
-
-        self.assert_fails(result, "unexpected argument for keel init: fleets/work")
-
-    def test_ssh_options_are_rejected_outside_plan_and_apply(self):
-        result = self.keel("init", "fleets/personal", "--bootstrap-ssh")
+    def test_ssh_options_are_rejected_outside_plan(self):
+        result = self.keel("init", "--bootstrap-ssh")
 
         self.assert_fails(result, "keel init doesn't take --bootstrap-ssh")
         self.assertEqual(self.calls("curl"), [])
 
     def test_user_is_only_for_ssh(self):
-        result = self.keel("plan", "fleets/personal", "--user", "root")
+        result = self.keel("plan", "--user", "root")
 
         self.assert_fails(result, "keel plan doesn't take --user")
 
@@ -246,39 +309,40 @@ class BootstrapSshTests(KeelTestCase):
     def test_bootstrap_ssh_opens_port_22_to_this_machines_ip(self):
         (self.scratch / "ip.txt").write_text(" 203.0.113.7\r\n")
 
-        result = self.keel("plan", "fleets/personal", "--bootstrap-ssh")
+        result = self.keel("plan", "--bootstrap-ssh")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.only_call("curl")["args"], ["-fsS", IP_URL])
         self.assertEqual(self.only_call("tofu")["bootstrap_ssh_cidr"], "203.0.113.7/32")
 
-    def test_apply_takes_bootstrap_ssh_too(self):
-        (self.scratch / "ip.txt").write_text("203.0.113.7\n")
+    def test_apply_rejects_bootstrap_ssh(self):
+        result = self.keel("apply", "--bootstrap-ssh")
 
-        result = self.keel("apply", "fleets/personal", "--bootstrap-ssh", "--", "-auto-approve")
+        self.assert_fails(result, "pass it to keel plan")
+        self.assertEqual(self.calls("tofu"), [])
 
-        self.assertEqual(result.returncode, 0, result.stderr)
-        tofu = self.only_call("tofu")
-        self.assertEqual(tofu["args"], ["-chdir=fleets/personal", "apply", "-auto-approve"])
-        self.assertEqual(tofu["bootstrap_ssh_cidr"], "203.0.113.7/32")
+    def test_apply_rejects_ssh_cidr(self):
+        result = self.keel("apply", "--ssh-cidr", "192.0.2.0/24")
+
+        self.assert_fails(result, "pass it to keel plan")
+        self.assertEqual(self.calls("tofu"), [])
 
     def test_ssh_cidr_is_passed_through_as_given(self):
-        result = self.keel("apply", "fleets/personal", "--ssh-cidr", "192.0.2.0/24")
+        result = self.keel("plan", "--ssh-cidr", "192.0.2.0/24")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.only_call("tofu")["bootstrap_ssh_cidr"], "192.0.2.0/24")
         self.assertEqual(self.calls("curl"), [])
 
     def test_without_an_ssh_option_the_cidr_stays_unset(self):
-        result = self.keel("plan", "fleets/personal")
+        result = self.keel("plan")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIsNone(self.only_call("tofu")["bootstrap_ssh_cidr"])
         self.assertEqual(self.calls("curl"), [])
 
     def test_both_ssh_options_together_are_rejected(self):
-        result = self.keel("plan", "fleets/personal", "--bootstrap-ssh",
-                           "--ssh-cidr", "192.0.2.0/24")
+        result = self.keel("plan", "--bootstrap-ssh", "--ssh-cidr", "192.0.2.0/24")
 
         self.assert_fails(result, "pass --bootstrap-ssh or --ssh-cidr, not both")
         self.assertEqual(self.calls("tofu"), [])
@@ -286,7 +350,7 @@ class BootstrapSshTests(KeelTestCase):
     def test_ssh_cidr_needs_a_value(self):
         for args in (["--ssh-cidr"], ["--ssh-cidr", ""]):
             with self.subTest(args=args):
-                result = self.keel("plan", "fleets/personal", *args)
+                result = self.keel("plan", *args)
 
                 self.assert_fails(result, "--ssh-cidr needs a value")
                 self.assertEqual(self.calls("tofu"), [])
@@ -296,16 +360,42 @@ class BootstrapSshTests(KeelTestCase):
             with self.subTest(response=response):
                 (self.scratch / "ip.txt").write_text(response)
 
-                result = self.keel("plan", "fleets/personal", "--bootstrap-ssh")
+                result = self.keel("plan", "--bootstrap-ssh")
 
                 self.assert_fails(result, "not an IPv4 address")
                 self.assertEqual(self.calls("tofu"), [])
 
     def test_a_failed_ip_lookup_stops_the_plan(self):
-        result = self.keel("plan", "fleets/personal", "--bootstrap-ssh")
+        result = self.keel("plan", "--bootstrap-ssh")
 
         self.assert_fails(result, f"couldn't look up this machine's public IP from {IP_URL}")
         self.assertEqual(self.calls("tofu"), [])
+
+
+class DestroyTests(KeelTestCase):
+    def test_yes_adds_auto_approve(self):
+        for flag in ("--yes", "-y"):
+            with self.subTest(flag=flag):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel("destroy", flag)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.only_call("tofu")["args"],
+                                 ["-chdir=.", "destroy", "-auto-approve"])
+
+    def test_plain_destroy_leaves_the_prompt_in_place(self):
+        result = self.keel("destroy")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"], ["-chdir=.", "destroy"])
+
+    def test_yes_combines_with_passthrough_arguments(self):
+        result = self.keel("destroy", "--yes", "--", "-lock=false")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"],
+                         ["-chdir=.", "destroy", "-auto-approve", "-lock=false"])
 
 
 @unittest.skipUnless(REAL_JQ, "keel ssh reads the nodes output with jq; none on PATH")
@@ -318,45 +408,52 @@ class SshTests(KeelTestCase):
         (self.scratch / "nodes.json").write_text(json.dumps(NODES))
 
     def test_ssh_logs_in_as_the_execution_user(self):
-        result = self.keel("ssh", "fleets/personal", "builder-1")
+        result = self.keel("ssh", "builder-1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         tofu = self.only_call("tofu")
-        self.assertEqual(tofu["args"], ["-chdir=fleets/personal", "output", "-json", "nodes"])
+        self.assertEqual(tofu["args"], ["-chdir=.", "output", "-json", "nodes"])
         self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
 
+    def test_fleet_option_points_ssh_at_another_directory(self):
+        result = self.keel("ssh", "builder-1", "--fleet", "fleets/personal")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"],
+                         ["-chdir=fleets/personal", "output", "-json", "nodes"])
+
     def test_user_overrides_the_execution_user(self):
-        result = self.keel("ssh", "fleets/personal", "builder-1", "--user", "root")
+        result = self.keel("ssh", "builder-1", "--user", "root")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.only_call("ssh")["args"], ["root@198.51.100.10"])
 
     def test_arguments_after_the_separator_go_to_ssh(self):
-        result = self.keel("ssh", "fleets/personal", "builder-1", "--", "-A", "uptime")
+        result = self.keel("ssh", "builder-1", "--", "-A", "uptime")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10", "-A", "uptime"])
 
     def test_help_after_the_separator_goes_to_ssh(self):
-        result = self.keel("ssh", "fleets/personal", "builder-1", "--", "-h")
+        result = self.keel("ssh", "builder-1", "--", "-h")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10", "-h"])
 
     def test_an_unknown_node_fails(self):
-        result = self.keel("ssh", "fleets/personal", "builder-9")
+        result = self.keel("ssh", "builder-9")
 
-        self.assert_fails(result, "no node named builder-9 in fleets/personal")
+        self.assert_fails(result, "no node named builder-9 in .")
         self.assertEqual(self.calls("ssh"), [])
 
     def test_a_node_without_a_public_ip_fails(self):
-        result = self.keel("ssh", "fleets/personal", "booting")
+        result = self.keel("ssh", "booting")
 
-        self.assert_fails(result, "node booting in fleets/personal has no public_ip")
+        self.assert_fails(result, "node booting in . has no public_ip")
         self.assertEqual(self.calls("ssh"), [])
 
     def test_a_node_without_an_execution_user_needs_user(self):
-        result = self.keel("ssh", "fleets/personal", "no-user")
+        result = self.keel("ssh", "no-user")
 
         self.assert_fails(result, "has no exec_user; pass --user")
         self.assertEqual(self.calls("ssh"), [])
@@ -364,15 +461,21 @@ class SshTests(KeelTestCase):
     def test_a_fleet_without_a_nodes_output_fails(self):
         (self.scratch / "nodes.json").unlink()
 
-        result = self.keel("ssh", "fleets/personal", "builder-1")
+        result = self.keel("ssh", "builder-1")
 
-        self.assert_fails(result, "couldn't read the nodes output from fleets/personal")
+        self.assert_fails(result, "couldn't read the nodes output from .")
         self.assertEqual(self.calls("ssh"), [])
 
     def test_the_node_is_required(self):
-        result = self.keel("ssh", "fleets/personal")
+        result = self.keel("ssh")
 
         self.assert_fails(result, "keel ssh needs a node name")
+
+    def test_a_second_node_is_rejected(self):
+        result = self.keel("ssh", "builder-1", "builder-2")
+
+        self.assert_fails(result, "unexpected argument for keel ssh: builder-2")
+        self.assertEqual(self.calls("tofu"), [])
 
 
 class ExampleFleetTests(unittest.TestCase):
