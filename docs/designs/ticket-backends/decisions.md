@@ -189,10 +189,12 @@ builds the ones marked *fix*.
 - **Close-out chosen by the handoff prompt's wording (keep, fix).** A unit
   test pins the two sentences `hamster_prompt` emits, so changing them breaks
   a test instead of silently changing which close-out the Hamster skill picks.
-- **Paragraph breaks through Anytype (fix if broken).** Verify live that a
-  decisions doc with several paragraphs survives `doc-set` then `doc`
-  unchanged. If paragraphs merge, fix the read or write side. The duplicated
-  feature title in the Anytype app is cosmetic and stays.
+- **Paragraph breaks through Anytype (fix if broken; superseded by
+  [D-012](#d-012--structured-internal-document-model-across-all-backends) and
+  [D-013](#d-013--native-anytype-v2-blocks-with-fail-closed-reads)).** Verify
+  live that a decisions doc with several paragraphs survives `doc-set` then
+  `doc` unchanged. If paragraphs merge, fix the read or write side. The
+  duplicated feature title in the Anytype app is cosmetic and stays.
 - **Worker PATH for the pre-flight (doc).** A worker host's Paseo daemon must
   have `~/.local/bin` on its PATH so `paseo run` finds `capstan-ticket`;
   without it, dispatch fails closed. No macOS host serves an Anytype repo yet.
@@ -207,4 +209,99 @@ builds the ones marked *fix*.
   atomic, so nothing is lost; designs run around 150 blocks.
 - **Read-only keys on `POST /search` (deferred).** Verified when the first
   worker-only node gets a read-only key; the spec describes search as a read.
+
+## D-012 — Structured internal document model across all backends
+
+Accepted: 2026-12-11, by the user
+Supersedes: D-011 (paragraph-breaks item)
+
+**Choice:** Represent tickets, designs, and decisions with one JSON-serializable
+internal model whose body is a structured `Document` of six typed block kinds
+(`heading` levels 1–4, `paragraph`, `list` with `bullet`/`ordered`/`task`
+styles and nested child blocks, `code` with `language`, `quote`, and `table`).
+`TicketBackend` methods accept and return only this model, never raw Markdown
+or YAML frontmatter. `capstan-ticket` renders text through one one-way Markdown
+renderer, emits model JSON with `--json`, and accepts author input as either a
+strict Markdown subset (parsed by one stdlib + PyYAML parser that rejects
+anything outside the subset) or model JSON (`--format json`), with
+`parse(render(doc)) == doc` as a tested invariant.
+
+**Why:** Passing raw Markdown strings across the backend boundary forced
+`anytype` to impersonate a folder of `.md` files through a lossy Markdown
+export and a ~160-line hand-rolled Markdown rebuilder. Modeling documents as
+typed blocks once in Capstan gives every agent identical output regardless of
+storage and keeps backend adapters focused on native storage mapping without
+adding a new Python dependency unless the strict-subset parser proves
+unworkable.
+
+**Tradeoff:** Authors writing Markdown for `capstan-ticket` must stay within
+the documented six-block subset (no `h5+`, HTML blocks, reference links,
+horizontal rules, or indented code blocks), and maintaining the subset parser
+is our own code.
+
+## D-013 — Native Anytype v2 blocks with fail-closed reads
+
+Accepted: 2026-12-11, by the user
+Supersedes: D-011 (paragraph-breaks item)
+
+**Choice:** Translate Capstan's `Document` blocks one-to-one to and from
+Anytype v2's native `anyblock` JSON (`heading_1`..`heading_4`, `paragraph`,
+`bulleted_list_item`, `numbered_list_item`, `checkbox`, `code`, `quote`,
+`table`), removing all `format=md` reads, `insert_blocks(markdown=...)` writes,
+and the Markdown rebuilder. Body replacement deletes only top-level
+(`indent == 0`) blocks recursively so indented child blocks never cause a 404.
+Reading an Anytype page that contains an unsupported block type or invalid
+indent nesting fails closed with an error naming the object, block ID, and
+block type.
+
+**Why:** Anytype stores pages natively as typed blocks; mapping directly gives
+clean pages in the Anytype app, preserves edits made in the app, cuts out the
+rebuilder and double-GET workaround, and eliminates the wrapped-list-item
+splitting and recursive-delete 404 found in the second final review. Failing
+closed on unknown block types prevents silently dropping content someone added
+in the app.
+
+**Tradeoff:** Dropping an unsupported block (such as an image, bookmark,
+callout, or toggle) onto a Capstan page in the Anytype app blocks Capstan from
+reading that page until the block is removed or explicitly added to the model.
+
+## D-014 — `repo-files` stores strict-subset Markdown
+
+Accepted: 2026-12-11, by the user
+
+**Choice:** Keep `repo-files` storing YAML frontmatter + Markdown for tickets
+and Markdown for `design.md` and `decisions.md`, read and written through the
+shared strict-subset parser and renderer, rather than switching on-disk files
+to JSON.
+
+**Why:** Design and decision docs stay in the target repository after merge and
+are read on GitHub and in PR diffs, where long prose in JSON is painful to
+review. Running `repo-files` through the same parser and renderer guarantees
+exact round-tripping by construction and keeps existing `docs/designs/` layouts
+working without format migration.
+
+**Tradeoff:** In-repo docs read or written through `capstan-ticket` must stay
+inside the strict Markdown subset rather than using arbitrary CommonMark.
+
+## D-015 — Plain block `Document` for decisions and append-only close-out
+
+Accepted: 2026-12-11, by the user
+
+**Choice:** Model both `design` and `decisions` bodies as plain block
+`Document`s (with `DecisionsRecord` keeping `project` and `feature` documents
+separate for `--feature-only`), and add `doc_append` / `capstan-ticket
+doc-append` so close-out appends build decisions and open gaps without reading
+or rewriting existing blocks.
+
+**Why:** Using one `Document` shape for tickets, designs, and decisions avoids
+a second decision-entry parser that would break on freeform human edits in the
+Anytype app, and one `doc-append` operation covers both build decisions
+(`decisions`) and open gaps (`design`). On Anytype it is a single
+`insert_blocks` PATCH with no read-modify-write; on `repo-files` it appends
+cleanly without reformatting untouched paragraphs.
+
+**Tradeoff:** `--json` on `doc decisions` exposes block documents rather than
+parsed `D-NNN` entry objects, and `doc-append` is not idempotent if blindly
+retried, so Hamster records completed appends in `<state>/hamster.md` before
+resuming.
 
