@@ -1,6 +1,0 @@
-{
- "etag": "etag-fixture",
- "id": "ticket-001",
- "markdown": "# First ticket   \nFirst body.   \n",
- "type": "capstan_ticket"
-}

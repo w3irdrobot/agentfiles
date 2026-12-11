@@ -8,7 +8,6 @@ Types hold a Space's projects, features, decisions, and tickets (D-004);
 
 import json
 from pathlib import Path
-import re
 import shlex
 import time
 import urllib.error
@@ -52,6 +51,20 @@ PREFLIGHT_DEADLINE_SECONDS = 15
 PREFLIGHT_INTERVAL_SECONDS = 3.0
 PAGE_SIZE = 100
 HTTP_TIMEOUT_SECONDS = 30
+# Anytype v2 caps each `insert_blocks` operation at 256 blocks.
+MAX_INSERT_BLOCKS = 256
+
+HEADING_TYPES = {
+    "heading_1": 1,
+    "heading_2": 2,
+    "heading_3": 3,
+}
+LIST_ITEM_STYLES = {
+    "bulleted_list_item": "bullet",
+    "numbered_list_item": "ordered",
+    "checkbox": "task",
+}
+STYLE_TO_ANYTYPE_LIST = {style: kind for kind, style in LIST_ITEM_STYLES.items()}
 
 # `key`, display name, format, and (for selects) the options they need.
 PROPERTY_SPECS = (
@@ -120,156 +133,256 @@ def bool_property(properties, key):
     return bool(value)
 
 
-FENCE_START = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
-ORDERED_ITEM = re.compile(r"^\s*\d+[.)]\s+")
-BULLET_ITEM = re.compile(r"^\s*[-+*]\s+")
-QUOTE_LINE = re.compile(r"^\s*>")
-HEADING_LINE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
-# Blocks that join into one run when Anytype exports them back to back.
-GROUPED_KINDS = ("bullet_list", "numbered_list", "quote")
-
-
-def line_kind(line):
-    # A bullet list followed by a numbered one (or back) is two lists, and
-    # Anytype doesn't export the blank line that separated them.
-    if ORDERED_ITEM.match(line):
-        return "numbered_list"
-    if BULLET_ITEM.match(line):
-        return "bullet_list"
-    if QUOTE_LINE.match(line):
-        return "quote"
-    if HEADING_LINE.match(line):
-        return "heading"
-    return "paragraph"
-
-
-def is_closing_fence(found, fence):
-    """Whether `found` closes the open `(character, length)` fence."""
-    marker = found.group(2)
-    return (marker[0] == fence[0]
-            and len(marker) >= fence[1]
-            and not found.group(3).strip())
-
-
-def code_languages(blocks):
-    """The language of each `code` block, in document order ('' when unset)."""
-    return [block.get("language") or "" for block in blocks
-            if block.get("type") == "code"]
-
-
 def sorted_docs(docs):
     """Decisions docs in the order the combined read prints them."""
     return sorted(docs, key=lambda row: (row.get("name") or "", row["id"]))
 
 
-def export_chunks(lines):
-    """Anytype's padded export as `(kind, lines)` blocks.
+class _ItemNode:
+    __slots__ = ("text", "checked", "children")
 
-    Anytype ends every block with a hard-break-padded line and drops the blank
-    lines between paragraphs. Lines inside a paragraph or a fenced code block
-    keep their own newlines, so a padded line is a block boundary.
-    """
-    chunks = []
-    current, kind = [], None
-    fence = None
-
-    def flush():
-        nonlocal current, kind
-        if current:
-            chunks.append((kind, current))
-            current, kind = [], None
-
-    for line in lines:
-        if fence is not None:
-            current.append(line)
-            found = FENCE_START.match(line)
-            if found and is_closing_fence(found, fence):
-                flush()
-                fence = None
-            continue
-        found = FENCE_START.match(line)
-        if found:
-            flush()
-            fence = (found.group(2)[0], len(found.group(2)))
-            current, kind = [line], "code"
-            continue
-        if not line.strip():
-            flush()
-            if chunks and chunks[-1][0] != "blank":
-                chunks.append(("blank", []))
-            continue
-        padded = line.endswith("  ")
-        content = line.rstrip(" ")
-        if not current:
-            current, kind = [content], line_kind(content)
-        else:
-            current.append(content)
-        if padded:
-            flush()
-    flush()
-    return chunks
+    def __init__(self, text, checked):
+        self.text = text
+        self.checked = checked
+        self.children = []
 
 
-def render_chunks(chunks):
-    """Markdown with blank lines between blocks and list/quote items together."""
-    rendered = []
-    index = 0
-    while index < len(chunks):
-        kind, lines = chunks[index]
-        if kind == "blank":
-            index += 1
-            continue
-        if kind in GROUPED_KINDS:
-            grouped = list(lines)
-            index += 1
-            while index < len(chunks) and chunks[index][0] == kind:
-                grouped.extend(chunks[index][1])
-                index += 1
-            rendered.append("\n".join(grouped))
-            continue
-        rendered.append("\n".join(lines))
-        index += 1
-    if not rendered:
+class _ListNode:
+    __slots__ = ("style", "items")
+
+    def __init__(self, style, item):
+        self.style = style
+        self.items = [item]
+
+
+def _block_error(object_id, block_id, block_type, detail):
+    label = f"Anytype object {object_id}" if object_id else "Anytype object"
+    ident = block_id if block_id else "<unknown>"
+    kind = block_type if isinstance(block_type, str) and block_type else "<unknown>"
+    return BackendError(f"{label} block {ident} ({kind}): {detail}")
+
+
+def _block_text(block):
+    value = block.get("text")
+    if value is None:
         return ""
-    return "\n\n".join(rendered) + "\n"
+    if not isinstance(value, str):
+        raise document.DocumentError("block text must be a string")
+    return value
 
 
-def restore_code_languages(markdown, languages):
-    """Put the language back on fenced code blocks Anytype exports bare."""
-    if not languages:
-        return markdown
-    lines = markdown.split("\n")
-    code_index = 0
-    fence = None
-    for position, line in enumerate(lines):
-        found = FENCE_START.match(line)
-        if not found:
+def _table_from_anyblock(block):
+    rows = block.get("rows")
+    if not isinstance(rows, list) or not rows:
+        raise document.DocumentError("table has no rows")
+
+    parsed_rows = []
+    for index, row in enumerate(rows, start=1):
+        if not isinstance(row, dict):
+            raise document.DocumentError(f"table row {index} must be an object")
+        is_header = bool(row.get("is_header"))
+        if index == 1 and not is_header:
+            raise document.DocumentError("table has no header row")
+        if index > 1 and is_header:
+            raise document.DocumentError(f"unexpected header row at row {index}")
+
+        cells = row.get("cells")
+        if not isinstance(cells, list) or not cells:
+            raise document.DocumentError(f"table row {index} has no cells")
+        parsed_cells = []
+        for cell in cells:
+            if cell is None:
+                parsed_cells.append("")
+            elif isinstance(cell, str):
+                parsed_cells.append(cell.strip())
+            else:
+                raise document.DocumentError(f"non-text cell in row {index}")
+        parsed_rows.append(parsed_cells)
+
+    return document.TableBlock(parsed_rows[0], parsed_rows[1:])
+
+
+def _list_item_from_anyblock(block, style):
+    text = _block_text(block)
+    checked = None
+    if style == "task":
+        raw_checked = block.get("checked", False)
+        if type(raw_checked) is not bool:
+            raise document.DocumentError("checkbox checked must be a boolean")
+        checked = raw_checked
+    # Validate item fields eagerly so errors name this block.
+    document.ListItem(text, checked)
+    return _ItemNode(text, checked)
+
+
+def _non_list_from_anyblock(block, block_type, indent):
+    if block_type in HEADING_TYPES:
+        if indent > 0:
+            raise document.DocumentError("headings cannot be indented inside a list item")
+        return document.HeadingBlock(HEADING_TYPES[block_type], _block_text(block))
+    if block_type == "paragraph":
+        return document.ParagraphBlock(_block_text(block))
+    if block_type == "code":
+        language = block.get("language")
+        if language is None:
+            language = ""
+        elif not isinstance(language, str):
+            raise document.DocumentError("code language must be a string")
+        return document.CodeBlock(language, _block_text(block))
+    if block_type == "quote":
+        return document.QuoteBlock(_block_text(block))
+    if block_type == "table":
+        if indent > 0:
+            raise document.DocumentError("tables cannot be indented inside a list item")
+        return _table_from_anyblock(block)
+    raise document.DocumentError("unsupported Anytype block type")
+
+
+def _freeze_blocks(entries):
+    frozen = []
+    for entry in entries:
+        if isinstance(entry, _ListNode):
+            items = [
+                document.ListItem(item.text, item.checked, _freeze_blocks(item.children))
+                for item in entry.items
+            ]
+            frozen.append(document.ListBlock(entry.style, items))
+        else:
+            frozen.append(entry)
+    return frozen
+
+
+def _indent_error(indent, stack, root):
+    if indent == len(stack) and stack[-1]:
+        return "indented block's parent is not a list item"
+    if indent == 1 and not root:
+        return "indented block has no parent list item"
+    return f"indent {indent} skips a level"
+
+
+def blocks_to_document(blocks, *, object_id=None):
+    """Translate Anytype v2 `anyblock` dicts into a structured `Document`."""
+    if not blocks:
+        return document.Document([])
+    if not isinstance(blocks, list):
+        label = f"Anytype object {object_id}" if object_id else "Anytype object"
+        raise BackendError(f"{label}: blocks must be a list")
+
+    root = []
+    # `stack[d]` holds the block list at depth `d`; pushing `item.children`
+    # allows the next block to sit at `d + 1`.
+    stack = [root]
+    for block in blocks:
+        if not isinstance(block, dict):
+            raise _block_error(object_id, None, None, "block must be an object")
+        block_id = block.get("id")
+        block_type = block.get("type")
+        if not isinstance(block_type, str) or not block_type:
+            raise _block_error(object_id, block_id, block_type, "block is missing type")
+        indent = block.get("indent", 0)
+        if type(indent) is not int or indent < 0:
+            raise _block_error(object_id, block_id, block_type, f"invalid indent {indent!r}")
+        if indent >= len(stack):
+            raise _block_error(
+                object_id, block_id, block_type, _indent_error(indent, stack, root))
+
+        del stack[indent + 1:]
+        target = stack[indent]
+        try:
+            if block_type in LIST_ITEM_STYLES:
+                style = LIST_ITEM_STYLES[block_type]
+                item = _list_item_from_anyblock(block, style)
+                if target and isinstance(target[-1], _ListNode) and target[-1].style == style:
+                    target[-1].items.append(item)
+                else:
+                    target.append(_ListNode(style, item))
+                stack.append(item.children)
+            else:
+                target.append(_non_list_from_anyblock(block, block_type, indent))
+        except document.DocumentError as error:
+            raise _block_error(object_id, block_id, block_type, str(error)) from None
+
+    return document.Document(_freeze_blocks(root))
+
+
+def _flatten_blocks(blocks, indent, output):
+    for block in blocks:
+        if isinstance(block, document.ListBlock):
+            anytype_type = STYLE_TO_ANYTYPE_LIST[block.style]
+            for list_item in block.items:
+                payload = {"type": anytype_type, "text": list_item.text}
+                if block.style == "task":
+                    payload["checked"] = list_item.checked
+                if indent:
+                    payload["relative_indent"] = indent
+                output.append(payload)
+                if list_item.children:
+                    _flatten_blocks(list_item.children, indent + 1, output)
             continue
-        marker = found.group(2)
-        if fence is None:
-            language = languages[code_index] if code_index < len(languages) else ""
-            if language and not found.group(3).strip():
-                lines[position] = f"{found.group(1)}{marker}{language}"
-            code_index += 1
-            fence = (marker[0], len(marker))
-        elif is_closing_fence(found, fence):
-            fence = None
-    return "\n".join(lines)
+
+        if isinstance(block, document.HeadingBlock):
+            payload = {"type": f"heading_{block.level}", "text": block.text}
+        elif isinstance(block, document.ParagraphBlock):
+            payload = {"type": "paragraph", "text": block.text}
+        elif isinstance(block, document.CodeBlock):
+            payload = {"type": "code", "text": block.text}
+            if block.language:
+                payload["language"] = block.language
+        elif isinstance(block, document.QuoteBlock):
+            payload = {"type": "quote", "text": block.text}
+        elif isinstance(block, document.TableBlock):
+            rows = [{"is_header": True, "cells": list(block.headers)}]
+            rows.extend({"is_header": False, "cells": list(row)} for row in block.rows)
+            payload = {
+                "type": "table",
+                "columns": [{} for _ in block.headers],
+                "rows": rows,
+            }
+        else:
+            raise BackendError(f"unsupported Capstan block type {type(block).__name__}")
+        if indent:
+            payload["relative_indent"] = indent
+        output.append(payload)
 
 
-def clean_markdown(markdown, name, languages=()):
-    """Anytype's Markdown export as readable text.
+def document_to_anyblocks(doc):
+    """Flatten a structured `Document` into Anytype v2 `insert_blocks` payloads."""
+    output = []
+    _flatten_blocks(doc.blocks, 0, output)
+    return output
 
-    `format=md` prefixes the object name as a heading, pads every block's last
-    line with hard-break spaces, drops blank lines between paragraphs, and
-    exports code fences without their language. Callers render the name
-    themselves; `languages` comes from the object's `code` blocks.
+
+def insert_blocks_ops(doc):
+    """Chunk a `Document` into `insert_blocks` ops of at most 256 blocks each.
+
+    Anytype requires each `insert_blocks` op to start at `relative_indent == 0`,
+    so chunks split only between top-level subtrees.
     """
-    lines = markdown.replace("\r\n", "\n").split("\n")
-    if lines and name and lines[0].rstrip() == f"# {name}":
-        lines = lines[1:]
-    text = render_chunks(export_chunks(lines))
-    return restore_code_languages(text, languages)
+    anyblocks = document_to_anyblocks(doc)
+    if not anyblocks:
+        return []
+
+    units = []
+    for block in anyblocks:
+        if block.get("relative_indent", 0) == 0:
+            units.append([block])
+        else:
+            units[-1].append(block)
+
+    ops = []
+    chunk = []
+    for unit in units:
+        if len(unit) > MAX_INSERT_BLOCKS:
+            raise BackendError(
+                f"a top-level list item has {len(unit)} nested blocks, "
+                f"exceeding Anytype's {MAX_INSERT_BLOCKS}-block insert limit")
+        if chunk and len(chunk) + len(unit) > MAX_INSERT_BLOCKS:
+            ops.append({"op": "insert_blocks", "blocks": chunk})
+            chunk = []
+        chunk.extend(unit)
+    if chunk:
+        ops.append({"op": "insert_blocks", "blocks": chunk})
+    return ops
 
 
 class AnytypeBackend(TicketBackend):
@@ -620,34 +733,35 @@ class AnytypeBackend(TicketBackend):
         documents.sort(key=lambda document: document[2]["id"])
         return documents, errors
 
-    def object_body(self, space_id, object_id, name):
-        path = f"/spaces/{space_id}/objects/{object_id}"
-        payload = self.request("GET", path, query={"format": "md"})
-        # The Markdown export drops code-fence languages; the blocks keep them.
-        blocks = self.request("GET", path).get("blocks") or []
-        text = clean_markdown(payload.get("markdown") or "", name, code_languages(blocks))
-        try:
-            return document.parse_markdown(text)
-        except document.DocumentError as error:
-            raise BackendError(f"Anytype object {object_id}: {error}") from None
+    def read_object(self, space_id, object_id):
+        """One GET returning both properties and native `anyblock` blocks."""
+        return self.request("GET", f"/spaces/{space_id}/objects/{object_id}")
 
     def read_ticket(self, repo_key, feature, ticket_id):
         self.checked_id(ticket_id)
         project = self.project(repo_key)
         feature_row = self.feature(project, feature)
         row = self.ticket(project, feature_row, ticket_id)
-        values = self.ticket_values(row, self.dependency_map(project))
-        body = self.object_body(self.space_id(), row["id"], row.get("name") or "")
-        return document.TicketRecord(title=row.get("name") or ticket_id, body=body, **values)
+        payload = self.read_object(self.space_id(), row["id"])
+        properties = payload.get("properties") or {}
+        values = self.ticket_values(payload, self.dependency_map(project))
+        title = text_property(properties, "name") or row.get("name") or ticket_id
+        body = blocks_to_document(payload.get("blocks"), object_id=row["id"])
+        return document.TicketRecord(title=title, body=body, **values)
 
     def object_row(self, space_id, object_id):
-        """One object in the shape search rows use."""
-        payload = self.request("GET", f"/spaces/{space_id}/objects/{object_id}")
+        """One object in the shape search rows use, keeping its fetched blocks."""
+        payload = self.read_object(space_id, object_id)
         properties = payload.get("properties") or {}
-        return {"id": payload["id"], "name": properties.get("name") or "",
-                "type": payload.get("type"), "properties": properties}
+        return {
+            "id": payload["id"],
+            "name": text_property(properties, "name"),
+            "type": payload.get("type"),
+            "properties": properties,
+            "blocks": payload.get("blocks"),
+        }
 
-    def decisions_rows(self, project, feature_row):
+    def decisions_rows(self, project, feature_row, *, include_project=True):
         space_id = self.space_id()
         rows = self.search(
             space_id, DECISIONS_TYPE,
@@ -661,14 +775,15 @@ class AnytypeBackend(TicketBackend):
             feature_ids = object_ids(row.get("properties") or {}, PROP_FEATURE)
             if feature_row["id"] in feature_ids:
                 feature_docs.append(row)
-            elif not feature_ids:
+            elif not feature_ids and include_project:
                 project_docs.append(row)
         # The Types also carry a direct `decisions` relation. Honor it when a
         # doc was linked there without the reciprocal project/feature fields.
-        for object_id in object_ids(project.get("properties") or {}, PROP_DECISIONS):
-            if object_id not in known:
-                project_docs.append(self.object_row(space_id, object_id))
-                known.add(object_id)
+        if include_project:
+            for object_id in object_ids(project.get("properties") or {}, PROP_DECISIONS):
+                if object_id not in known:
+                    project_docs.append(self.object_row(space_id, object_id))
+                    known.add(object_id)
         for object_id in object_ids(feature_row.get("properties") or {}, PROP_DECISIONS):
             if object_id not in known:
                 feature_docs.append(self.object_row(space_id, object_id))
@@ -679,25 +794,31 @@ class AnytypeBackend(TicketBackend):
         if not docs:
             return None
         blocks = []
+        space_id = self.space_id()
         for row in sorted_docs(docs):
-            body = self.object_body(self.space_id(), row["id"], row.get("name") or "")
+            if "blocks" in row:
+                raw_blocks = row["blocks"]
+            else:
+                raw_blocks = self.read_object(space_id, row["id"]).get("blocks")
+            body = blocks_to_document(raw_blocks, object_id=row["id"])
             blocks.extend(body.blocks)
         return document.Document(blocks)
 
     def read_design(self, repo_key, feature):
         project = self.project(repo_key)
         row = self.feature(project, feature)
-        name = row.get("name") or ""
-        status = text_property(row.get("properties") or {}, PROP_STATUS) or None
-        body = self.object_body(self.space_id(), row["id"], name)
-        return document.DesignRecord(feature, name or feature, status, body)
+        payload = self.read_object(self.space_id(), row["id"])
+        properties = payload.get("properties") or {}
+        name = text_property(properties, "name") or row.get("name") or feature
+        status = text_property(properties, PROP_STATUS) or None
+        body = blocks_to_document(payload.get("blocks"), object_id=row["id"])
+        return document.DesignRecord(feature, name, status, body)
 
     def read_decisions(self, repo_key, feature, *, feature_only=False):
         project = self.project(repo_key)
         feature_row = self.feature(project, feature)
-        project_docs, feature_docs = self.decisions_rows(project, feature_row)
-        if feature_only:
-            project_docs = []
+        project_docs, feature_docs = self.decisions_rows(
+            project, feature_row, include_project=not feature_only)
         where = f"Anytype Space {self.space_name!r}"
         return document.DecisionsRecord(
             feature,
@@ -741,16 +862,15 @@ class AnytypeBackend(TicketBackend):
             resolved.append(row["id"])
         return resolved
 
-    def create_object(self, space_id, type_key, name, properties, body=""):
+    def create_object(self, space_id, type_key, name, properties, body=None):
         result = self.request("POST", f"/spaces/{space_id}/objects", body={
             "type": type_key,
             "name": name,
             "properties": properties,
         })
         object_id = result["id"]
-        if body.strip():
-            self.request("PATCH", f"/spaces/{space_id}/objects/{object_id}",
-                         body={"ops": [{"op": "insert_blocks", "markdown": body}]})
+        if body is not None:
+            self.patch_object(space_id, object_id, insert_blocks_ops(body))
         return object_id
 
     def patch_object(self, space_id, object_id, ops):
@@ -759,12 +879,16 @@ class AnytypeBackend(TicketBackend):
         return self.request("PATCH", f"/spaces/{space_id}/objects/{object_id}",
                             body={"ops": ops})
 
-    def replace_body_ops(self, space_id, object_id, text):
-        current = self.request("GET", f"/spaces/{space_id}/objects/{object_id}")
-        ops = [{"op": "delete_block", "id": block["id"], "recursive": True}
-               for block in current.get("blocks") or [] if block.get("id")]
-        if text.strip():
-            ops.append({"op": "insert_blocks", "markdown": text})
+    def replace_body_ops(self, space_id, object_id, doc):
+        current = self.read_object(space_id, object_id)
+        # Only top-level blocks get a recursive delete; children are already
+        # removed with their ancestor and deleting them again would 404.
+        ops = [
+            {"op": "delete_block", "id": block["id"], "recursive": True}
+            for block in current.get("blocks") or []
+            if block.get("id") and block.get("indent", 0) == 0
+        ]
+        ops.extend(insert_blocks_ops(doc))
         return ops
 
     def create_decisions(self, space_id, project, feature_id, name, body):
@@ -785,11 +909,10 @@ class AnytypeBackend(TicketBackend):
             PROP_SLUG: feature,
             PROP_PROJECT: [project["id"]],
             PROP_STATUS: ["active"],
-        }, document.render_markdown(design))
+        }, design)
         if decisions is not None:
             decisions_id = self.create_decisions(
-                space_id, project, feature_id, f"{name} decisions",
-                document.render_markdown(decisions))
+                space_id, project, feature_id, f"{name} decisions", decisions)
             self.patch_object(space_id, feature_id, [{
                 "op": "set_properties",
                 "set": {PROP_DECISIONS: [decisions_id]},
@@ -822,8 +945,8 @@ class AnytypeBackend(TicketBackend):
             PROP_WORKLOAD: [values["workload"]],
             PROP_PRESERVE_COMMITS: bool(values["preserve_commits"]),
         }
-        stored = document.render_markdown(ticket.body)
-        return self.create_object(self.space_id(), TICKET_TYPE, ticket.title, properties, stored)
+        return self.create_object(
+            self.space_id(), TICKET_TYPE, ticket.title, properties, ticket.body)
 
     def check_blockers(self, blockers):
         for blocker in blockers:
@@ -869,8 +992,7 @@ class AnytypeBackend(TicketBackend):
                 body = document.Document(body.blocks[1:])
             name = title or row.get("name") or ticket_id
             ops.append({"op": "set_properties", "set": {"name": name}})
-            ops.extend(self.replace_body_ops(
-                self.space_id(), row["id"], document.render_markdown(body)))
+            ops.extend(self.replace_body_ops(self.space_id(), row["id"], body))
         self.patch_object(self.space_id(), row["id"], ops)
         return row["id"]
 
@@ -878,29 +1000,38 @@ class AnytypeBackend(TicketBackend):
         project = self.project(repo_key)
         feature_row = self.feature(project, feature)
         space_id = self.space_id()
-        text = document.render_markdown(doc)
         if kind == "design":
             name = document.leading_title(doc) or feature_row.get("name") or feature
             ops = [{"op": "set_properties", "set": {"name": name}}]
-            ops.extend(self.replace_body_ops(space_id, feature_row["id"], text))
+            ops.extend(self.replace_body_ops(space_id, feature_row["id"], doc))
             self.patch_object(space_id, feature_row["id"], ops)
             return feature_row["id"]
         if kind != "decisions":
             raise BackendError(f"unknown doc kind {kind!r}; design or decisions")
         decisions_id = self.feature_decisions_id(space_id, project, feature, feature_row)
-        ops = self.replace_body_ops(space_id, decisions_id, text)
+        ops = self.replace_body_ops(space_id, decisions_id, doc)
         self.patch_object(space_id, decisions_id, ops)
         return decisions_id
 
     def feature_decisions_id(self, space_id, project, feature, feature_row):
-        _, feature_docs = self.decisions_rows(project, feature_row)
-        if len(feature_docs) > 1:
+        rows = self.search(
+            space_id, DECISIONS_TYPE,
+            filters=[
+                {"property": PROP_PROJECT, "condition": "contains", "value": project["id"]},
+                {"property": PROP_FEATURE, "condition": "contains", "value": feature_row["id"]},
+            ],
+            fields=(PROP_PROJECT, PROP_FEATURE))
+        found_ids = [row["id"] for row in rows]
+        for object_id in object_ids(feature_row.get("properties") or {}, PROP_DECISIONS):
+            if object_id not in found_ids:
+                found_ids.append(object_id)
+        if len(found_ids) > 1:
             raise BackendError(f"several Anytype decisions docs exist for {feature}")
-        if feature_docs:
-            return feature_docs[0]["id"]
+        if found_ids:
+            return found_ids[0]
         name = feature_row.get("name") or feature
         decisions_id = self.create_decisions(
-            space_id, project, feature_row["id"], f"{name} decisions", "")
+            space_id, project, feature_row["id"], f"{name} decisions", None)
         self.patch_object(space_id, feature_row["id"], [{
             "op": "set_properties",
             "add": {PROP_DECISIONS: [decisions_id]},
@@ -917,9 +1048,7 @@ class AnytypeBackend(TicketBackend):
             object_id = self.feature_decisions_id(space_id, project, feature, feature_row)
         else:
             raise BackendError(f"unknown doc kind {kind!r}; design or decisions")
-        text = document.render_markdown(doc)
-        if text:
-            self.patch_object(space_id, object_id, [{"op": "insert_blocks", "markdown": text}])
+        self.patch_object(space_id, object_id, insert_blocks_ops(doc))
         return object_id
 
     def set_status(self, repo_key, feature, ticket_id, status):

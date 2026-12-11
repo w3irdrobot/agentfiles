@@ -48,6 +48,8 @@ class AnytypeStub:
         self.types = {}
         self.objects = {}
         self.counter = 0
+        self.requests = []
+        self.fail_next = None
 
     def new_id(self, prefix):
         self.counter += 1
@@ -65,6 +67,11 @@ class AnytypeStub:
         }
 
     def handle(self, method, path, query, body):
+        self.requests.append((method, path, copy.deepcopy(query), copy.deepcopy(body)))
+        if self.fail_next is not None:
+            status, payload = self.fail_next
+            self.fail_next = None
+            return status, payload
         parts = [unquote(part) for part in path.split("/") if part]
         if parts[:2] != ["v2", "spaces"]:
             return 404, self.error("not_found", "no such route")
@@ -177,7 +184,7 @@ class AnytypeStub:
             object_id = self.new_id("object")
             obj = {"id": object_id, "type": body["type"], "name": body.get("name", ""),
                    "properties": copy.deepcopy(body.get("properties") or {}),
-                   "body": "", "blocks": []}
+                   "blocks": []}
             self.objects[object_id] = obj
             return 201, {"id": object_id, "type": obj["type"], "etag": "etag-fixture"}
         if method == "GET":
@@ -192,29 +199,64 @@ class AnytypeStub:
             return 404, self.error("not_found", "object not found")
         if method == "GET":
             if query.get("format") == ["md"]:
-                lines = [f"# {obj['name']}   "]
-                lines.extend(f"{line}   " for line in obj["body"].splitlines())
-                result = fixture("ticket_markdown.json")
-                result.update({"id": object_id, "type": obj["type"],
-                               "markdown": "\n".join(lines) + "\n"})
-                return 200, result
+                return 400, self.error("unsupported", "format=md must not be requested")
             result = fixture("ticket_object.json")
             result.update({
                 "id": object_id,
                 "type": obj["type"],
                 "properties": {**copy.deepcopy(obj["properties"]), "name": obj["name"]},
-                "blocks": [{"id": block, "type": "paragraph", "text": ""}
-                           for block in obj["blocks"]],
+                "blocks": copy.deepcopy(obj["blocks"]) if obj["blocks"] else None,
             })
             return 200, result
         if method == "PATCH":
+            candidate = copy.deepcopy(obj)
             for op in body.get("ops", []):
-                self.apply_op(obj, op)
+                failed = self.apply_op(candidate, op)
+                if failed is not None:
+                    return failed
+            self.objects[object_id] = candidate
             return 200, {"etag": "etag-fixture", "diff_stats": {}}
         if method == "DELETE":
             del self.objects[object_id]
             return 200, {"id": object_id, "permanent": True}
         return 405, self.error("method", "not allowed")
+
+    def materialize_block(self, raw):
+        stored = {"id": self.new_id("block"), "type": raw["type"]}
+        indent = raw.get("relative_indent", 0)
+        if indent:
+            stored["indent"] = indent
+        if raw["type"] == "table":
+            columns = raw.get("columns")
+            rows = raw.get("rows") or []
+            if not isinstance(columns, list):
+                return None, (400, self.error("validation_failed", "table requires columns"))
+            stored_rows = []
+            for row_index, row in enumerate(rows, start=1):
+                cells = row.get("cells") or []
+                if len(cells) != len(columns):
+                    return None, (400, self.error(
+                        "validation_failed",
+                        f"row {row_index} has {len(cells)} cells but table has {len(columns)} columns"))
+                stored_row = {
+                    "id": f"row-{row_index}",
+                    "cells": [None if cell == "" else cell for cell in cells],
+                }
+                if row.get("is_header"):
+                    stored_row["is_header"] = True
+                stored_rows.append(stored_row)
+            stored["columns"] = [{"id": f"col-{idx}"} for idx in range(1, len(columns) + 1)]
+            stored["rows"] = stored_rows
+            return stored, None
+
+        if raw["type"] == "checkbox" and raw.get("checked"):
+            stored["checked"] = True
+        if raw["type"] == "code" and raw.get("language"):
+            stored["language"] = raw["language"]
+        text = raw.get("text")
+        if text:
+            stored["text"] = text
+        return stored, None
 
     def apply_op(self, obj, op):
         kind = op.get("op")
@@ -230,16 +272,46 @@ class AnytypeStub:
                 obj["properties"][key] = current
             for key in op.get("unset") or []:
                 obj["properties"].pop(key, None)
-        elif kind == "delete_block":
+            return None
+        if kind == "delete_block":
             block_id = op.get("id")
-            if block_id in obj["blocks"]:
-                obj["blocks"].remove(block_id)
-            if not obj["blocks"]:
-                obj["body"] = ""
-        elif kind == "insert_blocks":
-            markdown = op.get("markdown") or ""
-            obj["body"] = "\n".join(part for part in (obj["body"], markdown) if part)
-            obj["blocks"].extend(self.new_id("block") for _ in markdown.splitlines())
+            blocks = obj["blocks"]
+            index = next((i for i, blk in enumerate(blocks) if blk["id"] == block_id), None)
+            if index is None:
+                return 404, self.error("not_found", f"block {block_id} not found")
+            base_indent = blocks[index].get("indent", 0)
+            end = index + 1
+            while end < len(blocks) and blocks[end].get("indent", 0) > base_indent:
+                end += 1
+            if end > index + 1 and not op.get("recursive"):
+                return 400, self.error("validation_failed", "block has children; pass recursive=true")
+            del blocks[index:end]
+            return None
+        if kind == "insert_blocks":
+            if "markdown" in op:
+                return 400, self.error("unsupported", "markdown inserts must not be used")
+            incoming = op.get("blocks")
+            if not isinstance(incoming, list) or not incoming:
+                return 400, self.error("validation_failed", "blocks must be a non-empty array")
+            if len(incoming) > anytype.MAX_INSERT_BLOCKS:
+                return 400, self.error("validation_failed", "too many blocks in one insert_blocks op")
+            if incoming[0].get("relative_indent", 0) != 0:
+                return 400, self.error(
+                    "validation_failed", "the first payload block's relative_indent must be 0")
+            previous_indent = 0
+            materialized = []
+            for raw in incoming:
+                indent = raw.get("relative_indent", 0)
+                if indent > previous_indent + 1:
+                    return 400, self.error("validation_failed", "relative_indent skipped a level")
+                stored, failed = self.materialize_block(raw)
+                if failed is not None:
+                    return failed
+                materialized.append(stored)
+                previous_indent = indent
+            obj["blocks"].extend(materialized)
+            return None
+        return None
 
     def search(self, body, query):
         rows = [obj for obj in self.objects.values() if obj["type"] == body.get("type")]
@@ -361,32 +433,242 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(obj["properties"]["ticket_id"], "001")
         self.assertEqual(obj["properties"]["status"], ["done"])
 
-    def test_captured_markdown_uses_anytype_hard_break_lines(self):
-        markdown = fixture("ticket_markdown.json")["markdown"]
+    def test_captured_decisions_blocks_translate_directly_to_document(self):
+        payload = fixture("decisions_blocks.json")
 
-        self.assertTrue(markdown.startswith("# First ticket"))
-        self.assertIn("   \n", markdown)
+        doc = anytype.blocks_to_document(payload["blocks"], object_id=payload["id"])
 
-    def test_captured_decisions_keep_paragraphs_lists_and_fenced_code(self):
-        markdown = fixture("decisions_markdown.json")["markdown"]
-        blocks = fixture("decisions_blocks.json")["blocks"]
+        self.assertEqual(doc, document.Document([
+            document.ParagraphBlock("First paragraph with **bold** text."),
+            document.ParagraphBlock("Second paragraph with *italic* text."),
+            document.ParagraphBlock("Third paragraph here."),
+            document.ListBlock("bullet", [
+                document.ListItem("item one"),
+                document.ListItem("item two"),
+            ]),
+            document.CodeBlock("python", 'print("hi")'),
+        ]))
 
-        cleaned = anytype.clean_markdown(
-            markdown, "Paragraph decisions", anytype.code_languages(blocks))
+    def test_captured_feature_blocks_cover_all_six_block_types_and_nesting(self):
+        payload = fixture("feature_blocks.json")
 
-        self.assertEqual(cleaned, """First paragraph with **bold** text.
+        doc = anytype.blocks_to_document(payload["blocks"], object_id=payload["id"])
 
-Second paragraph with *italic* text.
+        self.assertEqual(doc, document.Document([
+            document.HeadingBlock(1, "Rich Feature Design"),
+            document.ParagraphBlock(
+                "Lead paragraph with **bold**, *italic*, `inline_code`, "
+                "~~strike~~, and [a link](https://example.com)."),
+            document.HeadingBlock(2, "Architecture"),
+            document.HeadingBlock(3, "Details"),
+            document.ListBlock("bullet", [
+                document.ListItem("Top bullet one", children=(
+                    document.ListBlock("bullet", [
+                        document.ListItem("Nested bullet", children=(
+                            document.ListBlock("ordered", [
+                                document.ListItem("Deep ordered one"),
+                                document.ListItem("Deep ordered two"),
+                            ]),
+                        )),
+                    ]),
+                    document.ParagraphBlock("Child paragraph under bullet one."),
+                    document.CodeBlock("python", 'def greet(name):\n    return f"hi {name}"'),
+                    document.QuoteBlock("Child quote under bullet one."),
+                )),
+                document.ListItem("Top bullet two"),
+            ]),
+            document.ListBlock("ordered", [
+                document.ListItem("Ordered item one"),
+                document.ListItem("Ordered item two"),
+            ]),
+            document.ListBlock("task", [
+                document.ListItem("Unchecked task", checked=False),
+                document.ListItem("Checked task", checked=True),
+            ]),
+            document.CodeBlock("bash", 'echo "hello"\necho \'world\''),
+            document.CodeBlock("", "bare code line 1\nbare code line 2"),
+            document.QuoteBlock("Top-level quote with **emphasis**."),
+            document.TableBlock(
+                ["Column A", "Column B", "Column C"],
+                [
+                    ["value 1", "", "**bold**"],
+                    ["`code`", "foo_bar", "last"],
+                ],
+            ),
+        ]))
 
-Third paragraph here.
 
-- item one
-- item two
+class BlockTranslationTests(unittest.TestCase):
+    def test_headings_one_through_three_translate_cleanly(self):
+        blocks = [
+            {"id": "b1", "type": "heading_1", "text": "One"},
+            {"id": "b2", "type": "heading_2", "text": "Two"},
+            {"id": "b3", "type": "heading_3", "text": "Three"},
+        ]
 
-```python
-print("hi")
-```
-""")
+        doc = anytype.blocks_to_document(blocks, object_id="obj-headings")
+
+        self.assertEqual(doc, document.Document([
+            document.HeadingBlock(1, "One"),
+            document.HeadingBlock(2, "Two"),
+            document.HeadingBlock(3, "Three"),
+        ]))
+        self.assertEqual(anytype.document_to_anyblocks(doc), [
+            {"type": "heading_1", "text": "One"},
+            {"type": "heading_2", "text": "Two"},
+            {"type": "heading_3", "text": "Three"},
+        ])
+
+    def test_empty_or_null_blocks_produce_an_empty_document(self):
+        self.assertEqual(anytype.blocks_to_document(None, object_id="obj-1"), document.Document([]))
+        self.assertEqual(anytype.blocks_to_document([], object_id="obj-1"), document.Document([]))
+        self.assertEqual(anytype.insert_blocks_ops(document.Document([])), [])
+
+    def test_unsupported_block_types_fail_closed_with_object_block_and_type(self):
+        unsupported_types = (
+            "heading_4", "header_4", "image", "callout", "toggle",
+            "bookmark", "divider", "embed",
+        )
+        for kind in unsupported_types:
+            with self.subTest(kind=kind):
+                blocks = [
+                    {"id": "b1", "type": "paragraph", "text": "Keep me."},
+                    {"id": "blk-bad", "type": kind},
+                ]
+                with self.assertRaises(backends.BackendError) as caught:
+                    anytype.blocks_to_document(blocks, object_id="obj-unsupported")
+
+                message = str(caught.exception)
+                self.assertIn("obj-unsupported", message)
+                self.assertIn("blk-bad", message)
+                self.assertIn(kind, message)
+
+    def test_indented_blocks_with_invalid_parents_or_skipped_levels_fail_closed(self):
+        cases = (
+            (
+                "indent at document start",
+                [{"id": "blk-1", "type": "paragraph", "indent": 1, "text": "Orphan."}],
+                "blk-1",
+                "paragraph",
+            ),
+            (
+                "indent under top-level paragraph",
+                [
+                    {"id": "blk-1", "type": "paragraph", "text": "Not a list."},
+                    {"id": "blk-2", "type": "paragraph", "indent": 1, "text": "Bad child."},
+                ],
+                "blk-2",
+                "paragraph",
+            ),
+            (
+                "indent under child paragraph",
+                [
+                    {"id": "blk-1", "type": "bulleted_list_item", "text": "Item"},
+                    {"id": "blk-2", "type": "paragraph", "indent": 1, "text": "Child para."},
+                    {"id": "blk-3", "type": "quote", "indent": 2, "text": "Grandchild quote"},
+                ],
+                "blk-3",
+                "quote",
+            ),
+            (
+                "indent skips a level",
+                [
+                    {"id": "blk-1", "type": "bulleted_list_item", "text": "Item"},
+                    {"id": "blk-2", "type": "bulleted_list_item", "indent": 2, "text": "Skipped"},
+                ],
+                "blk-2",
+                "bulleted_list_item",
+            ),
+            (
+                "heading indented under list item",
+                [
+                    {"id": "blk-1", "type": "bulleted_list_item", "text": "Item"},
+                    {"id": "blk-2", "type": "heading_2", "indent": 1, "text": "Bad heading"},
+                ],
+                "blk-2",
+                "heading_2",
+            ),
+            (
+                "table indented under list item",
+                [
+                    {"id": "blk-1", "type": "bulleted_list_item", "text": "Item"},
+                    {
+                        "id": "blk-2",
+                        "type": "table",
+                        "indent": 1,
+                        "rows": [{"is_header": True, "cells": ["A"]}],
+                    },
+                ],
+                "blk-2",
+                "table",
+            ),
+        )
+        for label, blocks, expected_id, expected_type in cases:
+            with self.subTest(case=label):
+                with self.assertRaises(backends.BackendError) as caught:
+                    anytype.blocks_to_document(blocks, object_id="obj-indent")
+
+                message = str(caught.exception)
+                self.assertIn("obj-indent", message)
+                self.assertIn(expected_id, message)
+                self.assertIn(expected_type, message)
+
+    def test_headerless_table_and_non_text_cells_fail_closed(self):
+        headerless = [{
+            "id": "tbl-1",
+            "type": "table",
+            "rows": [{"cells": ["A", "B"]}],
+        }]
+        with self.assertRaises(backends.BackendError) as caught:
+            anytype.blocks_to_document(headerless, object_id="obj-table")
+        self.assertIn("obj-table", str(caught.exception))
+        self.assertIn("tbl-1", str(caught.exception))
+        self.assertIn("table", str(caught.exception))
+
+        non_text = [{
+            "id": "tbl-2",
+            "type": "table",
+            "rows": [
+                {"is_header": True, "cells": ["A", "B"]},
+                {"cells": [{"type": "checkbox", "text": "task"}, "plain"]},
+            ],
+        }]
+        with self.assertRaises(backends.BackendError) as caught:
+            anytype.blocks_to_document(non_text, object_id="obj-table")
+        self.assertIn("obj-table", str(caught.exception))
+        self.assertIn("tbl-2", str(caught.exception))
+        self.assertIn("table", str(caught.exception))
+
+    def test_insert_blocks_ops_chunks_at_256_on_top_level_boundaries(self):
+        # 255 paragraphs plus a 4-block nested bullet item = 259 blocks.
+        # Splitting at index 256 would orphan the children, so the second chunk
+        # must start with the top-level bullet item at relative_indent 0.
+        paragraphs = [document.ParagraphBlock(f"Line {i}") for i in range(255)]
+        nested = document.ListBlock("bullet", [
+            document.ListItem("Parent", children=(
+                document.ParagraphBlock("Child 1."),
+                document.CodeBlock("python", "x = 1"),
+                document.QuoteBlock("Child quote"),
+            )),
+        ])
+        doc = document.Document([*paragraphs, nested])
+
+        ops = anytype.insert_blocks_ops(doc)
+
+        self.assertEqual(len(ops), 2)
+        self.assertEqual(len(ops[0]["blocks"]), 255)
+        self.assertEqual(len(ops[1]["blocks"]), 4)
+        self.assertEqual(ops[1]["blocks"][0].get("relative_indent", 0), 0)
+        self.assertEqual(ops[1]["blocks"][1]["relative_indent"], 1)
+
+    def test_single_top_level_item_over_256_blocks_fails_closed(self):
+        children = [document.ParagraphBlock(f"Child {i}.") for i in range(256)]
+        doc = document.Document([
+            document.ListBlock("bullet", [document.ListItem("Huge item", children=children)]),
+        ])
+
+        with self.assertRaisesRegex(backends.BackendError, "256-block insert limit"):
+            anytype.insert_blocks_ops(doc)
 
 
 class ConfigTests(unittest.TestCase):
@@ -555,7 +837,8 @@ class RoundTripTests(AnytypeTestCase):
         self.create_feature("smoke", "Smoke", decisions="Feature rule.\n")
         self.backend.create_object(
             self.backend.space_id(), anytype.DECISIONS_TYPE, "Project decisions",
-            {anytype.PROP_PROJECT: [self.project["id"]]}, "Project rule.\n")
+            {anytype.PROP_PROJECT: [self.project["id"]]},
+            document.parse_markdown("Project rule.\n"))
 
         record = self.backend.read_decisions(REPO_KEY, "smoke")
 
@@ -624,19 +907,41 @@ class RoundTripTests(AnytypeTestCase):
         self.assertEqual(record.body, design)
         self.assertEqual(self.backend.read_decisions(REPO_KEY, "smoke").feature_doc, decisions)
 
-    def test_doc_append_keeps_existing_design_blocks(self):
-        self.create_feature("smoke", "Smoke")
+    def test_doc_append_sends_only_insert_blocks_without_reading_or_deleting(self):
+        self.create_feature("smoke", "Smoke", decisions="Original decision.")
         original = document.parse_markdown("Original design.")
         feature_id = self.backend.doc_set(REPO_KEY, "smoke", "design", original)
-        original_ids = list(self.app.objects[feature_id]["blocks"])
+        original_design_blocks = copy.deepcopy(self.app.objects[feature_id]["blocks"])
         extra = document.parse_markdown("More context.")
 
+        self.app.requests.clear()
         self.backend.doc_append(REPO_KEY, "smoke", "design", extra)
+        design_requests = list(self.app.requests)
 
-        blocks = self.app.objects[feature_id]["blocks"]
-        self.assertEqual(blocks[:len(original_ids)], original_ids)
-        record = self.backend.read_design(REPO_KEY, "smoke")
-        self.assertEqual(record.body, document.Document([*original.blocks, *extra.blocks]))
+        self.assertEqual(
+            [req for req in design_requests if req[0] == "GET" and "/objects/" in req[1]], [])
+        patch_ops = [op for method, _, _, body in design_requests if method == "PATCH"
+                     for op in body.get("ops", [])]
+        self.assertEqual([op["op"] for op in patch_ops], ["insert_blocks"])
+        self.assertEqual(
+            self.app.objects[feature_id]["blocks"][:len(original_design_blocks)],
+            original_design_blocks)
+        self.assertEqual(
+            self.backend.read_design(REPO_KEY, "smoke").body,
+            document.Document([*original.blocks, *extra.blocks]))
+
+        self.app.requests.clear()
+        self.backend.doc_append(REPO_KEY, "smoke", "decisions", extra)
+        decision_requests = list(self.app.requests)
+
+        self.assertEqual(
+            [req for req in decision_requests if req[0] == "GET" and "/objects/" in req[1]], [])
+        decision_ops = [op for method, _, _, body in decision_requests if method == "PATCH"
+                        for op in body.get("ops", [])]
+        self.assertEqual([op["op"] for op in decision_ops], ["insert_blocks"])
+        self.assertEqual(
+            self.backend.read_decisions(REPO_KEY, "smoke", feature_only=True).feature_doc,
+            document.parse_markdown("Original decision.\n\nMore context."))
 
     def test_doc_append_creates_missing_feature_decisions(self):
         self.create_feature("smoke", "Smoke")
@@ -646,11 +951,101 @@ class RoundTripTests(AnytypeTestCase):
 
         self.assertEqual(self.backend.read_decisions(REPO_KEY, "smoke").feature_doc, extra)
 
+    def test_doc_append_chunks_more_than_256_blocks_in_one_patch(self):
+        self.create_feature("smoke", "Smoke")
+        paragraphs = [document.ParagraphBlock(f"Entry {i}.") for i in range(255)]
+        nested = document.ListBlock("bullet", [
+            document.ListItem("Parent item", children=(
+                document.ParagraphBlock("Indented child."),
+                document.CodeBlock("python", "print(1)"),
+            )),
+        ])
+        big_doc = document.Document([*paragraphs, nested])
+
+        self.app.requests.clear()
+        self.backend.doc_append(REPO_KEY, "smoke", "design", big_doc)
+
+        patches = [body for method, _, _, body in self.app.requests if method == "PATCH"]
+        self.assertEqual(len(patches), 1)
+        ops = patches[0]["ops"]
+        self.assertEqual([op["op"] for op in ops], ["insert_blocks", "insert_blocks"])
+        self.assertEqual(len(ops[0]["blocks"]), 255)
+        self.assertEqual(len(ops[1]["blocks"]), 3)
+        self.assertEqual(self.backend.read_design(REPO_KEY, "smoke").body, big_doc)
+
+    def test_all_six_block_types_round_trip_with_a_single_get_per_read(self):
+        full = anytype.blocks_to_document(
+            fixture("feature_blocks.json")["blocks"], object_id="feature-rich")
+        self.backend.feature_create(REPO_KEY, "rich", "Rich Feature Design", full)
+        self.create_ticket(
+            "rich", "001", "Rich ticket",
+            body=document.render_markdown(document.Document(full.blocks[1:])))
+
+        self.app.requests.clear()
+        design = self.backend.read_design(REPO_KEY, "rich")
+        design_gets = [req for req in self.app.requests if req[0] == "GET" and "/objects/" in req[1]]
+        self.assertEqual(len(design_gets), 1)
+        self.assertNotIn("format", design_gets[0][2])
+        self.assertEqual(design.body, full)
+
+        self.app.requests.clear()
+        ticket = self.backend.read_ticket(REPO_KEY, "rich", "001")
+        ticket_gets = [req for req in self.app.requests if req[0] == "GET" and "/objects/" in req[1]]
+        self.assertEqual(len(ticket_gets), 1)
+        self.assertNotIn("format", ticket_gets[0][2])
+        self.assertEqual(ticket.body, document.Document(full.blocks[1:]))
+
+    def test_replace_body_deletes_only_top_level_blocks_from_indented_fixture(self):
+        captured_blocks = fixture("feature_blocks.json")["blocks"]
+        top_level_ids = [blk["id"] for blk in captured_blocks if blk.get("indent", 0) == 0]
+        indented_ids = [blk["id"] for blk in captured_blocks if blk.get("indent", 0) > 0]
+        self.assertTrue(indented_ids)
+
+        feature_id = self.backend.feature_create(
+            REPO_KEY, "nested", "Nested", document.Document([]))
+        self.app.objects[feature_id]["blocks"] = copy.deepcopy(captured_blocks)
+        replacement = document.parse_markdown("# Nested\n\nReplaced cleanly.\n")
+
+        self.app.requests.clear()
+        self.backend.doc_set(REPO_KEY, "nested", "design", replacement)
+
+        design_deletes = [
+            op for method, _, _, body in self.app.requests if method == "PATCH"
+            for op in body.get("ops", []) if op["op"] == "delete_block"
+        ]
+        self.assertEqual([op["id"] for op in design_deletes], top_level_ids)
+        self.assertTrue(all(op.get("recursive") is True for op in design_deletes))
+        self.assertEqual(self.backend.read_design(REPO_KEY, "nested").body, replacement)
+
+        ticket_id = self.create_ticket("nested", "001", "Nested ticket")
+        self.app.objects[ticket_id]["blocks"] = copy.deepcopy(captured_blocks)
+        ticket_body = document.parse_markdown("Updated ticket body.\n")
+
+        self.app.requests.clear()
+        self.backend.ticket_update(REPO_KEY, "nested", "001", {}, ticket_body)
+
+        ticket_deletes = [
+            op for method, _, _, body in self.app.requests if method == "PATCH"
+            for op in body.get("ops", []) if op["op"] == "delete_block"
+        ]
+        self.assertEqual([op["id"] for op in ticket_deletes], top_level_ids)
+        self.assertTrue(all(op.get("recursive") is True for op in ticket_deletes))
+        self.assertEqual(self.backend.read_ticket(REPO_KEY, "nested", "001").body, ticket_body)
+
+    def test_http_errors_redact_the_api_key(self):
+        self.app.fail_next = (500, AnytypeStub.error("boom", f"bad bearer {API_KEY}"))
+
+        with self.assertRaises(backends.BackendError) as caught:
+            self.backend.read_design(REPO_KEY, "smoke")
+
+        self.assertNotIn(API_KEY, str(caught.exception))
+        self.assertIn("***", str(caught.exception))
+
     def test_project_decisions_linked_only_by_relation_are_included(self):
         self.create_feature("smoke", "Smoke")
         decisions_id = self.backend.create_object(
             self.backend.space_id(), anytype.DECISIONS_TYPE, "Loose decisions",
-            {}, "Project rule from a relation.\n")
+            {}, document.parse_markdown("Project rule from a relation.\n"))
         self.backend.patch_object(self.backend.space_id(), self.project["id"], [{
             "op": "set_properties",
             "set": {anytype.PROP_DECISIONS: [decisions_id]},
@@ -707,7 +1102,8 @@ class RoundTripTests(AnytypeTestCase):
         self.create_feature("smoke", "Smoke", decisions="Feature rule.\n")
         self.backend.create_object(
             self.backend.space_id(), anytype.DECISIONS_TYPE, "Project decisions",
-            {anytype.PROP_PROJECT: [self.project["id"]]}, "Project rule.\n")
+            {anytype.PROP_PROJECT: [self.project["id"]]},
+            document.parse_markdown("Project rule.\n"))
 
         record = self.backend.read_decisions(REPO_KEY, "smoke", feature_only=True)
 

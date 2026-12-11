@@ -37,7 +37,7 @@ _HTML_TAG = re.compile(r"</?[a-zA-Z][\w-]*(?:\s[^<>]*)?/?>")
 _PIPE_SEPARATOR = re.compile(r"(?:\s*:?-+:?\s*\|)+\s*:?-+:?\s*")
 _LIST_STYLES = ("bullet", "ordered", "task")
 
-_MAX_HEADING_LEVEL = 4
+_MAX_HEADING_LEVEL = 3
 _CODE_INDENT = 4  # Markdown's four-space indented code block
 _QUOTE_PREFIX = "> "
 _INDENTED_CODE_ERROR = "indented code blocks are unsupported; use a backtick fence"
@@ -67,7 +67,7 @@ class HeadingBlock:
 
     def __post_init__(self):
         if type(self.level) is not int or not 1 <= self.level <= _MAX_HEADING_LEVEL:
-            raise DocumentError("heading level must be an integer from 1 to 4")
+            raise DocumentError("heading level must be an integer from 1 to 3")
         _single_line(self.text, "heading text")
 
 
@@ -381,7 +381,7 @@ def _classify_line(line):
         heading = _HEADING.fullmatch(line)
         if heading:
             if len(heading[1]) > _MAX_HEADING_LEVEL:
-                return "headings deeper than level 4 are unsupported"
+                return "headings deeper than level 3 are unsupported"
             return "heading"
         if re.match(r"#+[\t ]|#+$", line):
             return "ATX headings require a space after the marker"

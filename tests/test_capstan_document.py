@@ -40,7 +40,6 @@ class MarkdownTests(unittest.TestCase):
             # Design
             ## Details
             ### Implementation
-            #### Notes
 
             A **bold**, *slanted*, and ~~deleted~~ word.
             See `a()` and [the plan](plan.md).
@@ -72,7 +71,6 @@ class MarkdownTests(unittest.TestCase):
             HeadingBlock(1, "Design"),
             HeadingBlock(2, "Details"),
             HeadingBlock(3, "Implementation"),
-            HeadingBlock(4, "Notes"),
             ParagraphBlock("A **bold**, *slanted*, and ~~deleted~~ word. "
                            "See `a()` and [the plan](plan.md)."),
             ListBlock("bullet", [ListItem("a bullet"), ListItem("another bullet")]),
@@ -214,6 +212,7 @@ class MarkdownTests(unittest.TestCase):
 
     def test_rejects_unsupported_blocks_at_their_source_lines(self):
         cases = (
+            ("Title\n#### Too deep\n", 2, "headings"),
             ("Title\n##### Too deep\n", 2, "headings"),
             ("Title\n=====\n", 2, "setext"),
             ("Title\n--\n", 2, "setext"),
@@ -292,6 +291,7 @@ class SerializationTests(unittest.TestCase):
         bad_blocks = (
             {"type": []},
             {"type": "image"},
+            {"type": "heading", "level": 4, "text": "Too deep"},
             {"type": "heading", "level": 5, "text": "Too deep"},
             {"type": "heading", "level": True, "text": "Boolean"},
             {"type": "heading", "level": 1},
