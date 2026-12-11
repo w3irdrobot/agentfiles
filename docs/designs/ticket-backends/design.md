@@ -7,12 +7,13 @@ centralizes projects, backlogs, designs, decisions, and tickets in end-to-end
 encrypted Anytype Spaces separated by organization (such as `Personal` and
 `Maple`).
 
-Status: accepted direction, revised 2026-12-11 after the second final review.
-Tickets `001`–`005` are implemented on `feat/ticket-backends` (`62af2c6`) under
-the original Markdown-string backend contract; tickets `006`–`009` migrate the
-branch to the structured model, native Anytype v2 blocks, append-only
-close-out, and the remaining final-review fixes. Live Anytype v2 `anyblock`
-round-trip behavior is verified and captured as real fixtures in ticket `008`.
+Status: built on `feat/ticket-backends` and passed final review on
+2026-12-11. The first build exchanged raw Markdown across the backend
+boundary; after the second final review it moved to the structured model,
+native Anytype v2 blocks, and append-only close-out
+([D-012](decisions.md#d-012--structured-internal-document-model-across-all-backends)
+through [D-017](decisions.md#d-017--normalize-anytypes-own-serialization-on-read)).
+Live Anytype v2 `anyblock` behavior is captured as sanitized test fixtures.
 
 ## The problem
 
@@ -526,19 +527,32 @@ blocks) and mapping tracker states to Capstan statuses.
 
 ## Open questions
 
-1. **Live Anytype v2 `anyblock` quirks (checked in ticket `008`):** Verify live
-   against `Capstan Test` on `agent-node` how `anytype-cli` v0.5.4 handles:
-   empty-object default blocks on create, `POST` full-document `blocks` vs.
-   `PATCH insert_blocks`, `relative_indent` on nested lists and child
-   paragraphs/code/quotes, `checkbox` `checked` booleans, `code` with empty vs.
-   named `language`, `table` header/cell serialization on read-back, inline
-   text escaping in `anyblock` reads, and `delete_block(recursive=True)` on
-   top-level blocks when indented children exist. Capture sanitized responses
-   as unit-test fixtures.
-2. **Read-only key `POST /search` and cross-node CRDT sync (deferred per
+1. **Read-only key `POST /search` and cross-node CRDT sync (deferred per
    [D-011](decisions.md#d-011--answers-to-the-final-reviews-open-questions)):**
    Verify once a second worker-only node (such as `mac-mini`) has `anytype-cli`
    and a read-only Space key.
+2. **Edge whitespace outside paragraphs on Anytype.** Anytype moves spaces at
+   the edges of inline code outside the backticks, so `` `# ` `` reads back as
+   `` `#` ``. Paragraphs and table cells are stripped
+   ([D-017](decisions.md#d-017--normalize-anytypes-own-serialization-on-read)),
+   but a list item, quote, or heading ending that way keeps a trailing space.
+   It reads without error and is stable on rewrite. Stripping those too would
+   be the consistent choice.
+3. **Inline re-serialization on Anytype.** Besides escaping, links inside bold
+   spans come back split into separate bold pieces. Stable across cycles;
+   not checked in the Anytype app.
+4. **`doc decisions` on a missing feature differs by backend.** Without
+   `--feature-only`, `repo-files` returns the project decisions and exits 0
+   when `docs/designs/<feature>` doesn't exist; `anytype` raises
+   `BackendError`.
+5. **GFM table alignment.** The parser refuses `| :--- | ---: |` separators.
+   It fails closed with a line-numbered error, matching the documented subset.
+6. **Small authoring rough edges seen in QA.** `doc-append decisions` with an
+   empty document creates an empty decisions document. `ticket-create --title`
+   with a body starting with a different `# ` heading keeps both headings. A
+   hand-authored ticket with a paragraph before its title heading shows
+   different titles in `list` and `show`. A design stored without a level-1
+   heading gains one on read.
 
 ## Supporting documents
 
