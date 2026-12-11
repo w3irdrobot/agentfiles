@@ -2,11 +2,13 @@
 
 A backend translates its own storage into the `(source, title, frontmatter)`
 documents `tickets.build_plan` validates, and persists the writes Capstan's
-commands ask for. Validation and scheduling stay in `tickets.py` and
+commands ask for. Plan validation and scheduling stay in `tickets.py` and
 `dispatch.py`; concurrency stays inside each backend.
 """
 
 from abc import ABC, abstractmethod
+
+import tickets
 
 
 class BackendError(ValueError):
@@ -27,6 +29,11 @@ class TicketBackend(ABC):
     # Whether the backend needs its backends.yaml entry to be constructed.
     wants_entry = False
 
+    def validate_body(self, text):
+        """Refuse a body with a frontmatter header; settings go in flags."""
+        if tickets.body_starts_with_frontmatter(text):
+            raise BackendError(tickets.BODY_FRONTMATTER_ERROR)
+
     @abstractmethod
     def read_plan(self, repo_key, feature):
         """`(documents, read_errors)` for `tickets.build_plan`."""
@@ -36,8 +43,12 @@ class TicketBackend(ABC):
         """One ticket's full Markdown, frontmatter included."""
 
     @abstractmethod
-    def read_doc(self, repo_key, feature, kind):
-        """The feature's `design` or `decisions` doc as Markdown."""
+    def read_doc(self, repo_key, feature, kind, feature_only=False):
+        """The feature's `design` or `decisions` doc as Markdown.
+
+        `feature_only` returns just the feature's decisions without the
+        project-level doc or the combined read's headings.
+        """
 
     @abstractmethod
     def set_status(self, repo_key, feature, ticket_id, status):

@@ -20,13 +20,13 @@ means an external backend such as `anytype`. Absent that line, decide from
 
 For a `repo-files` plan, always use the file forms, even with the default
 `docs/designs/<feature>/tickets` layout: `capstan-plan <dir>`,
-`--tickets <dir>` on `capstan-dispatch` and `capstan-merge`, and statuses
-edited in your working copy. `capstan-ticket` resolves its backend from
-`backends.yaml`, so in a repo routed to an external backend it reads and
-writes that store — wrong for a feature handed off with `--docs`. For an
-external backend there is no ticket directory; use `capstan-ticket …
---feature <feature>` throughout. Either way `<state>` is
-`~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/`.
+`--tickets <dir>` on every `capstan-dispatch` and `capstan-merge` (including
+feature checks and fixers), and statuses edited in your working copy.
+`capstan-ticket` resolves its backend from `backends.yaml`, so in a repo
+routed to an external backend it reads and writes that store — wrong for a
+feature handed off with `--docs`. For an external backend there is no ticket
+directory; use `capstan-ticket … --feature <feature>` throughout. Either way
+`<state>` is `~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/`.
 
 When your session's folder isn't that checkout, your prompt names the checkout.
 Then add `--repo <checkout>` to `capstan-plan`, `capstan-ticket`,
@@ -93,7 +93,9 @@ files to retire.
 
 ## The ticket pipeline
 
-For each ticket `capstan-plan` lists as available, without asking:
+For each ticket `capstan-plan` lists as available, without asking. Every
+`capstan-dispatch` and `capstan-merge` command below takes `--tickets <dir>`
+on a `repo-files` plan; an external backend omits it.
 
 1. `capstan-dispatch <feature> <id> --role implementer`.
    The first dispatch picks the host and sets up the workspace; every later
@@ -294,12 +296,10 @@ those are your working-copy files, so keep them until close-out.
      --file <updated-design>` and `capstan-ticket doc-set decisions --feature
      <feature> --file <updated-decisions>`, then run `capstan-ticket close
      --feature <feature>` to mark the Feature closed. For the decisions file,
-     start from `capstan-ticket doc decisions --feature <feature>`: it prints a
-     `## Project decisions` section and a `## Feature decisions` section
-     (project decisions first), and there is no feature-only read. Keep only
-     the feature section's content — never the project section — or the write
-     copies the project's decisions into the feature log. (The missing
-     feature-only read is a known gap.)
+     start from `capstan-ticket doc decisions --feature-only --feature
+     <feature>`: it prints only the feature's decisions, with no project
+     section or combined-read headings, so writing it back can't copy the
+     project's decisions into the feature log.
 3. Show the user the review evidence and PR body draft and ask to open the PR.
    Open it only on their yes.
 4. After the PR merges, or the user closes it unmerged, run

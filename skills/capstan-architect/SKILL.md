@@ -65,15 +65,15 @@ For `repo-files`, write `tickets/README.md` and one `tickets/NNN-<slug>.md` per
 ticket beside the design, using [the ticket template](references/templates.md#ticket-ticketsnnn-slugmd)
 and its field rules. For an external backend the ticket file is body-only
 Markdown: the backend stores the metadata as object properties, so
-`--body-file` takes body only; frontmatter in the file stays in the body as
-visible text and the ticket is created with the defaults, so leave it out.
-Create each ticket with `capstan-ticket ticket-create --feature <feature>
---id <id> --title "<title>" --body-file <ticket.md> --repo <checkout>`,
-passing every non-default field as a flag (`--depends-on`, `--blocker`,
-`--os`, `--workload`, `--preserve-commits`) — anything not passed takes the
-default, whatever the file says. IDs may be letters, digits, and dashes
-between alphanumeric groups; `repo-files` still needs the filename to start
-with the ID.
+`--body-file` takes body only; leave frontmatter out. Create each ticket with
+`capstan-ticket ticket-create --feature <feature> --id <id> --title "<title>"
+--body-file <ticket.md> --repo <checkout>`, passing every non-default field as
+a flag (`--depends-on`, `--blocker`, `--os`, `--workload`,
+`--preserve-commits`) — anything not passed takes the default. `ticket-create`,
+`ticket-update`, and `doc-set` refuse a body whose first line is `---`:
+settings go in flags, not a frontmatter header. IDs may be letters, digits,
+and dashes between alphanumeric groups; `repo-files` still needs the filename
+to start with the ID.
 
 - Each ticket delivers a small observable outcome end to end, with tests. Avoid
   layer-only tickets, scaffolding milestones, and a giant first ticket.

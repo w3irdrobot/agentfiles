@@ -32,8 +32,7 @@ MERGE_CONFLICT_EXIT = 2
 # `git config --get` exits 1 when the key isn't set.
 MISSING_CONFIG_EXIT = 1
 # `ticket-create` and `ticket-update` write these frontmatter fields by name.
-TICKET_WRITE_FIELDS = ("status", "depends_on", "blockers", "os", "workload",
-                       "preserve_commits")
+TICKET_WRITE_FIELDS = tickets.TICKET_WRITE_FIELDS
 
 
 def fleet_state():
@@ -364,6 +363,8 @@ def plan(argv):
         key = checkout_key(repo, allow_local=True)
         backend = backends.resolve_backend(repo, key)
     ticket_plan = read_plan(backend, key, args.feature)
+    if args.directory is not None and not ticket_plan.tickets and not ticket_plan.errors:
+        ticket_plan.errors.append(f"no ticket files in {args.directory}")
     ready = tickets.available(ticket_plan)
 
     if args.json:
@@ -433,6 +434,14 @@ def ticket_text(path):
         raise backends.BackendError(f"couldn't read {path}: {error}") from None
 
 
+def ticket_body(path):
+    """A ticket or doc body, refusing a pasted frontmatter header."""
+    text = ticket_text(path)
+    if tickets.body_starts_with_frontmatter(text):
+        raise backends.BackendError(f"{path}: {tickets.BODY_FRONTMATTER_ERROR}")
+    return text
+
+
 def ticket_list(backend, key, feature, as_json):
     ticket_plan = read_plan(backend, key, feature)
     if as_json:
@@ -457,6 +466,8 @@ def ticket_command(argv):
                       help="check access without printing the ticket")
     doc = commands.add_parser("doc", help="read the design or decisions")
     doc.add_argument("kind", choices=("design", "decisions"))
+    doc.add_argument("--feature-only", action="store_true",
+                     help="decisions without the project-level doc or headings")
     projects = commands.add_parser("projects", help="list projects in the backend")
     projects.add_argument("--json", action="store_true")
     init_space = commands.add_parser(
@@ -530,7 +541,14 @@ def ticket_command(argv):
             if not args.check:
                 sys.stdout.write(document)
         case "doc":
-            sys.stdout.write(backend.read_doc(key, feature, args.kind))
+            if args.feature_only:
+                if args.kind != "decisions":
+                    raise backends.BackendError(
+                        "--feature-only only applies to `doc decisions`")
+                sys.stdout.write(backend.read_doc(
+                    key, feature, args.kind, feature_only=True))
+            else:
+                sys.stdout.write(backend.read_doc(key, feature, args.kind))
         case "status":
             backend.set_status(key, feature, args.id, args.status)
         case "close":
@@ -540,13 +558,13 @@ def ticket_command(argv):
             backend.feature_create(key, feature, design, title=args.title)
         case "ticket-create" | "ticket-update":
             fields = ticket_changes(args)
-            body = ticket_text(args.body_file) if args.body_file else None
+            body = ticket_body(args.body_file) if args.body_file else None
             if args.action == "ticket-create":
                 backend.ticket_create(key, feature, args.id, args.title, fields, body or "")
             else:
                 backend.ticket_update(key, feature, args.id, fields, body)
         case "doc-set":
-            backend.doc_set(key, feature, args.kind, ticket_text(args.file))
+            backend.doc_set(key, feature, args.kind, ticket_body(args.file))
     return 0
 
 

@@ -8,6 +8,7 @@ Types hold a Space's projects, features, decisions, and tickets (D-004);
 
 import json
 from pathlib import Path
+import re
 import shlex
 import time
 import urllib.error
@@ -46,9 +47,9 @@ PROP_PRESERVE_COMMITS = "preserve_commits"
 FEATURE_STATUSES = ("backlog", "designing", "active", "closed", "abandoned")
 STATUS_OPTIONS = tuple(dict.fromkeys((*FEATURE_STATUSES, *tickets.STATUSES)))
 
-PREFLIGHT_SECONDS = 15
-PREFLIGHT_ATTEMPTS = 15
-PREFLIGHT_INTERVAL = 1.0
+# A fresh write gets about 15 seconds to sync to a worker, with a few tries.
+PREFLIGHT_DEADLINE_SECONDS = 15
+PREFLIGHT_INTERVAL_SECONDS = 3.0
 PAGE_SIZE = 100
 HTTP_TIMEOUT_SECONDS = 30
 
@@ -139,22 +140,156 @@ def strip_matching_title(text, title):
     return text
 
 
-def clean_markdown(markdown, name):
+FENCE_START = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
+ORDERED_ITEM = re.compile(r"^\s*\d+[.)]\s+")
+BULLET_ITEM = re.compile(r"^\s*[-+*]\s+")
+QUOTE_LINE = re.compile(r"^\s*>")
+HEADING_LINE = re.compile(r"^ {0,3}#{1,6}(?:\s|$)")
+# Blocks that join into one run when Anytype exports them back to back.
+GROUPED_KINDS = ("bullet_list", "numbered_list", "quote")
+
+
+def line_kind(line):
+    # A bullet list followed by a numbered one (or back) is two lists, and
+    # Anytype doesn't export the blank line that separated them.
+    if ORDERED_ITEM.match(line):
+        return "numbered_list"
+    if BULLET_ITEM.match(line):
+        return "bullet_list"
+    if QUOTE_LINE.match(line):
+        return "quote"
+    if HEADING_LINE.match(line):
+        return "heading"
+    return "paragraph"
+
+
+def is_closing_fence(found, fence):
+    """Whether `found` closes the open `(character, length)` fence."""
+    marker = found.group(2)
+    return (marker[0] == fence[0]
+            and len(marker) >= fence[1]
+            and not found.group(3).strip())
+
+
+def code_languages(blocks):
+    """The language of each `code` block, in document order ('' when unset)."""
+    return [block.get("language") or "" for block in blocks
+            if block.get("type") == "code"]
+
+
+def sorted_docs(docs):
+    """Decisions docs in the order the combined read prints them."""
+    return sorted(docs, key=lambda row: (row.get("name") or "", row["id"]))
+
+
+def export_chunks(lines):
+    """Anytype's padded export as `(kind, lines)` blocks.
+
+    Anytype ends every block with a hard-break-padded line and drops the blank
+    lines between paragraphs. Lines inside a paragraph or a fenced code block
+    keep their own newlines, so a padded line is a block boundary.
+    """
+    chunks = []
+    current, kind = [], None
+    fence = None
+
+    def flush():
+        nonlocal current, kind
+        if current:
+            chunks.append((kind, current))
+            current, kind = [], None
+
+    for line in lines:
+        if fence is not None:
+            current.append(line)
+            found = FENCE_START.match(line)
+            if found and is_closing_fence(found, fence):
+                flush()
+                fence = None
+            continue
+        found = FENCE_START.match(line)
+        if found:
+            flush()
+            fence = (found.group(2)[0], len(found.group(2)))
+            current, kind = [line], "code"
+            continue
+        if not line.strip():
+            flush()
+            if chunks and chunks[-1][0] != "blank":
+                chunks.append(("blank", []))
+            continue
+        padded = line.endswith("  ")
+        content = line.rstrip(" ")
+        if not current:
+            current, kind = [content], line_kind(content)
+        else:
+            current.append(content)
+        if padded:
+            flush()
+    flush()
+    return chunks
+
+
+def render_chunks(chunks):
+    """Markdown with blank lines between blocks and list/quote items together."""
+    rendered = []
+    index = 0
+    while index < len(chunks):
+        kind, lines = chunks[index]
+        if kind == "blank":
+            index += 1
+            continue
+        if kind in GROUPED_KINDS:
+            grouped = list(lines)
+            index += 1
+            while index < len(chunks) and chunks[index][0] == kind:
+                grouped.extend(chunks[index][1])
+                index += 1
+            rendered.append("\n".join(grouped))
+            continue
+        rendered.append("\n".join(lines))
+        index += 1
+    if not rendered:
+        return ""
+    return "\n\n".join(rendered) + "\n"
+
+
+def restore_code_languages(markdown, languages):
+    """Put the language back on fenced code blocks Anytype exports bare."""
+    if not languages:
+        return markdown
+    lines = markdown.split("\n")
+    code_index = 0
+    fence = None
+    for position, line in enumerate(lines):
+        found = FENCE_START.match(line)
+        if not found:
+            continue
+        marker = found.group(2)
+        if fence is None:
+            language = languages[code_index] if code_index < len(languages) else ""
+            if language and not found.group(3).strip():
+                lines[position] = f"{found.group(1)}{marker}{language}"
+            code_index += 1
+            fence = (marker[0], len(marker))
+        elif is_closing_fence(found, fence):
+            fence = None
+    return "\n".join(lines)
+
+
+def clean_markdown(markdown, name, languages=()):
     """Anytype's Markdown export as readable text.
 
-    `format=md` prefixes the object name as a heading and pads every line with
-    hard-break spaces; callers render the name themselves.
+    `format=md` prefixes the object name as a heading, pads every block's last
+    line with hard-break spaces, drops blank lines between paragraphs, and
+    exports code fences without their language. Callers render the name
+    themselves; `languages` comes from the object's `code` blocks.
     """
-    lines = [line.rstrip() for line in markdown.replace("\r\n", "\n").split("\n")]
-    while lines and not lines[-1]:
-        lines.pop()
-    if lines and name and lines[0].strip() == f"# {name}":
+    lines = markdown.replace("\r\n", "\n").split("\n")
+    if lines and name and lines[0].rstrip() == f"# {name}":
         lines = lines[1:]
-    while lines and not lines[0]:
-        lines.pop(0)
-    if not lines:
-        return ""
-    return "\n".join(lines) + "\n"
+    text = render_chunks(export_chunks(lines))
+    return restore_code_languages(text, languages)
 
 
 class AnytypeBackend(TicketBackend):
@@ -163,7 +298,7 @@ class AnytypeBackend(TicketBackend):
     # The routing entry names the Space and, optionally, the project.
     wants_entry = True
 
-    def __init__(self, repo, tickets_dir=None, entry=None, *, space=None, project=None,
+    def __init__(self, repo, entry=None, *, space=None, project=None,
                  config=None, timeout=HTTP_TIMEOUT_SECONDS):
         self.repo = Path(repo)
         self.entry = entry or {}
@@ -506,9 +641,12 @@ class AnytypeBackend(TicketBackend):
         return documents, errors
 
     def object_body(self, space_id, object_id, name):
-        payload = self.request("GET", f"/spaces/{space_id}/objects/{object_id}",
-                               query={"format": "md"})
-        return clean_markdown(payload.get("markdown") or "", name)
+        path = f"/spaces/{space_id}/objects/{object_id}"
+        payload = self.request("GET", path, query={"format": "md"})
+        # The Markdown export drops code-fence languages; the blocks keep them.
+        blocks = self.request("GET", path).get("blocks") or []
+        return clean_markdown(payload.get("markdown") or "", name,
+                              code_languages(blocks))
 
     def read_ticket(self, repo_key, feature, ticket_id):
         self.checked_id(ticket_id)
@@ -554,7 +692,19 @@ class AnytypeBackend(TicketBackend):
                 known.add(object_id)
         return project_docs, feature_docs
 
-    def read_doc(self, repo_key, feature, kind):
+    def decisions_text(self, docs):
+        """The given decisions docs as Markdown, without the combined headings."""
+        bodies = []
+        for row in sorted_docs(docs):
+            body = self.object_body(self.space_id(), row["id"],
+                                    row.get("name") or "").rstrip()
+            if body:
+                bodies.append(body)
+        if not bodies:
+            return ""
+        return "\n\n".join(bodies) + "\n"
+
+    def read_doc(self, repo_key, feature, kind, feature_only=False):
         project = self.project(repo_key)
         if kind == "design":
             feature_row = self.feature(project, feature)
@@ -564,11 +714,13 @@ class AnytypeBackend(TicketBackend):
             raise BackendError(f"unknown doc kind {kind!r}; design or decisions")
         feature_row = self.feature(project, feature)
         project_docs, feature_docs = self.decisions_rows(project, feature_row)
+        if feature_only:
+            return self.decisions_text(feature_docs)
         sections = []
         where = f"Anytype Space {self.space_name!r}"
         for heading, docs in (("Project decisions", project_docs),
                               ("Feature decisions", feature_docs)):
-            for row in sorted(docs, key=lambda item: (item.get("name") or "", item["id"])):
+            for row in sorted_docs(docs):
                 body = self.object_body(self.space_id(), row["id"],
                                         row.get("name") or "")
                 sections.append(f"## {heading} ({where})\n\n{body.rstrip()}")
@@ -585,31 +737,29 @@ class AnytypeBackend(TicketBackend):
         return ticket_id
 
     def refuse_unknown_fields(self, fields):
-        writable = {"status", "depends_on", "blockers", "os", "workload",
-                    "preserve_commits"}
-        unknown = sorted(set(fields) - writable)
+        writable = tickets.TICKET_WRITE_FIELDS
+        unknown = sorted(set(fields) - set(writable))
         if unknown:
             raise BackendError(f"unknown ticket field(s) {', '.join(unknown)}; "
-                               "a ticket carries status, depends_on, blockers, os, "
-                               "workload, preserve_commits")
+                               f"a ticket carries {', '.join(writable)}")
 
-    def resolve_dependencies(self, project, depends_on):
-        if not depends_on:
-            return []
-        available = {}
-        for row in self.project_tickets(project):
-            ticket_id = text_property(row.get("properties") or {}, PROP_TICKET_ID)
-            available[ticket_id] = row["id"]
+    def resolve_dependencies(self, project, feature, depends_on):
+        """Object IDs for `depends_on`, resolved within this feature.
+
+        Ticket IDs only have to be unique inside a feature, so a project-wide
+        lookup could link another feature's ticket with the same ID.
+        """
         resolved = []
         for dependency in depends_on:
             problems = tickets.id_problems(dependency)
             if problems:
                 raise BackendError(problems[0])
-            if dependency not in available:
+            row = self.find_ticket(project, feature, dependency)
+            if row is None:
                 raise BackendError(
-                    f"no ticket {dependency} in Anytype project "
-                    f"{project.get('name') or project['id']} to depend on")
-            resolved.append(available[dependency])
+                    f"no ticket {dependency} in feature "
+                    f"{feature.get('name') or feature['id']} to depend on")
+            resolved.append(row["id"])
         return resolved
 
     def create_object(self, space_id, type_key, name, properties, body=""):
@@ -681,7 +831,8 @@ class AnytypeBackend(TicketBackend):
         if problems:
             raise BackendError("; ".join(problems))
         self.check_blockers(values["blockers"])
-        dependencies = self.resolve_dependencies(project, values["depends_on"])
+        dependencies = self.resolve_dependencies(
+            project, feature_row, values["depends_on"])
         properties = {
             PROP_TICKET_ID: ticket_id,
             PROP_PROJECT: [project["id"]],
@@ -693,6 +844,7 @@ class AnytypeBackend(TicketBackend):
             PROP_WORKLOAD: [values["workload"]],
             PROP_PRESERVE_COMMITS: bool(values["preserve_commits"]),
         }
+        self.validate_body(body)
         stored = strip_matching_title(body, title)
         return self.create_object(self.space_id(), TICKET_TYPE, title, properties, stored)
 
@@ -721,7 +873,7 @@ class AnytypeBackend(TicketBackend):
             updates[PROP_STATUS] = [values["status"]]
         if "depends_on" in fields:
             updates[PROP_DEPENDS_ON] = self.resolve_dependencies(
-                project, values["depends_on"])
+                project, feature_row, values["depends_on"])
         if "blockers" in fields:
             updates[PROP_BLOCKERS] = "\n".join(values["blockers"])
         if "os" in fields:
@@ -735,6 +887,7 @@ class AnytypeBackend(TicketBackend):
         if updates:
             ops.append({"op": "set_properties", "set": updates})
         if body is not None:
+            self.validate_body(body)
             name = row.get("name") or ticket_id
             heading, rest = split_title(body)
             if heading:
@@ -746,6 +899,7 @@ class AnytypeBackend(TicketBackend):
         return row["id"]
 
     def doc_set(self, repo_key, feature, kind, text):
+        self.validate_body(text)
         project = self.project(repo_key)
         feature_row = self.feature(project, feature)
         space_id = self.space_id()
@@ -845,32 +999,43 @@ class AnytypeBackend(TicketBackend):
         lines.append(f"- Read: `capstan-ticket doc decisions --feature {quoted_feature}`")
         return lines
 
-    def preflight_attempts(self):
-        """How many pre-flight tries fit in the bounded retry window."""
-        if PREFLIGHT_SECONDS <= 0:
-            return 1
-        if PREFLIGHT_INTERVAL <= 0:
-            return PREFLIGHT_ATTEMPTS
-        scaled = round(PREFLIGHT_SECONDS / PREFLIGHT_INTERVAL)
-        return max(1, min(PREFLIGHT_ATTEMPTS, scaled))
+    def preflight_error(self, host, feature, what, detail):
+        return BackendError(
+            f"{host.label} can't read {what} for {feature} from Anytype: "
+            f"{detail}. Check that anytype-cli is running on {host.label}, "
+            f"has synced Space {self.space_name!r}, and has its key in "
+            f"{fleet.ANYTYPE_CONFIG_PATH}.")
 
     def prepare_worker(self, host, repo_key, feature, ticket, placement):
-        """Wait briefly for the worker's Anytype to show the ticket (D-006)."""
+        """Wait out one overall deadline for the worker's Anytype to sync (D-006).
+
+        Each attempt gets only the budget that remains, and no attempt starts
+        once the deadline has passed.
+        """
         is_check = tickets.FEATURE_CHECK.fullmatch(ticket.id) is not None
         command = self.preflight_command(feature, ticket, is_check)
         what = "the feature's tickets" if is_check else f"ticket {ticket.id}"
-        attempts = self.preflight_attempts()
-        for attempt in range(attempts):
-            try:
-                workspaces.run_on(host, placement["checkout"], command)
+        deadline = time.monotonic() + PREFLIGHT_DEADLINE_SECONDS
+        last_error = None
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
                 break
+            try:
+                workspaces.run_on(host, placement["checkout"], command,
+                                  timeout=remaining)
+                return self.worker_read_lines(feature, ticket, is_check)
             except fleet.FleetError as error:
-                if attempt + 1 >= attempts:
-                    detail = self.redact(str(error))
-                    raise BackendError(
-                        f"{host.label} can't read {what} for {feature} from Anytype: "
-                        f"{detail}. Check that anytype-cli is running on {host.label}, "
-                        f"has synced Space {self.space_name!r}, and has its key in "
-                        f"{fleet.ANYTYPE_CONFIG_PATH}.") from None
-                time.sleep(PREFLIGHT_INTERVAL)
-        return self.worker_read_lines(feature, ticket, is_check)
+                last_error = error
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                pause = min(PREFLIGHT_INTERVAL_SECONDS, remaining)
+                if pause > 0:
+                    time.sleep(pause)
+        if last_error is None:
+            detail = (f"no attempt fit in the "
+                      f"{PREFLIGHT_DEADLINE_SECONDS:g}-second budget")
+        else:
+            detail = self.redact(str(last_error))
+        raise self.preflight_error(host, feature, what, detail)

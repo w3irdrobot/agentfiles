@@ -18,10 +18,17 @@ BUILTINS = {"repo-files": repo_files.RepoFilesBackend, "anytype": anytype.Anytyp
 
 def matching_entry(repos, repo_key):
     """The `repos:` entry for one repository: its exact key, else the longest
-    `host/owner/*`-style pattern that matches."""
-    if repo_key in repos:
-        return repos[repo_key]
-    patterns = [key for key in repos if key.endswith("*") and repo_key.startswith(key[:-1])]
+    `host/owner/*`-style pattern that matches.
+
+    Host, owner, and repository compare case-insensitively, as GitHub treats
+    them; the configured entry itself is returned unchanged.
+    """
+    lowered = repo_key.lower()
+    for key, entry in repos.items():
+        if key.lower() == lowered:
+            return entry
+    patterns = [key for key in repos
+                if key.endswith("*") and lowered.startswith(key[:-1].lower())]
     if not patterns:
         return None
     return repos[max(patterns, key=len)]
@@ -61,5 +68,5 @@ def resolve_backend(repo, repo_key, tickets_dir=None, config=None):
         known = ", ".join(sorted(BUILTINS))
         raise BackendError(f"unknown ticket backend {name!r} for {repo_key}; known: {known}")
     if getattr(backend, "wants_entry", False):
-        return backend(repo, tickets_dir, entry=entry)
+        return backend(repo, entry=entry)
     return backend(repo, tickets_dir)

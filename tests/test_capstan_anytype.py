@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -369,6 +370,27 @@ class FixtureTests(unittest.TestCase):
         self.assertTrue(markdown.startswith("# First ticket"))
         self.assertIn("   \n", markdown)
 
+    def test_captured_decisions_keep_paragraphs_lists_and_fenced_code(self):
+        markdown = fixture("decisions_markdown.json")["markdown"]
+        blocks = fixture("decisions_blocks.json")["blocks"]
+
+        cleaned = anytype.clean_markdown(
+            markdown, "Paragraph decisions", anytype.code_languages(blocks))
+
+        self.assertEqual(cleaned, """First paragraph with **bold** text.
+
+Second paragraph with *italic* text.
+
+Third paragraph here.
+
+- item one
+- item two
+
+```python
+print("hi")
+```
+""")
+
 
 class ConfigTests(unittest.TestCase):
     def test_a_missing_config_file_is_a_clear_error(self):
@@ -628,6 +650,65 @@ class RoundTripTests(AnytypeTestCase):
             self.backend.ticket_create(REPO_KEY, "smoke", "001", "First",
                                        {"depends_on": ["009"]})
 
+    def test_a_dependency_resolves_within_its_feature(self):
+        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        smoke_001 = self.backend.ticket_create(REPO_KEY, "smoke", "001", "Smoke first", {})
+        self.backend.feature_create(REPO_KEY, "other", "# Other\n", title="Other")
+        other_001 = self.backend.ticket_create(REPO_KEY, "other", "001", "Other first", {})
+
+        smoke_002 = self.backend.ticket_create(
+            REPO_KEY, "smoke", "002", "Smoke second", {"depends_on": ["001"]})
+
+        self.assertNotEqual(smoke_001, other_001)
+        self.assertEqual(self.app.objects[smoke_002]["properties"]["depends_on"],
+                         [smoke_001])
+
+    def test_a_dependency_only_another_feature_has_is_refused(self):
+        self.backend.feature_create(REPO_KEY, "other", "# Other\n", title="Other")
+        self.backend.ticket_create(REPO_KEY, "other", "009", "Other's", {})
+        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        self.backend.ticket_create(REPO_KEY, "smoke", "001", "First", {})
+
+        with self.assertRaisesRegex(backends.BackendError, "no ticket 009"):
+            self.backend.ticket_create(REPO_KEY, "smoke", "002", "Second",
+                                       {"depends_on": ["009"]})
+        with self.assertRaisesRegex(backends.BackendError, "no ticket 009"):
+            self.backend.ticket_update(REPO_KEY, "smoke", "001",
+                                       {"depends_on": ["009"]})
+
+    def test_ticket_create_refuses_a_frontmatter_body(self):
+        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        body = "---\nstatus: blocked\n---\n"
+
+        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
+            self.backend.ticket_create(REPO_KEY, "smoke", "002", "Second", {}, body)
+
+    def test_ticket_update_refuses_a_frontmatter_body(self):
+        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        self.backend.ticket_create(REPO_KEY, "smoke", "001", "First", {})
+        body = "---\nstatus: blocked\n---\n"
+
+        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
+            self.backend.ticket_update(REPO_KEY, "smoke", "001", {}, body)
+
+    def test_doc_set_refuses_a_frontmatter_body(self):
+        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        body = "---\nstatus: blocked\n---\n"
+
+        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
+            self.backend.doc_set(REPO_KEY, "smoke", "decisions", body)
+
+    def test_feature_only_decisions_leave_out_the_project_doc(self):
+        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", "Feature rule.\n",
+                                    title="Smoke")
+        self.backend.create_object(
+            self.backend.space_id(), anytype.DECISIONS_TYPE, "Project decisions",
+            {anytype.PROP_PROJECT: [self.project["id"]]}, "Project rule.\n")
+
+        text = self.backend.read_doc(REPO_KEY, "smoke", "decisions", feature_only=True)
+
+        self.assertEqual(text, "Feature rule.\n")
+
     def test_blockers_stay_one_per_line(self):
         self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
 
@@ -657,7 +738,10 @@ class PrepareWorkerTests(AnytypeTestCase):
 
         run.assert_called_once_with(
             self.host, "/work/smoke/repo",
-            "capstan-ticket show 001 --feature smoke --check")
+            "capstan-ticket show 001 --feature smoke --check", timeout=mock.ANY)
+        self.assertGreater(run.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(run.call_args.kwargs["timeout"],
+                             anytype.PREFLIGHT_DEADLINE_SECONDS)
         self.assertEqual(lines, [
             "- Read: `capstan-ticket show 001 --feature smoke`",
             "- Read: `capstan-ticket doc design --feature smoke`",
@@ -672,7 +756,11 @@ class PrepareWorkerTests(AnytypeTestCase):
                 self.host, REPO_KEY, "smoke", check, self.placement)
 
         run.assert_called_once_with(
-            self.host, "/work/smoke/repo", "capstan-ticket list --feature smoke")
+            self.host, "/work/smoke/repo", "capstan-ticket list --feature smoke",
+            timeout=mock.ANY)
+        self.assertGreater(run.call_args.kwargs["timeout"], 0)
+        self.assertLessEqual(run.call_args.kwargs["timeout"],
+                             anytype.PREFLIGHT_DEADLINE_SECONDS)
         self.assertEqual(lines, [
             "- Read: `capstan-ticket list --feature smoke`",
             "- Read: `capstan-ticket show <id> --feature smoke`",
@@ -681,7 +769,7 @@ class PrepareWorkerTests(AnytypeTestCase):
         ])
 
     def test_preflight_retries_until_the_ticket_syncs(self):
-        with (mock.patch.object(anytype, "PREFLIGHT_INTERVAL", 0),
+        with (mock.patch.object(anytype, "PREFLIGHT_INTERVAL_SECONDS", 0),
               mock.patch.object(anytype.workspaces, "run_on",
                                 side_effect=[fleet.FleetError("not yet"), ""]) as run):
             self.backend.prepare_worker(
@@ -689,10 +777,36 @@ class PrepareWorkerTests(AnytypeTestCase):
 
         self.assertEqual(run.call_count, 2)
 
-    def test_preflight_fails_closed_without_leaking_the_key(self):
-        with (mock.patch.object(anytype, "PREFLIGHT_SECONDS", 0),
+    def test_preflight_stops_at_the_overall_deadline(self):
+        clock = [0.0]
+
+        def advance(seconds):
+            clock[0] += seconds
+
+        with (mock.patch.object(anytype.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(anytype.time, "sleep", side_effect=advance),
               mock.patch.object(anytype.workspaces, "run_on",
-                                side_effect=fleet.FleetError(f"down ({API_KEY})"))):
+                                side_effect=fleet.FleetError("not yet")) as run):
+            with self.assertRaises(backends.BackendError):
+                self.backend.prepare_worker(
+                    self.host, REPO_KEY, "smoke", self.ticket(), self.placement)
+
+        self.assertEqual(clock[0], anytype.PREFLIGHT_DEADLINE_SECONDS)
+        # Attempts at 0, 3, 6, 9, and 12 seconds; the budget is spent at 15.
+        self.assertEqual(run.call_count, 5)
+        self.assertEqual([call.kwargs["timeout"] for call in run.call_args_list],
+                         [15, 12, 9, 6, 3])
+
+    def test_preflight_fails_closed_without_leaking_the_key(self):
+        clock = [0.0]
+
+        def fail_attempt(*args, **kwargs):
+            clock[0] += kwargs["timeout"]
+            raise fleet.FleetError(f"down ({API_KEY})")
+
+        with (mock.patch.object(anytype.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(anytype.workspaces, "run_on",
+                                side_effect=fail_attempt)):
             with self.assertRaises(backends.BackendError) as caught:
                 self.backend.prepare_worker(
                     self.host, REPO_KEY, "smoke", self.ticket(), self.placement)
@@ -701,6 +815,26 @@ class PrepareWorkerTests(AnytypeTestCase):
         self.assertIn("anytype-cli", message)
         self.assertIn("worker", message)
         self.assertNotIn(API_KEY, message)
+
+    def test_a_slow_paseo_attempt_gets_only_the_remaining_budget(self):
+        clock = [0.0]
+        timeouts = []
+
+        def slow_run(command, *args, timeout=None, **kwargs):
+            timeouts.append(timeout)
+            clock[0] += timeout
+            raise subprocess.TimeoutExpired(command, timeout)
+
+        with (mock.patch.object(anytype.time, "monotonic", side_effect=lambda: clock[0]),
+              mock.patch.object(fleet.subprocess, "run", side_effect=slow_run)):
+            with self.assertRaises(backends.BackendError) as caught:
+                self.backend.prepare_worker(
+                    self.host, REPO_KEY, "smoke", self.ticket(), self.placement)
+
+        self.assertEqual(len(timeouts), 1)
+        self.assertAlmostEqual(timeouts[0], anytype.PREFLIGHT_DEADLINE_SECONDS)
+        self.assertEqual(clock[0], anytype.PREFLIGHT_DEADLINE_SECONDS)
+        self.assertIn("gave no answer in 15 seconds", str(caught.exception))
 
 
 class RoutingTests(unittest.TestCase):

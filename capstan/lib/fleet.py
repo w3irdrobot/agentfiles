@@ -32,15 +32,23 @@ class FleetError(RuntimeError):
 PASEO_TIMEOUT_SECONDS = 15 * 60
 
 
-def paseo(*args, prompt=None):
-    """Run a capstan-paseo command and return its JSON output."""
+def paseo(*args, prompt=None, timeout=PASEO_TIMEOUT_SECONDS):
+    """Run a capstan-paseo command and return its JSON output.
+
+    `timeout` bounds the helper call; callers with an overall deadline pass
+    what remains of it.
+    """
     command = [str(PASEO_HELPER), *args]
     try:
         result = subprocess.run(command, input=prompt, capture_output=True, text=True,
-                                timeout=PASEO_TIMEOUT_SECONDS)
+                                timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise FleetError(f"capstan-paseo {args[0]} gave no answer in "
-                         f"{PASEO_TIMEOUT_SECONDS // 60} minutes") from None
+        if timeout == PASEO_TIMEOUT_SECONDS:
+            waited = f"{PASEO_TIMEOUT_SECONDS // 60} minutes"
+        else:
+            waited = f"{timeout:g} seconds"
+        raise FleetError(
+            f"capstan-paseo {args[0]} gave no answer in {waited}") from None
     if result.returncode != 0:
         raise FleetError(result.stderr.strip() or f"capstan-paseo {args[0]} failed")
     return json.loads(result.stdout)

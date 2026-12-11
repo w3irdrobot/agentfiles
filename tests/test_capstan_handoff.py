@@ -80,6 +80,21 @@ class HandoffTests(unittest.TestCase):
         self.assertIn("Close the feature through its ticket backend with `capstan-ticket close`.",
                       prompt)
 
+    def test_close_out_sentences_are_the_ones_the_hamster_skill_quotes(self):
+        repo_files = cli.hamster_prompt(
+            "f", self.repo, self.repo / "docs/designs/f",
+            starts_in_repo=True, retires_in_repo=True)
+        external = cli.hamster_prompt(
+            "f", self.repo, "the Personal Space",
+            starts_in_repo=True, retires_in_repo=False)
+
+        self.assertIn("Retire the tickets in the repository at close-out.", repo_files)
+        self.assertNotIn("Close the feature through its ticket backend", repo_files)
+        self.assertIn(
+            "Close the feature through its ticket backend with `capstan-ticket close`.",
+            external)
+        self.assertNotIn("Retire the tickets in the repository", external)
+
 
 if __name__ == "__main__":
     unittest.main()

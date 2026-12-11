@@ -89,6 +89,24 @@ class TicketIdTests(unittest.TestCase):
         self.assertEqual(tickets.field_problems(None, frontmatter), [])
 
 
+class BodyTests(unittest.TestCase):
+    def test_a_first_line_frontmatter_fence_is_recognized(self):
+        self.assertTrue(tickets.body_starts_with_frontmatter("---\nstatus: blocked\n---\n"))
+        self.assertTrue(tickets.body_starts_with_frontmatter("---  \n"))
+
+    def test_other_bodies_are_not_frontmatter(self):
+        bodies = (
+            "",
+            "# Title\n",
+            "\n---\n",
+            "----\n",
+            "–––\n",  # en dashes, not a frontmatter fence
+        )
+        for body in bodies:
+            with self.subTest(body=body):
+                self.assertFalse(tickets.body_starts_with_frontmatter(body))
+
+
 class PlanErrorTests(unittest.TestCase):
     def assert_plan_error(self, documents, expected):
         plan = tickets.build_plan(documents)

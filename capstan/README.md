@@ -61,8 +61,14 @@ repos:
   github.com/maple-org/some-repo:
     backend: anytype
     space: Maple
-    project: some-slug            # optional; defaults to the repo name
+    project: some-slug            # optional; select an existing project by name
 ```
+
+Routing matches host, owner, and repository case-insensitively. Without
+`project`, Capstan finds the project by its `repo_key` property, and
+`capstan-ticket init-project` creates one named after the repository's last
+path segment. `project:` looks the project up by name instead, and names a
+new project when `init-project` creates it.
 
 `--tickets` / `--docs` / a positional directory force `repo-files` regardless of
 the config. The `anytype` backend keeps features, decisions, and tickets as
@@ -93,7 +99,9 @@ anytype auth apikey create my-node --space "Maple" --read-only
 ```
 
 A dedicated worker node gets `--read-only`; a shared PM and worker node (such
-as one running Hamster) needs `--read-write`.
+as one running Hamster) needs `--read-write`. A worker host's Paseo daemon must
+have `~/.local/bin` on its `PATH` so `paseo run` finds `capstan-ticket`;
+without it, the dispatch pre-flight fails closed.
 
 A Space is bootstrapped once with `capstan-ticket init-space --space Maple`,
 which idempotently creates the four Capstan types (`capstan_project`,
@@ -104,9 +112,9 @@ it leaves those types and properties in the Space. Then
 Hamster records the gaps and decisions in the Space and runs
 `capstan-ticket close --feature <feature>` instead of a retirement commit.
 
-Anytype's Markdown export drops blank lines, so paragraphs read through
-`capstan-ticket` arrive as consecutive lines, and a feature's body shows its
-title twice in the app: the object name and the `# ` heading.
+Anytype's Markdown export drops blank lines and code-fence languages;
+Capstan restores them when reading. A feature's body shows its title twice in
+the app: the object name and the `# ` heading.
 
 ## Workspace hooks
 

@@ -1,0 +1,37 @@
+{
+ "blocks": [
+  {
+   "id": "block-1",
+   "text": "First paragraph with **bold** text.",
+   "type": "paragraph"
+  },
+  {
+   "id": "block-2",
+   "text": "Second paragraph with *italic* text.",
+   "type": "paragraph"
+  },
+  {
+   "id": "block-3",
+   "text": "Third paragraph here.",
+   "type": "paragraph"
+  },
+  {
+   "id": "block-4",
+   "text": "item one",
+   "type": "bulleted_list_item"
+  },
+  {
+   "id": "block-5",
+   "text": "item two",
+   "type": "bulleted_list_item"
+  },
+  {
+   "id": "block-6",
+   "language": "python",
+   "text": "print(\"hi\")",
+   "type": "code"
+  }
+ ],
+ "id": "decisions-paragraphs",
+ "type": "capstan_decisions"
+}

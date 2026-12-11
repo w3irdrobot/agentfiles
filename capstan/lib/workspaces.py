@@ -36,9 +36,15 @@ def server_args(host):
     return [] if host.is_self else ["--server", host.server_id]
 
 
-def run_on(host, cwd, script):
-    """Run a bash script on `host` in `cwd`; its output, or FleetError if it fails."""
-    result = fleet.paseo("run", "--cwd", cwd, "--script", script, *server_args(host))
+def run_on(host, cwd, script, timeout=None):
+    """Run a bash script on `host` in `cwd`; its output, or FleetError if it fails.
+
+    `timeout` bounds the Paseo call when given, so a caller's overall deadline
+    also bounds an attempt that would otherwise wait for the default.
+    """
+    options = {} if timeout is None else {"timeout": timeout}
+    result = fleet.paseo("run", "--cwd", cwd, "--script", script,
+                         *server_args(host), **options)
     if result["exitCode"] != 0:
         raise fleet.FleetError(
             f"setup on {host.label} failed with exit {result['exitCode']}:\n{result['output']}")

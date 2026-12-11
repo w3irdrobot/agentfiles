@@ -98,6 +98,22 @@ class ResolveTests(unittest.TestCase):
 
         self.assertEqual(resolve(config).name, "repo-files")
 
+    def test_an_exact_repo_key_ignores_case(self):
+        entry = {"backend": "anytype", "space": "Personal"}
+        config = {"repos": {"GitHub.com/W3irdRobot/AgentFiles": entry}}
+
+        backend = resolve(config)
+
+        self.assertEqual((backend.name, backend.space_name), ("anytype", "Personal"))
+
+    def test_a_glob_ignores_case_in_host_owner_and_repository(self):
+        entry = {"backend": "anytype", "space": "Personal"}
+        config = {"repos": {"GitHub.com/W3irdRobot/*": entry}}
+
+        backend = resolve(config, repo_key="github.com/W3IRDROBOT/agentfiles")
+
+        self.assertEqual((backend.name, backend.space_name), ("anytype", "Personal"))
+
     def test_the_longest_glob_wins(self):
         config = {"repos": {"github.com/*": {"backend": "nope"},
                             "github.com/w3irdrobot/*": {"backend": "repo-files"}}}
@@ -235,6 +251,20 @@ class RepoFilesTests(unittest.TestCase):
         self.assertNotIn("Project decisions", text)
         self.assertIn("Feature decisions", text)
 
+    def test_read_doc_feature_only_returns_just_the_feature_markdown(self):
+        (self.repo / "docs/decisions.md").write_text("Project rule.\n")
+
+        text = self.backend.read_doc(REPO_KEY, "feat", "decisions", feature_only=True)
+
+        self.assertEqual(text, "# Decisions\n\nD-001 accepted.\n")
+
+    def test_read_doc_feature_only_is_empty_without_a_feature_doc(self):
+        (self.docs / "decisions.md").unlink()
+        (self.repo / "docs/decisions.md").write_text("Project rule.\n")
+
+        self.assertEqual(
+            self.backend.read_doc(REPO_KEY, "feat", "decisions", feature_only=True), "")
+
     def test_read_doc_decisions_without_any_doc_is_an_error(self):
         (self.docs / "decisions.md").unlink()
 
@@ -338,6 +368,21 @@ class RepoFilesTests(unittest.TestCase):
     def test_ticket_create_refuses_unknown_fields(self):
         with self.assertRaisesRegex(backends.BackendError, "unknown ticket field"):
             self.backend.ticket_create(REPO_KEY, "feat", "010", "Add a thing", {"sprint": 3})
+
+    def test_ticket_create_refuses_a_frontmatter_body(self):
+        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
+            self.backend.ticket_create(REPO_KEY, "feat", "010", "Add a thing", {},
+                                       "---\nstatus: blocked\n---\n")
+
+    def test_ticket_update_refuses_a_frontmatter_body(self):
+        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
+            self.backend.ticket_update(REPO_KEY, "feat", "001", {},
+                                       "---\nstatus: blocked\n---\n")
+
+    def test_doc_set_refuses_a_frontmatter_body(self):
+        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
+            self.backend.doc_set(REPO_KEY, "feat", "design",
+                                 "---\ntitle: no\n---\n")
 
     def test_ticket_create_refuses_fields_the_plan_would_reject(self):
         with self.assertRaisesRegex(backends.BackendError, "status must be one of"):

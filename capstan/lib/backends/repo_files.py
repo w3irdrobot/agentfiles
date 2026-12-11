@@ -20,7 +20,7 @@ DOCS_ROOT = Path("docs/designs")
 PROJECT_DECISIONS = Path("docs/decisions.md")
 TICKETS_DIR = "tickets"
 # The frontmatter ticket_create and ticket_update own, in the documented order.
-TICKET_FIELDS = ("status", "depends_on", "blockers", "os", "workload", "preserve_commits")
+TICKET_FIELDS = tickets.TICKET_WRITE_FIELDS
 FIELD_DEFAULTS = {"status": "planned", "depends_on": [], "blockers": [], **tickets.DEFAULTS}
 
 
@@ -76,14 +76,21 @@ class RepoFilesBackend(TicketBackend):
     def read_ticket(self, repo_key, feature, ticket_id):
         return self.ticket_path(feature, self.checked_id(ticket_id)).read_text()
 
-    def read_doc(self, repo_key, feature, kind):
+    def read_doc(self, repo_key, feature, kind, feature_only=False):
         docs = self.docs_dir(feature)
         if kind == "decisions":
-            return self.read_decisions(docs)
+            return self.read_decisions(docs, feature_only=feature_only)
         return self.read_file(self.doc_path(docs, kind))
 
-    def read_decisions(self, docs):
-        """The project's and the feature's decisions together, each headed (D-008)."""
+    def read_decisions(self, docs, feature_only=False):
+        """The project's and the feature's decisions together, each headed (D-008).
+
+        `feature_only` is the close-out read: just the feature's own Markdown,
+        with no heading, so it can be written back without the project section.
+        """
+        if feature_only:
+            path = docs / DECISIONS
+            return path.read_text() if path.is_file() else ""
         sources = [("Project decisions", self.repo / PROJECT_DECISIONS),
                    ("Feature decisions", docs / DECISIONS)]
         found = [(heading, path) for heading, path in sources if path.is_file()]
@@ -135,6 +142,7 @@ class RepoFilesBackend(TicketBackend):
         if not isinstance(title, str) or not title.strip():
             raise BackendError("a ticket needs a non-empty title")
         self.refuse_unknown_fields(fields)
+        self.validate_body(body)
         directory = self.tickets_dir(feature)
         if ticket_files.tickets_with_id(directory, ticket_id):
             raise BackendError(f"ticket {ticket_id} already exists in {directory}")
@@ -174,6 +182,7 @@ class RepoFilesBackend(TicketBackend):
                     raise BackendError("; ".join(problems))
                 text = ticket_files.set_frontmatter(text, fields, path.name)
             if body is not None:
+                self.validate_body(body)
                 text = ticket_files.replace_body(text, body, path.name)
         except ticket_files.TicketFileError as error:
             raise BackendError(str(error)) from None
@@ -187,6 +196,7 @@ class RepoFilesBackend(TicketBackend):
                                f"a ticket carries {', '.join(TICKET_FIELDS)}")
 
     def doc_set(self, repo_key, feature, kind, text):
+        self.validate_body(text)
         path = self.doc_path(self.docs_dir(feature), kind)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)

@@ -70,11 +70,55 @@ class RepoFilesTicketCliTests(TicketCliFixture):
                                  "## Feature decisions (docs/designs/f/decisions.md)\n\n"
                                  "Feature rule.\n")
 
+        feature_only, _ = self.ticket("doc", "decisions", "--feature-only")
+        self.assertEqual(feature_only, "Feature rule.\n")
+
+    def test_doc_feature_only_is_empty_when_the_feature_has_no_decisions(self):
+        project = self.repo / "docs/decisions.md"
+        project.parent.mkdir()
+        project.write_text("Project rule.\n")
+
+        output, _ = self.ticket("doc", "decisions", "--feature-only")
+
+        self.assertEqual(output, "")
+
+    def test_doc_feature_only_is_refused_for_the_design(self):
+        output, error = self.ticket("doc", "design", "--feature-only", expected=1)
+
+        self.assertEqual(output, "")
+        self.assertIn("--feature-only only applies to `doc decisions`", error)
+
     def test_doc_set_accepts_stdin(self):
         design = "# Replaced design\n"
         self.ticket("doc-set", "design", stdin=design)
 
         self.assertEqual((self.docs / "design.md").read_text(), design)
+
+    def test_ticket_create_refuses_a_body_with_a_frontmatter_header(self):
+        body = self.write_body("---\nstatus: blocked\n---\n")
+
+        output, error = self.ticket("ticket-create", "--id", "001", "--title", "Build",
+                                    "--body-file", body, expected=1)
+
+        self.assertEqual(output, "")
+        self.assertIn("settings go in flags", error)
+
+    def test_ticket_update_refuses_a_frontmatter_body_on_stdin(self):
+        self.ticket("ticket-create", "--id", "001", "--title", "Build")
+
+        output, error = self.ticket("ticket-update", "--id", "001", "--body-file", "-",
+                                    stdin="---\nstatus: done\n---\n", expected=1)
+
+        self.assertEqual(output, "")
+        self.assertIn("settings go in flags", error)
+        self.assertIn("status: planned", self.ticket("show", "001")[0])
+
+    def test_doc_set_refuses_a_frontmatter_body(self):
+        output, error = self.ticket("doc-set", "decisions", "--file", "-",
+                                    stdin="---\ntitle: no\n---\n", expected=1)
+
+        self.assertEqual(output, "")
+        self.assertIn("settings go in flags", error)
 
     def test_ticket_create_and_list_report_all_fields(self):
         self.ticket("ticket-create", "--id", "001", "--title", "First ticket")
@@ -146,6 +190,25 @@ class RepoFilesTicketCliTests(TicketCliFixture):
         self.assertEqual(json.loads(output)["available"], ["001"])
 
 
+class PlanDirectoryTests(TicketCliFixture):
+    def test_an_empty_ticket_directory_is_an_error(self):
+        empty = self.folder / "empty"
+        empty.mkdir()
+
+        output, _ = self.run_cli("capstan-plan", str(empty), expected=1)
+
+        self.assertIn(f"no ticket files in {empty}", output)
+
+    def test_a_directory_with_no_ticket_files_is_an_error(self):
+        empty = self.folder / "empty"
+        empty.mkdir()
+        (empty / "README.md").write_text("No tickets yet.\n")
+
+        output, _ = self.run_cli("capstan-plan", str(empty), expected=1)
+
+        self.assertIn(f"no ticket files in {empty}", output)
+
+
 class CheckoutKeyTests(unittest.TestCase):
     def test_an_unparseable_origin_fails_closed_instead_of_using_repo_files(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -195,6 +258,15 @@ class ExternalTicketCliTests(TicketCliFixture):
         self.assertEqual(output, f"{self.KEY}\n")
         self.backend.read_ticket.assert_called_once_with(self.KEY, "f", "ENG-142")
         self.backend.read_doc.assert_called_once_with(self.KEY, "f", "decisions")
+
+    def test_feature_only_decisions_passes_the_flag_to_the_backend(self):
+        self.backend.read_doc.return_value = "Feature rule.\n"
+
+        output, _ = self.ticket("doc", "decisions", "--feature-only")
+
+        self.assertEqual(output, "Feature rule.\n")
+        self.backend.read_doc.assert_called_once_with(
+            self.KEY, "f", "decisions", feature_only=True)
 
     def test_external_writes_send_only_the_requested_changes(self):
         self.ticket("feature-create", "--title", "Feature")

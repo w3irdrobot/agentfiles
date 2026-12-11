@@ -1,0 +1,6 @@
+{
+ "etag": "etag-fixture",
+ "id": "decisions-paragraphs",
+ "markdown": "# Paragraph decisions   \nFirst paragraph with **bold** text.   \nSecond paragraph with *italic* text.   \nThird paragraph here.   \n- item one   \n- item two   \n   \n```\nprint(\"hi\")\n```\n",
+ "type": "capstan_decisions"
+}

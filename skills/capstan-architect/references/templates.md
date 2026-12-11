@@ -114,12 +114,12 @@ Hamster reads the estimate from the `Expected size` line, so keep that label.
   instead of squashing them into one.
 
 With an external ticket backend there is no frontmatter: `--body-file` takes
-the body only (from `# <id> — <outcome>` down). Frontmatter in the file stays
-in the body as visible text while the ticket is created with the defaults, so
-leave it out. `ticket-create` takes each field above as a flag (`--os`,
-`--workload`, `--preserve-commits`, `--depends-on`, `--blocker`), and anything
-not passed as a flag takes the default — pass every non-default field
-explicitly.
+the body only (from `# <id> — <outcome>` down). `ticket-create`,
+`ticket-update`, and `doc-set` refuse a body whose first line is `---`, so
+leave frontmatter out; settings go in flags. `ticket-create` takes each field
+above as a flag (`--os`, `--workload`, `--preserve-commits`, `--depends-on`,
+`--blocker`), and anything not passed as a flag takes the default — pass every
+non-default field explicitly.
 
 ```markdown
 ---
