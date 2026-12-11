@@ -1,0 +1,220 @@
+{
+ "$schema": "https://schemas.anytype.io/anyblock/2.0/object.schema.json",
+ "blocks": [
+  {
+   "id": "dataview",
+   "properties": [
+    {
+     "format": "text",
+     "property": "name"
+    },
+    {
+     "format": "date",
+     "property": "created_date"
+    },
+    {
+     "format": "objects",
+     "property": "creator"
+    },
+    {
+     "format": "date",
+     "property": "last_modified_date"
+    },
+    {
+     "format": "objects",
+     "property": "last_modified_by"
+    },
+    {
+     "format": "date",
+     "property": "lastOpenedDate"
+    },
+    {
+     "format": "objects",
+     "property": "backlinks"
+    },
+    {
+     "format": "text",
+     "property": "ticket_id"
+    },
+    {
+     "format": "objects",
+     "property": "project"
+    },
+    {
+     "format": "objects",
+     "property": "feature"
+    },
+    {
+     "format": "select",
+     "property": "status"
+    },
+    {
+     "format": "objects",
+     "property": "depends_on"
+    },
+    {
+     "format": "text",
+     "property": "blockers"
+    },
+    {
+     "format": "select",
+     "property": "os"
+    },
+    {
+     "format": "select",
+     "property": "workload"
+    },
+    {
+     "format": "checkbox",
+     "property": "preserve_commits"
+    }
+   ],
+   "type": "dataview",
+   "views": [
+    {
+     "columns": [
+      {
+       "property": "name",
+       "width": 200
+      },
+      {
+       "hidden": true,
+       "property": "created_date",
+       "width": 200
+      },
+      {
+       "hidden": true,
+       "property": "creator",
+       "width": 200
+      },
+      {
+       "hidden": true,
+       "property": "last_modified_date",
+       "width": 200
+      },
+      {
+       "hidden": true,
+       "property": "last_modified_by",
+       "width": 200
+      },
+      {
+       "hidden": true,
+       "property": "lastOpenedDate",
+       "width": 200
+      },
+      {
+       "hidden": true,
+       "property": "backlinks",
+       "width": 200
+      },
+      {
+       "property": "ticket_id",
+       "width": 200
+      },
+      {
+       "property": "project",
+       "width": 200
+      },
+      {
+       "property": "feature",
+       "width": 200
+      },
+      {
+       "property": "status",
+       "width": 100
+      },
+      {
+       "property": "depends_on",
+       "width": 200
+      },
+      {
+       "property": "blockers",
+       "width": 200
+      },
+      {
+       "property": "os",
+       "width": 100
+      },
+      {
+       "property": "workload",
+       "width": 100
+      },
+      {
+       "property": "preserve_commits",
+       "width": 100
+      }
+     ],
+     "id": "default",
+     "name": "All",
+     "sorts": [
+      {
+       "direction": "desc",
+       "id": "byLastModifiedDate",
+       "property": "last_modified_date"
+      }
+     ]
+    }
+   ]
+  }
+ ],
+ "formatVersion": "2.0",
+ "id": "fixture-id",
+ "kind": "object_type",
+ "properties": {
+  "created_date": "2026-12-11T04:53:19Z",
+  "name": "Capstan Ticket"
+ },
+ "type": "object_type",
+ "type_settings": {
+  "api_key": "capstan_ticket",
+  "layout": "basic",
+  "plural_name": "Capstan Tickets",
+  "property_definitions": [
+   {
+    "format": "text",
+    "name": "Ticket ID",
+    "property": "ticket_id"
+   },
+   {
+    "format": "objects",
+    "name": "Project",
+    "property": "project"
+   },
+   {
+    "format": "objects",
+    "name": "Feature",
+    "property": "feature"
+   },
+   {
+    "format": "select",
+    "name": "Status",
+    "property": "status"
+   },
+   {
+    "format": "objects",
+    "name": "Depends on",
+    "property": "depends_on"
+   },
+   {
+    "format": "text",
+    "name": "Blockers",
+    "property": "blockers"
+   },
+   {
+    "format": "select",
+    "name": "OS",
+    "property": "os"
+   },
+   {
+    "format": "select",
+    "name": "Workload",
+    "property": "workload"
+   },
+   {
+    "format": "checkbox",
+    "name": "Preserve commits",
+    "property": "preserve_commits"
+   }
+  ]
+ }
+}

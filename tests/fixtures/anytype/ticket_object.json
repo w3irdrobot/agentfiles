@@ -1,0 +1,39 @@
+{
+ "$schema": "https://schemas.anytype.io/anyblock/2.0/object.schema.json",
+ "blocks": [
+  {
+   "id": "0dd87",
+   "text": "First body.",
+   "type": "paragraph"
+  }
+ ],
+ "formatVersion": "2.0",
+ "id": "ticket-001",
+ "properties": {
+  "blockers": "",
+  "created_date": "2026-12-11T04:53:24Z",
+  "depends_on": [],
+  "feature": [
+   "feature-smoke"
+  ],
+  "last_modified_date": "2026-12-11T04:53:24Z",
+  "name": "First ticket",
+  "origin": "api",
+  "os": [
+   "any"
+  ],
+  "preserve_commits": false,
+  "project": [
+   "project-smoke"
+  ],
+  "resolved_layout": "basic",
+  "status": [
+   "done"
+  ],
+  "ticket_id": "001",
+  "workload": [
+   "heavy"
+  ]
+ },
+ "type": "capstan_ticket"
+}

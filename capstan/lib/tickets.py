@@ -114,22 +114,26 @@ def reference_problems(tickets):
     by_id = {}
     for ticket in tickets:
         if ticket.id in by_id:
-            first_file = by_id[ticket.id].file
-            problems.append(f"duplicate id {ticket.id} in {first_file} and {ticket.file}")
+            first = by_id[ticket.id]
+            problems.append(
+                f"duplicate id {ticket.id} in {first.file or first.id} "
+                f"and {ticket.file or ticket.id}")
         by_id[ticket.id] = ticket
 
     for ticket in tickets:
+        # External backends have no file name, so their ID names the source.
+        source = ticket.file or ticket.id
         if ticket.id in ticket.depends_on:
-            problems.append(f"{ticket.file}: depends on itself")
+            problems.append(f"{source}: depends on itself")
         repeated = sorted({d for d in ticket.depends_on if ticket.depends_on.count(d) > 1})
         if repeated:
-            problems.append(f"{ticket.file}: lists dependency {', '.join(repeated)} more than once")
+            problems.append(f"{source}: lists dependency {', '.join(repeated)} more than once")
         missing = [dependency for dependency in ticket.depends_on if dependency not in by_id]
         if missing:
-            problems.append(f"{ticket.file}: depends on missing ticket(s) {', '.join(missing)}")
+            problems.append(f"{source}: depends on missing ticket(s) {', '.join(missing)}")
         has_no_reason = not ticket.depends_on and not ticket.blockers
         if ticket.status == "blocked" and has_no_reason:
-            problems.append(f"{ticket.file}: blocked with no depends_on or blockers")
+            problems.append(f"{source}: blocked with no depends_on or blockers")
 
     cycle = find_cycle(by_id)
     if cycle:

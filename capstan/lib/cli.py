@@ -459,6 +459,14 @@ def ticket_command(argv):
     doc.add_argument("kind", choices=("design", "decisions"))
     projects = commands.add_parser("projects", help="list projects in the backend")
     projects.add_argument("--json", action="store_true")
+    init_space = commands.add_parser(
+        "init-space", help="create the Capstan types and properties in an Anytype Space")
+    init_space.add_argument("--space", required=True,
+                            help="Space name from anytype.yaml")
+    init_project = commands.add_parser(
+        "init-project", help="create this repository's project in Anytype")
+    init_project.add_argument("--space", help="override the Space from backends.yaml")
+    init_project.add_argument("--project", help="project name/slug to create or reuse")
     status = commands.add_parser("status", help="set a ticket's status")
     status.add_argument("id")
     status.add_argument("status", choices=tickets.STATUSES)
@@ -478,13 +486,31 @@ def ticket_command(argv):
                         ticket_create, ticket_update, doc_set)
     for command in backend_commands:
         add_backend_options(command)
-    # `projects` lists across a backend, so it takes no feature.
+    # `projects` lists across a backend, and init-project creates one, so
+    # neither takes a feature. init-space names its Space directly.
     add_backend_options(projects, feature=False)
+    add_backend_options(init_project, feature=False)
     args = parser.parse_args(argv)
+
+    if args.action == "init-space":
+        backend = backends.anytype.AnytypeBackend(Path.cwd(),
+                                                  entry={"space": args.space})
+        print(json.dumps(backend.init_space(), indent=2))
+        return 0
 
     repo = repo_root(args.repo)
     key = checkout_key(repo, allow_local=True)
     backend = backends.resolve_backend(repo, key)
+    if args.action == "init-project":
+        if not isinstance(backend, backends.anytype.AnytypeBackend):
+            raise backends.BackendError(
+                f"{key} uses the {backend.name} backend; init-project needs anytype")
+        if args.space:
+            backend.space_name = args.space
+        if args.project:
+            backend.project_name = args.project
+        print(json.dumps(backend.init_project(key), indent=2))
+        return 0
     if args.action == "projects":
         entries = backend.list_projects(key)
         if args.json:
@@ -576,7 +602,9 @@ def checkout_key(repo, *, allow_local=False):
     """The repository's `host/owner/name` key.
 
     `allow_local` falls back to the folder name for a checkout with no origin,
-    which `repo-files` can serve without a hosted remote.
+    which `repo-files` can serve without a hosted remote. An origin that exists
+    but can't be parsed is never treated as local: a repo routed to an external
+    backend would silently write into the checkout instead.
     """
     remote = gitops.git(repo, "config", "--get", "remote.origin.url", check=False)
     if remote.returncode not in (0, MISSING_CONFIG_EXIT):
@@ -586,12 +614,7 @@ def checkout_key(repo, *, allow_local=False):
         if not allow_local:
             raise gitops.GitError(f"{repo} has no origin remote")
         return repo.name
-    try:
-        return gitops.repo_key(url)
-    except gitops.GitError:
-        if not allow_local:
-            raise
-        return repo.name
+    return gitops.repo_key(url)
 
 
 @contextmanager

@@ -16,6 +16,7 @@ ROLES_DIR = CAPSTAN_ROOT / "roles"
 SELF_TAGS_PATH = Path.home() / ".config/capstan/self.yaml"
 WORKSPACE_HOOKS_PATH = Path.home() / ".config/capstan/workspaces.yaml"
 BACKENDS_CONFIG_PATH = Path.home() / ".config/capstan/backends.yaml"
+ANYTYPE_CONFIG_PATH = Path.home() / ".config/capstan/anytype.yaml"
 STATE_ROOT = Path.home() / ".local/state/capstan"
 TOOLS = Path(os.environ.get("CAPSTAN_TOOLS", STATE_ROOT / "tools"))
 GLOBAL_GITIGNORE = CAPSTAN_ROOT.parent / "git/ignore"
@@ -77,6 +78,38 @@ def load_backends_config():
     if not BACKENDS_CONFIG_PATH.exists():
         return {}
     return yaml.safe_load(BACKENDS_CONFIG_PATH.read_text()) or {}
+
+
+def load_anytype_config():
+    """This node's Anytype connection and per-Space keys (D-002, D-010).
+
+    The file is node-local and holds API keys, so errors name the path and the
+    missing piece but never the file's contents.
+    """
+    if not ANYTYPE_CONFIG_PATH.exists():
+        raise FleetError(
+            f"{ANYTYPE_CONFIG_PATH} is missing; add the Anytype url, api_version, "
+            "and a Space API key")
+    try:
+        config = yaml.safe_load(ANYTYPE_CONFIG_PATH.read_text()) or {}
+    except yaml.YAMLError as error:
+        # PyYAML's full error quotes the offending source line, which can
+        # hold the API key. Report only where parsing stopped.
+        mark = getattr(error, "problem_mark", None) or getattr(error, "context_mark", None)
+        where = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise FleetError(f"{ANYTYPE_CONFIG_PATH} isn't valid YAML{where}") from None
+    if not isinstance(config, dict):
+        raise FleetError(
+            f"{ANYTYPE_CONFIG_PATH} must hold a mapping with url, api_version, and spaces")
+    spaces = config.get("spaces")
+    if not isinstance(spaces, dict) or not spaces:
+        raise FleetError(
+            f"{ANYTYPE_CONFIG_PATH} needs a spaces: mapping with an API key per Space")
+    for name, entry in spaces.items():
+        key = entry.get("api_key") if isinstance(entry, dict) else None
+        if not isinstance(key, str) or not key:
+            raise FleetError(f"{ANYTYPE_CONFIG_PATH} has no API key for Space {name!r}")
+    return config
 
 
 def load_model_pool():

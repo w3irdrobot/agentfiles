@@ -146,6 +146,24 @@ class RepoFilesTicketCliTests(TicketCliFixture):
         self.assertEqual(json.loads(output)["available"], ["001"])
 
 
+class CheckoutKeyTests(unittest.TestCase):
+    def test_an_unparseable_origin_fails_closed_instead_of_using_repo_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            cli.gitops.git(tmp, "init", "--quiet", str(repo))
+            cli.gitops.git(repo, "remote", "add", "origin", "not a remote url")
+
+            with self.assertRaisesRegex(cli.gitops.GitError, "can't tell host/owner/name"):
+                cli.checkout_key(repo, allow_local=True)
+
+    def test_a_checkout_without_origin_can_still_use_its_folder_name(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "local-repo"
+            cli.gitops.git(tmp, "init", "--quiet", str(repo))
+
+            self.assertEqual(cli.checkout_key(repo, allow_local=True), "local-repo")
+
+
 class ExternalTicketCliTests(TicketCliFixture):
     def setUp(self):
         super().setUp()

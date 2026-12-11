@@ -24,6 +24,8 @@ class TicketBackend(ABC):
     name = ""
     # Whether Hamster retires the feature's tickets with a commit in the repo.
     retires_in_repo = False
+    # Whether the backend needs its backends.yaml entry to be constructed.
+    wants_entry = False
 
     @abstractmethod
     def read_plan(self, repo_key, feature):

@@ -7,13 +7,13 @@ routes a repository to one by name, and a repository it doesn't route uses
 
 import fleet
 
-from . import repo_files
+from . import anytype, repo_files
 # Both re-exported so a backend is written against `backends.TicketBackend`.
 from .base import BackendError as BackendError, TicketBackend as TicketBackend
 
 
 # The backends Capstan ships, by the name backends.yaml routes with.
-BUILTINS = {"repo-files": repo_files.RepoFilesBackend}
+BUILTINS = {"repo-files": repo_files.RepoFilesBackend, "anytype": anytype.AnytypeBackend}
 
 
 def matching_entry(repos, repo_key):
@@ -60,4 +60,6 @@ def resolve_backend(repo, repo_key, tickets_dir=None, config=None):
     if backend is None:
         known = ", ".join(sorted(BUILTINS))
         raise BackendError(f"unknown ticket backend {name!r} for {repo_key}; known: {known}")
+    if getattr(backend, "wants_entry", False):
+        return backend(repo, tickets_dir, entry=entry)
     return backend(repo, tickets_dir)

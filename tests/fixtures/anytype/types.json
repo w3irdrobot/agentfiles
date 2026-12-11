@@ -1,0 +1,68 @@
+{
+ "data": [
+  {
+   "key": "audio",
+   "name": "Audio"
+  },
+  {
+   "key": "bookmark",
+   "name": "Bookmark"
+  },
+  {
+   "key": "capstan_decisions",
+   "name": "Capstan Decisions"
+  },
+  {
+   "key": "capstan_feature",
+   "name": "Capstan Feature"
+  },
+  {
+   "key": "capstan_project",
+   "name": "Capstan Project"
+  },
+  {
+   "key": "capstan_ticket",
+   "name": "Capstan Ticket"
+  },
+  {
+   "key": "chat_derived",
+   "name": "Chat"
+  },
+  {
+   "key": "collection",
+   "name": "Collection"
+  },
+  {
+   "key": "file",
+   "name": "File"
+  },
+  {
+   "key": "image",
+   "name": "Image"
+  },
+  {
+   "key": "page",
+   "name": "Page"
+  },
+  {
+   "key": "query",
+   "name": "Query"
+  },
+  {
+   "key": "participant",
+   "name": "Space member"
+  },
+  {
+   "key": "template",
+   "name": "Template"
+  },
+  {
+   "key": "video",
+   "name": "Video"
+  }
+ ],
+ "has_more": false,
+ "limit": 100,
+ "offset": 0,
+ "total": 15
+}
