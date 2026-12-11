@@ -7,8 +7,8 @@ agent-driven node skills, which describe the work in prose and leave an agent to
 improvise commands on each run.
 
 Status: accepted direction, rebuilding in small features proven live starting
-with AWS (`keel-aws`). Decisions are recorded in the
-[decision log](decisions.md). Nothing is built on `main` yet.
+with AWS. `keel-aws` is built and waiting on its live trial. Decisions are
+recorded in the [decision log](decisions.md).
 
 ## The problem
 
@@ -285,7 +285,15 @@ None block `keel-aws`. These remain for later features:
 - **Fedora Cloud AMI & cloud-init verification (live trial of `keel-aws`):**
   Confirm the Fedora official AMI filter, `disable_root: false` key login,
   non-sudo execution user creation, and attached EBS data volume device name on
-  a real EC2 instance before starting the Ansible `base` feature.
+  a real EC2 instance before starting the Ansible `base` feature. The AMI
+  lookup matches `Fedora-Cloud-Base-AmazonEC2.*` with `most_recent = true`, so
+  it could pick a Beta image from the same account; `ami_id` pins one.
+- **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
+  example-fleet contract test match HCL with regular expressions, and the
+  contract test hardcodes `module.builder_1`. Harmless refactors can break them.
+  Revisit if they start getting in the way.
+- **Root README layout (`keel-aws`):** The directory tree at the top of
+  `README.md` doesn't list `keel/` yet.
 - **YubiKey policy & OpenTofu state encryption:** Confirm PIV slot/touch policy
   for `age-plugin-yubikey` and exact `TF_ENCRYPTION` syntax for the pinned
   OpenTofu version. Blocks the secrets/state-encryption feature.

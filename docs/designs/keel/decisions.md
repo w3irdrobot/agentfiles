@@ -296,3 +296,33 @@ outside its job.
 
 **Tradeoff:** Keel does not protect against a malicious fleet file or an
 adversarial local user trying to trick `root` on the same machine.
+
+## D-021 — Keel runs from a Linux workstation for now
+
+Accepted: 2026-12-11
+
+**Choice:** Keel is built and tested for my Linux workstation only. `flake.nix`
+still exposes `keel-tools` for `aarch64-linux` and `aarch64-darwin`, but neither
+has been built or tested, and macOS QA is skipped.
+
+**Why:** Every Keel run for the foreseeable future happens on my Linux machine,
+so macOS coverage would cost time and buy nothing.
+
+**Tradeoff:** Running `keel` from a Mac, including under its stock Bash 3.2, is
+unproven until a feature needs it.
+
+## D-022 — Bootstrap SSH stays open until Tailscale closes it
+
+Accepted: 2026-12-11
+
+**Choice:** `--bootstrap-ssh` opens port 22 to this machine's `/32`, and that
+rule stays until the Tailscale feature replaces it. `keel` sets
+`TF_VAR_bootstrap_ssh_cidr` only when `--bootstrap-ssh` or `--ssh-cidr` is
+passed, and it doesn't clear one I exported myself.
+
+**Why:** Port 22 is only meant to be reachable from my IP while there is no
+tailnet, and `keel-aws` stops at creating the box. Managing an inherited
+variable would complicate the CLI for a case that doesn't arise in that flow.
+
+**Tradeoff:** If I export `TF_VAR_bootstrap_ssh_cidr` by hand, a later
+`keel apply` without flags keeps port 22 open to that CIDR.
