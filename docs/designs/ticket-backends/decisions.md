@@ -152,3 +152,23 @@ instructions.
 
 **Tradeoff:** Slightly larger CLI surface to implement and test compared to a
 read-plus-status-only wrapper.
+
+## D-010 — Use the v2 HTTP API for Space-scoped keys
+
+Accepted: 2026-12-11, by the user
+
+**Choice:** The `anytype` backend talks to `anytype-cli`'s local HTTP API v2
+(`/v2/...`), not v1.
+
+**Why:** On `anytype-cli` v0.5.4, v1 refuses any key limited to specific
+Spaces or to read-only access (`403 v1_not_available_for_scoped_keys`), while
+`/v2/spaces` accepts such a key and lists only its granted Spaces. Per-Space
+keys are what keep a Maple worker out of `Personal`
+([D-004](#d-004--anytype-space-schema), the design's isolation model), so v1
+would force all-Spaces keys on every node. Verified live against the
+`Capstan Test` Space on `agent-node`, 2026-12-11.
+
+**Tradeoff:** The design's original payload notes came from v1 docs; ticket
+003 re-derives request and response shapes from the running service's
+`/docs/openapi.json` and live calls.
+

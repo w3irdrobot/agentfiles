@@ -51,7 +51,7 @@ Included:
   `capstan-ticket init-space` and `capstan-ticket init-project` in
   `capstan/lib/cli.py`.
 - Live verification against the real `anytype-cli` test Space on `agent-node`:
-  confirm exact v1 API request/response payloads, capture sanitized fixtures
+  confirm exact v2 API request/response payloads ([D-010](../decisions.md#d-010--use-the-v2-http-api-for-space-scoped-keys)), capture sanitized fixtures
   from real `anytype-cli` responses for `tests/test_capstan_anytype.py`, and
   clean up test objects created in the test Space.
 
@@ -75,8 +75,8 @@ Out of scope:
 
 ## Implementation plan
 
-1. Verify live `anytype-cli` v1 API endpoints against the test Space on
-   `agent-node` (`GET /v1/spaces`, type/property/tag creation, object create,
+1. Verify live `anytype-cli` v2 API endpoints against the test Space on
+   `agent-node` (`GET /v2/spaces`, using `/docs/openapi.json`, type/property/tag creation, object create,
    `PATCH`, `GET` markdown body, `objects` relations, `select` tag keys,
    query filtering) and record any schema/header specifics.
 2. Add `ANYTYPE_CONFIG_PATH` and `load_anytype_config()` to

@@ -215,7 +215,7 @@ Wraps `ticket_files.py` with today's behavior intact:
 
 #### `anytype` (centralized E2EE multi-project workspace)
 
-Uses the local HTTP API (`http://127.0.0.1:31012/v1/...`) exposed by the
+Uses the local HTTP API v2 (`http://127.0.0.1:31012/v2/...`, [D-010](decisions.md#d-010--use-the-v2-http-api-for-space-scoped-keys)) exposed by the
 official `anytype-cli` daemon (`anytype service install && anytype service start`),
 synced initially over Anytype's hosted E2EE network ([D-002](decisions.md#d-002--use-anytype-as-the-centralized-e2ee-backend),
 [D-005](decisions.md#d-005--start-on-anytypes-hosted-e2ee-sync-network)).
@@ -346,14 +346,13 @@ Not built in this feature, verified against the same interface:
 
 ## Open questions
 
-1. **Live Anytype API v1 verification (enabling check):** Endpoints and
-   property formats (`text`, `select`, `checkbox`, `objects`, `markdown` body)
-   were verified from `developers.anytype.io`, but not yet run against a live
-   `anytype-cli` instance. Ticket `003` is blocked on installing and
-   authenticating `anytype-cli` with a test Space on `agent-node` so exact v1
-   request/response payloads (including `select` tag keys, `objects` relation
-   serialization, `markdown` round-tripping, and cross-node sync latency) are
-   verified live and captured as real test fixtures.
+1. **Live Anytype API v2 verification (enabling check):** `anytype-cli` v0.5.4
+   is running on `agent-node` with a `Capstan Test` Space and a Space-scoped
+   read-write key. Ticket `003` verifies exact v2 request/response payloads
+   (including `select` tag keys, `objects` relation serialization, `markdown`
+   round-tripping, and cross-node sync latency) against it, using the
+   service's own `/docs/openapi.json`, and captures them as real test
+   fixtures.
 
 ## Supporting documents
 
