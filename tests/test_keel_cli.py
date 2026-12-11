@@ -58,6 +58,8 @@ NODES = {
     "no-user": {"public_ip": "198.51.100.11"},
 }
 
+COMMANDS = ("init", "plan", "apply", "destroy", "output", "ssh", "version")
+
 EXAMPLE_FLEET = ROOT / "keel/examples/aws-fleet"
 # The per-node fields keel ssh reads now and Ansible inventory will read later.
 NODE_FIELDS = (
@@ -123,7 +125,7 @@ class HelpTests(KeelTestCase):
                 result = self.keel(flag)
 
                 self.assertEqual(result.returncode, 0, result.stderr)
-                for command in ("init", "plan", "apply", "destroy", "output", "ssh", "version"):
+                for command in COMMANDS:
                     self.assertIn(f"  {command} ", result.stdout)
                 self.assertIn("--bootstrap-ssh", result.stdout)
                 self.assertIn("--ssh-cidr", result.stdout)
@@ -135,6 +137,25 @@ class HelpTests(KeelTestCase):
         result = self.keel("--help")
 
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_every_command_prints_usage_for_help_without_the_tools(self):
+        shutil.rmtree(self.tools)
+        self.tools.mkdir()
+
+        for command in COMMANDS:
+            for flag in ("--help", "-h"):
+                with self.subTest(command=command, flag=flag):
+                    result = self.keel(command, flag)
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("Usage: keel", result.stdout)
+
+    def test_help_wins_over_arguments_the_command_would_reject(self):
+        result = self.keel("destroy", "fleets/personal", "-auto-approve", "--help")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Usage: keel", result.stdout)
+        self.assertEqual(self.calls("tofu"), [])
 
     def test_no_command_prints_usage_and_fails(self):
         result = self.keel()
@@ -184,6 +205,14 @@ class TofuCommandTests(KeelTestCase):
                 tofu = self.only_call("tofu")
                 self.assertEqual(tofu["args"],
                                  ["-chdir=fleets/personal", command, "-input=false", "--extra"])
+
+    def test_help_after_the_separator_goes_to_tofu(self):
+        result = self.keel("plan", "fleets/personal", "--", "--help")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Usage: keel", result.stdout)
+        self.assertEqual(self.only_call("tofu")["args"],
+                         ["-chdir=fleets/personal", "plan", "--help"])
 
     def test_the_fleet_is_required(self):
         result = self.keel("init")
@@ -307,6 +336,12 @@ class SshTests(KeelTestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10", "-A", "uptime"])
+
+    def test_help_after_the_separator_goes_to_ssh(self):
+        result = self.keel("ssh", "fleets/personal", "builder-1", "--", "-h")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10", "-h"])
 
     def test_an_unknown_node_fails(self):
         result = self.keel("ssh", "fleets/personal", "builder-9")

@@ -34,7 +34,6 @@ and point the module sources at your `agentfiles` checkout:
 
 ```bash
 cp -r keel/examples/aws-fleet/ ~/projects/fleets/personal/
-cd ~/projects/fleets/personal/
 ```
 
 Edit the two `source = "../../tofu/modules/..."` lines in `main.tf` to a pinned
@@ -64,7 +63,8 @@ feature.
 ## Live trial
 
 With AWS credentials available to OpenTofu (for example
-`AWS_PROFILE=admin`), from the fleet repository's parent:
+`AWS_PROFILE=admin`), run these from `~/projects`, so `fleets/personal`
+resolves to the fleet you copied:
 
 ```bash
 keel init fleets/personal

@@ -97,10 +97,6 @@ parse_args() {
 			shift
 			break
 			;;
-		-h | --help)
-			usage
-			exit 0
-			;;
 		--bootstrap-ssh)
 			require_option_for "$command" "$1" plan apply
 			bootstrap_ssh=true
@@ -254,6 +250,20 @@ ssh_to_node() {
 	exec ssh "$user@$public_ip" "$@"
 }
 
+# Every subcommand answers -h and --help with the shared usage, before it needs
+# the tools or checks its other arguments. Anything after "--" belongs to tofu
+# or ssh, so a --help there is theirs.
+asks_for_help() {
+	local argument
+	for argument in "$@"; do
+		case "$argument" in
+		--) return 1 ;;
+		-h | --help) return 0 ;;
+		esac
+	done
+	return 1
+}
+
 print_versions() {
 	if (($# > 0)); then
 		usage_error "keel version takes no arguments"
@@ -280,6 +290,11 @@ main() {
 		usage_error "unknown command: $command"
 		;;
 	esac
+
+	if asks_for_help "$@"; then
+		usage
+		return
+	fi
 
 	require_tools
 	case "$command" in
