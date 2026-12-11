@@ -407,6 +407,12 @@ class SshTests(KeelTestCase):
         jq.symlink_to(REAL_JQ)
         (self.scratch / "nodes.json").write_text(json.dumps(NODES))
 
+    def write_key(self, relative_path):
+        path = self.scratch / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test@example\n")
+        return path
+
     def test_ssh_logs_in_as_the_execution_user(self):
         result = self.keel("ssh", "builder-1")
 
@@ -414,6 +420,121 @@ class SshTests(KeelTestCase):
         tofu = self.only_call("tofu")
         self.assertEqual(tofu["args"], ["-chdir=.", "output", "-json", "nodes"])
         self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_ssh_offers_agent_keys_in_sorted_order(self):
+        self.write_key("keys/agent/b.pub")
+        self.write_key("keys/agent/a.pub")
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", "./keys/agent/a.pub",
+                "-i", "./keys/agent/b.pub",
+                "w3irdrobot@198.51.100.10",
+            ],
+        )
+
+    def test_ssh_root_uses_root_keys_folder(self):
+        self.write_key("keys/root/b.pub")
+        self.write_key("keys/root/a.pub")
+        self.write_key("keys/agent/alex.pub")
+
+        result = self.keel("ssh", "builder-1", "--user", "root")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", "./keys/root/a.pub",
+                "-i", "./keys/root/b.pub",
+                "root@198.51.100.10",
+            ],
+        )
+
+    def test_ssh_non_root_user_override_uses_agent_keys_folder(self):
+        self.write_key("keys/root/admin.pub")
+        self.write_key("keys/agent/alex.pub")
+
+        result = self.keel("ssh", "builder-1", "--user", "fedora")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", "./keys/agent/alex.pub",
+                "fedora@198.51.100.10",
+            ],
+        )
+
+    def test_ssh_without_pub_keys_passes_no_identity_options(self):
+        agent_dir = self.scratch / "keys/agent"
+        agent_dir.mkdir(parents=True)
+        (agent_dir / "README.md").write_text("not a key\n")
+        self.write_key("keys/root/admin.pub")
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_ssh_ignores_non_pub_files_beside_pub_keys(self):
+        self.write_key("keys/agent/alex.pub")
+        (self.scratch / "keys/agent/README.md").write_text("notes\n")
+        (self.scratch / "keys/agent/alex.pub.bak").write_text("backup\n")
+        (self.scratch / "keys/agent/dir.pub").mkdir()
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", "./keys/agent/alex.pub",
+                "w3irdrobot@198.51.100.10",
+            ],
+        )
+
+    def test_ssh_keys_work_with_fleet_option_and_spaces_in_paths(self):
+        fleet = self.scratch / "my fleet"
+        self.write_key("my fleet/keys/agent/second key.pub")
+        self.write_key("my fleet/keys/agent/first key.pub")
+
+        result = self.keel("ssh", "builder-1", "--fleet", f"{fleet}/")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", f"{fleet}/keys/agent/first key.pub",
+                "-i", f"{fleet}/keys/agent/second key.pub",
+                "w3irdrobot@198.51.100.10",
+            ],
+        )
+
+    def test_ssh_passthrough_arguments_follow_destination_when_keys_are_present(self):
+        self.write_key("keys/agent/alex.pub")
+
+        result = self.keel("ssh", "builder-1", "--", "-A", "uptime")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", "./keys/agent/alex.pub",
+                "w3irdrobot@198.51.100.10",
+                "-A",
+                "uptime",
+            ],
+        )
 
     def test_fleet_option_points_ssh_at_another_directory(self):
         result = self.keel("ssh", "builder-1", "--fleet", "fleets/personal")

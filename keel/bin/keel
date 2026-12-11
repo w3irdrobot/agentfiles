@@ -271,6 +271,44 @@ node_field() {
 	"$JQ" -r --arg node "$node" --arg field "$field" '.[$node][$field] // empty' <<<"$nodes"
 }
 
+# Emit ssh identity options for this login, NUL-separated:
+# -o IdentitiesOnly=yes followed by -i <file> for each .pub in keys/root/
+# (for root) or keys/agent/ (for every other user), in sorted order.
+ssh_key_options() {
+	local user="$1"
+	local key_folder="agent"
+	if [[ "$user" == "root" ]]; then
+		key_folder="root"
+	fi
+
+	local key_dir="${fleet%/}/keys/$key_folder"
+	if [[ ! -d "$key_dir" ]]; then
+		return
+	fi
+
+	# Subshell keeps nullglob and C-locale glob sorting local.
+	(
+		shopt -s nullglob
+		export LC_ALL=C
+		local key_file
+		local -a key_files=()
+		for key_file in "$key_dir"/*.pub; do
+			if [[ -f "$key_file" ]]; then
+				key_files+=("$key_file")
+			fi
+		done
+
+		if ((${#key_files[@]} == 0)); then
+			exit 0
+		fi
+
+		printf '%s\0' -o IdentitiesOnly=yes
+		for key_file in "${key_files[@]}"; do
+			printf '%s\0' -i "$key_file"
+		done
+	)
+}
+
 ssh_to_node() {
 	parse_args ssh "$@"
 	shift "$parsed_count"
@@ -299,7 +337,10 @@ ssh_to_node() {
 		die "node $node in $fleet has no exec_user; pass --user"
 	fi
 
-	exec ssh "$user@$public_ip" "$@"
+	local -a ssh_options=()
+	mapfile -d '' -t ssh_options < <(ssh_key_options "$user")
+
+	exec ssh "${ssh_options[@]}" "$user@$public_ip" "$@"
 }
 
 # Every subcommand answers -h and --help with the shared usage, before it needs
