@@ -15,3 +15,4 @@ Expected size: about 900 changed lines for the whole feature, tests included.
 1. [001 — Pinned Keel tools and single `keel` CLI](001-keel-tools-and-cli.md) — planned.
 2. [002 — AWS network and Fedora node OpenTofu modules](002-aws-tofu-modules.md) — planned; depends on 001.
 3. [003 — Example AWS fleet root and documentation](003-example-fleet-and-docs.md) — planned; depends on 001, 002.
+4. [004 — Consistent `--help` on every `keel` subcommand](004-keel-help.md) — planned; fix ticket from final review; depends on 001–003.
