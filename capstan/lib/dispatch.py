@@ -169,21 +169,23 @@ def unattended_args(provider_settings):
     return args
 
 
-def worker_prompt(brief, feature, subject, document, branch, placement):
+def worker_prompt(brief, feature, subject, read_lines, branch, placement):
     """The role's brief from capstan/roles, then where this particular job is.
 
     The brief goes in the prompt since a worker's checkout is the target repo,
-    not agentfiles. A workspace hook can put the checkout in a folder of the
+    not agentfiles. `read_lines` are the backend's instructions for reading the
+    job's ticket. A workspace hook can put the checkout in a folder of the
     workspace, and the worker starts in the workspace, so it's told where.
     """
     where = f"the branch `{branch}`" if branch else "the branch already checked out"
-    prompt = (
+    job_lines = [
         f"{brief.rstrip()}\n\n## This job\n\n"
         f"- Feature: `{feature}`\n"
-        f"- Ticket or check: `{subject}`\n"
-        f"- Read: `{document}` (relative to the repository root)\n"
-        f"- Work on {where}, in this workspace.\n"
-    )
+        f"- Ticket or check: `{subject}`",
+        *read_lines,
+        f"- Work on {where}, in this workspace.",
+    ]
+    prompt = "\n".join(job_lines) + "\n"
     checkout = placement["checkout"]
     if checkout != placement["directory"]:
         prompt += (

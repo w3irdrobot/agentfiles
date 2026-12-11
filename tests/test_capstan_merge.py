@@ -160,11 +160,34 @@ class MergeTests(unittest.TestCase):
             '---\n\n'
             '# Merge a skipped ticket\n'
         )
-        with redirect_stdout(io.StringIO()):
+        config = {"repos": {self.REPO_KEY: {"backend": "unavailable"}}}
+        with (redirect_stdout(io.StringIO()),
+              mock.patch.object(cli.fleet, "load_backends_config", return_value=config)):
             self.assertEqual(cli.merge(["f", "001", "--repo", self.repo,
                                         "--tickets", str(self.tickets)]), 0)
         self.assertEqual(self.ticket_state()["merged"]["tip"], tip)
         self.assertIsNone(self.remote_ref(self.WIP))
+
+    def test_merge_uses_preserve_commits_from_the_configured_plan(self):
+        backend = mock.create_autospec(cli.backends.TicketBackend, instance=True)
+        metadata = {"id": "ENG-142", "status": "planned", "depends_on": [], "blockers": [],
+                    "preserve_commits": True}
+        backend.read_plan.return_value = ([(None, "Keep commits", metadata)], [])
+        approved = "a" * 40
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "ENG-142",
+                                    {"qa_passed": approved, "deslop_passed": approved})
+        config = {"repos": {self.REPO_KEY: {"backend": "stub"}}}
+        with (mock.patch.dict(cli.backends.BUILTINS, {"stub": lambda *_: backend}),
+              mock.patch.object(cli.fleet, "load_backends_config", return_value=config),
+              mock.patch.object(gitops, "merge_ticket", return_value={
+                  "result": "merged", "tip": approved, "commit": approved}) as merge,
+              redirect_stdout(io.StringIO())):
+            self.assertEqual(cli.merge(["f", "ENG-142", "--repo", self.repo]), 0)
+
+        backend.read_plan.assert_called_once_with(self.REPO_KEY, "f")
+        merge.assert_called_once_with(Path(self.repo).resolve(), "f", "ENG-142",
+                                      qa_commit=approved, deslop_commit=approved,
+                                      preserve_commits=True, message=None)
 
     def test_skip_refuses_35_lines_on_the_default_branch(self):
         self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n" * 34))

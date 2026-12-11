@@ -54,8 +54,8 @@ class TicketBackend(ABC):
         """Check the worker can read its ticket; return the `## This job` read lines."""
 
     @abstractmethod
-    def feature_create(self, repo_key, feature, design, decisions=None):
-        """Create the feature's docs; the decisions doc is written when given."""
+    def feature_create(self, repo_key, feature, design, decisions=None, *, title=None):
+        """Create a feature with its design and optional title and decisions."""
 
     @abstractmethod
     def ticket_create(self, repo_key, feature, ticket_id, title, fields, body=""):
@@ -71,4 +71,4 @@ class TicketBackend(ABC):
 
     @abstractmethod
     def list_projects(self, repo_key):
-        """The projects this backend serves, for `capstan-ticket projects`."""
+        """The projects this backend serves, as mappings with a `repo_key` field."""

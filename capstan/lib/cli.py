@@ -10,12 +10,12 @@ import platform
 import subprocess
 import sys
 
+import backends
 import dispatch
 import fleet
 import gitops
 import hosts
 import models
-import ticket_files
 import tickets
 import workspaces
 
@@ -29,6 +29,11 @@ JOB_OSES = (*hosts.KNOWN_OSES, hosts.ANY_OS)
 CLEAR_ANSWER = "-"
 GATE_FLAGS = ("deslop_passed", "qa_passed")
 MERGE_CONFLICT_EXIT = 2
+# `git config --get` exits 1 when the key isn't set.
+MISSING_CONFIG_EXIT = 1
+# `ticket-create` and `ticket-update` write these frontmatter fields by name.
+TICKET_WRITE_FIELDS = ("status", "depends_on", "blockers", "os", "workload",
+                       "preserve_commits")
 
 
 def fleet_state():
@@ -227,10 +232,15 @@ def host_add(argv):
     return 0
 
 
-def hamster_prompt(feature, repo, docs, starts_in_repo):
+def hamster_prompt(feature, repo, docs, starts_in_repo, retires_in_repo):
+    if retires_in_repo:
+        retirement = "Retire the tickets in the repository at close-out."
+    else:
+        retirement = "Close the feature through its ticket backend with `capstan-ticket close`."
     prompt = (
         f"You are Hamster, Capstan's coordinator for the feature `{feature}` in the "
         f"repository checked out at {repo}. Its design and tickets are in {docs}. "
+        f"{retirement} "
         "Load the capstan-hamster skill and follow it. The user talks to you directly "
         "from here on."
     )
@@ -251,7 +261,7 @@ def handoff(argv):
                         help="the target repository's checkout (default: current directory)")
     parser.add_argument("--docs",
                         help="design and ticket directory, relative to the repository or "
-                        "absolute (default: docs/designs/<feature>)")
+                        "absolute (overrides the configured backend)")
     parser.add_argument("--provider", default=DEFAULT_HAMSTER_PROVIDER)
     parser.add_argument("--thinking", default=DEFAULT_HAMSTER_THINKING)
     parser.add_argument("--prompt-file", help="use this prompt instead of the default")
@@ -268,12 +278,22 @@ def handoff(argv):
             prompt = prompt_file.read()
     else:
         repo = repo_root(args.repo)
-        docs = repo / (args.docs or f"docs/designs/{args.feature}")
-        if not docs.is_dir():
-            raise fleet.FleetError(f"{docs} isn't a directory; --docs is relative to {repo}")
+        gitops.check_name("feature", args.feature)
+        if args.docs is not None:
+            docs = args.docs
+            retires_in_repo = True
+        else:
+            key = checkout_key(repo, allow_local=True)
+            backend = backends.resolve_backend(repo, key)
+            docs = backend.docs_ref(key, args.feature)
+            retires_in_repo = backend.retires_in_repo
+        if retires_in_repo:
+            docs = repo / docs
+            if not docs.is_dir():
+                raise fleet.FleetError(f"{docs} isn't a directory; --docs is relative to {repo}")
         # Hamster starts in the workspace's folder, which is where this runs.
         starts_in_repo = Path.cwd().resolve().is_relative_to(repo)
-        prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo)
+        prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo, retires_in_repo)
 
     # Hamster runs unattended like its workers; Capstan's scripts and the
     # skill's rules are its gates, and the PR and deploys still go to the user.
@@ -308,26 +328,46 @@ def ticket_summary(ticket, ready_ids):
     }
 
 
+def read_plan(backend, key, feature):
+    documents, read_errors = backend.read_plan(key, feature)
+    plan = tickets.build_plan(documents)
+    plan.errors[:0] = read_errors
+    return plan
+
+
+def plan_summary(plan, ready):
+    ready_ids = {ticket.id for ticket in ready}
+    return {
+        "errors": plan.errors,
+        "available": [ticket.id for ticket in ready],
+        "tickets": [ticket_summary(ticket, ready_ids) for ticket in plan.tickets],
+    }
+
+
 def plan(argv):
     parser = argparse.ArgumentParser(
         prog="capstan-plan", description="Validate a ticket plan and list available tickets.")
-    parser.add_argument("directory", help="directory holding NNN-*.md tickets")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("directory", nargs="?", help="directory holding ticket files")
+    source.add_argument("--feature", help="feature to read through the configured backend")
+    parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args(argv)
 
-    documents, read_errors = ticket_files.read_documents(args.directory)
-    ticket_plan = tickets.build_plan(documents)
-    ticket_plan.errors[:0] = read_errors
+    if args.directory is not None:
+        # The positional form works from anywhere, even outside a Git checkout.
+        key = ""
+        backend = backends.resolve_backend(args.repo, key, tickets_dir=args.directory)
+    else:
+        gitops.check_name("feature", args.feature)
+        repo = repo_root(args.repo)
+        key = checkout_key(repo, allow_local=True)
+        backend = backends.resolve_backend(repo, key)
+    ticket_plan = read_plan(backend, key, args.feature)
     ready = tickets.available(ticket_plan)
-    ready_ids = {ticket.id for ticket in ready}
 
     if args.json:
-        result = {
-            "errors": ticket_plan.errors,
-            "available": [ticket.id for ticket in ready],
-            "tickets": [ticket_summary(ticket, ready_ids) for ticket in ticket_plan.tickets],
-        }
-        print(json.dumps(result, indent=2))
+        print(json.dumps(plan_summary(ticket_plan, ready), indent=2))
     elif ticket_plan.errors:
         print("Plan errors; nothing is available until they're fixed:")
         for error in ticket_plan.errors:
@@ -339,6 +379,149 @@ def plan(argv):
     else:
         print("Nothing available.")
     return 1 if ticket_plan.errors else 0
+
+
+def add_backend_options(command, *, feature=True):
+    """The `--repo` and `--feature` options every `capstan-ticket` command takes."""
+    command.add_argument("--repo", default=".", help="repository (default: current directory)")
+    if feature:
+        command.add_argument("--feature", required=True)
+
+
+def ticket_write_args(parser, *, creating):
+    """The options `ticket-create` and `ticket-update` share.
+
+    Creating takes a required title; updating can also clear a list field and
+    choose to squash a ticket's commits.
+    """
+    parser.add_argument("--id", required=True)
+    parser.add_argument("--body-file", help="Markdown body file, or - for stdin")
+    if creating:
+        parser.add_argument("--title", required=True)
+        # Unset (`None`) leaves the ticket at its default rather than writing False.
+        parser.add_argument("--preserve-commits", action="store_true", default=None)
+    else:
+        parser.add_argument("--status", choices=tickets.STATUSES)
+        parser.add_argument("--preserve-commits", action=argparse.BooleanOptionalAction,
+                            help="keep ticket commits, or squash with --no-preserve-commits")
+    dependencies = parser.add_mutually_exclusive_group()
+    dependencies.add_argument("--depends-on", action="append", help="dependency ID; repeatable")
+    blockers = parser.add_mutually_exclusive_group()
+    blockers.add_argument("--blocker", dest="blockers", action="append", help="repeatable")
+    if not creating:
+        dependencies.add_argument("--clear-depends-on", dest="depends_on", action="store_const",
+                                  const=[], help="remove every dependency")
+        blockers.add_argument("--clear-blockers", dest="blockers", action="store_const",
+                              const=[], help="remove every blocker")
+    parser.add_argument("--os", choices=tickets.JOB_OSES)
+    parser.add_argument("--workload", choices=tickets.WORKLOADS)
+
+
+def ticket_changes(args):
+    """The frontmatter fields the command line set, leaving out the ones it didn't."""
+    options = vars(args)
+    return {name: options[name] for name in TICKET_WRITE_FIELDS
+            if options.get(name) is not None}
+
+
+def ticket_text(path):
+    if path == "-":
+        return sys.stdin.read()
+    try:
+        return Path(path).read_text(encoding="utf-8")
+    except (OSError, UnicodeError) as error:
+        raise backends.BackendError(f"couldn't read {path}: {error}") from None
+
+
+def ticket_list(backend, key, feature, as_json):
+    ticket_plan = read_plan(backend, key, feature)
+    if as_json:
+        print(json.dumps(plan_summary(ticket_plan, tickets.available(ticket_plan)), indent=2))
+    else:
+        for error in ticket_plan.errors:
+            print(error, file=sys.stderr)
+        for ticket in ticket_plan.tickets:
+            print(f"{ticket.id}\t{ticket.status}\t{ticket.title}")
+    return 1 if ticket_plan.errors else 0
+
+
+def ticket_command(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-ticket", description="Read and update tickets in the configured backend.")
+    commands = parser.add_subparsers(dest="action", required=True)
+    listing = commands.add_parser("list", help="list all tickets in the feature plan")
+    listing.add_argument("--json", action="store_true")
+    show = commands.add_parser("show", help="read one ticket")
+    show.add_argument("id")
+    show.add_argument("--check", action="store_true",
+                      help="check access without printing the ticket")
+    doc = commands.add_parser("doc", help="read the design or decisions")
+    doc.add_argument("kind", choices=("design", "decisions"))
+    projects = commands.add_parser("projects", help="list projects in the backend")
+    projects.add_argument("--json", action="store_true")
+    status = commands.add_parser("status", help="set a ticket's status")
+    status.add_argument("id")
+    status.add_argument("status", choices=tickets.STATUSES)
+    close = commands.add_parser("close", help="close the feature")
+    feature_create = commands.add_parser("feature-create", help="create a feature with its design")
+    feature_create.add_argument("--title", required=True)
+    feature_create.add_argument("--body-file", help="design file, or - for stdin")
+    ticket_create = commands.add_parser("ticket-create", help="create a ticket")
+    ticket_write_args(ticket_create, creating=True)
+    ticket_update = commands.add_parser("ticket-update", help="update ticket fields or body")
+    ticket_write_args(ticket_update, creating=False)
+    doc_set = commands.add_parser("doc-set", help="replace the design or feature decisions")
+    doc_set.add_argument("kind", choices=("design", "decisions"))
+    doc_set.add_argument("--file", default="-", help="Markdown file (default: stdin)")
+
+    backend_commands = (listing, show, doc, status, close, feature_create,
+                        ticket_create, ticket_update, doc_set)
+    for command in backend_commands:
+        add_backend_options(command)
+    # `projects` lists across a backend, so it takes no feature.
+    add_backend_options(projects, feature=False)
+    args = parser.parse_args(argv)
+
+    repo = repo_root(args.repo)
+    key = checkout_key(repo, allow_local=True)
+    backend = backends.resolve_backend(repo, key)
+    if args.action == "projects":
+        entries = backend.list_projects(key)
+        if args.json:
+            print(json.dumps(entries, indent=2))
+        else:
+            for entry in entries:
+                print(entry["repo_key"])
+        return 0
+
+    feature = args.feature
+    gitops.check_name("feature", feature)
+    match args.action:
+        case "list":
+            return ticket_list(backend, key, feature, args.json)
+        case "show":
+            document = backend.read_ticket(key, feature, args.id)
+            if not args.check:
+                sys.stdout.write(document)
+        case "doc":
+            sys.stdout.write(backend.read_doc(key, feature, args.kind))
+        case "status":
+            backend.set_status(key, feature, args.id, args.status)
+        case "close":
+            backend.close_feature(key, feature)
+        case "feature-create":
+            design = ticket_text(args.body_file) if args.body_file else f"# {args.title}\n"
+            backend.feature_create(key, feature, design, title=args.title)
+        case "ticket-create" | "ticket-update":
+            fields = ticket_changes(args)
+            body = ticket_text(args.body_file) if args.body_file else None
+            if args.action == "ticket-create":
+                backend.ticket_create(key, feature, args.id, args.title, fields, body or "")
+            else:
+                backend.ticket_update(key, feature, args.id, fields, body)
+        case "doc-set":
+            backend.doc_set(key, feature, args.kind, ticket_text(args.file))
+    return 0
 
 
 def host_models(label):
@@ -389,6 +572,28 @@ def repo_root(path):
     return Path(gitops.output(path, "rev-parse", "--show-toplevel"))
 
 
+def checkout_key(repo, *, allow_local=False):
+    """The repository's `host/owner/name` key.
+
+    `allow_local` falls back to the folder name for a checkout with no origin,
+    which `repo-files` can serve without a hosted remote.
+    """
+    remote = gitops.git(repo, "config", "--get", "remote.origin.url", check=False)
+    if remote.returncode not in (0, MISSING_CONFIG_EXIT):
+        raise gitops.GitError(f"couldn't read origin in {repo}: {remote.stderr.strip()}")
+    url = remote.stdout.strip()
+    if not url:
+        if not allow_local:
+            raise gitops.GitError(f"{repo} has no origin remote")
+        return repo.name
+    try:
+        return gitops.repo_key(url)
+    except gitops.GitError:
+        if not allow_local:
+            raise
+        return repo.name
+
+
 @contextmanager
 def state_lock(name):
     fleet.STATE_ROOT.mkdir(parents=True, exist_ok=True)
@@ -397,19 +602,17 @@ def state_lock(name):
         yield
 
 
-def find_ticket(directory, ticket_id):
-    """The ticket from the plan in `directory`, or the stand-in for a feature check.
+def find_ticket(backend, key, feature, ticket_id):
+    """The ticket from the feature's plan, or the stand-in for a feature check.
 
     Feature checks run before ticket retirement, once every ticket is merged.
     Accept `ready for review` for plans closed out under the old workflow.
     """
-    if not Path(directory).is_dir():
-        raise fleet.FleetError(f"ticket directory {directory} is missing; "
-                               "dispatch and merge require the active ticket plan")
-    documents, read_errors = ticket_files.read_documents(directory)
-    ticket_plan = tickets.build_plan(documents)
-    if read_errors or ticket_plan.errors or not ticket_plan.tickets:
-        raise fleet.FleetError(f"{directory} has plan errors or no tickets; run capstan-plan")
+    ticket_plan = read_plan(backend, key, feature)
+    if ticket_plan.errors or not ticket_plan.tickets:
+        problems = "; ".join(ticket_plan.errors) or f"{feature} has no tickets"
+        raise fleet.FleetError(f"{problems}; dispatch and merge require the active ticket plan "
+                               "(see capstan-plan)")
     check = dispatch.feature_check(ticket_id)
     if check:
         unfinished = [ticket.id for ticket in ticket_plan.tickets
@@ -420,7 +623,7 @@ def find_ticket(directory, ticket_id):
         return check
     found = [ticket for ticket in ticket_plan.tickets if ticket.id == ticket_id]
     if not found:
-        raise fleet.FleetError(f"no ticket {ticket_id} in {directory}")
+        raise fleet.FleetError(f"no ticket {ticket_id} in {feature}")
     return found[0]
 
 
@@ -429,7 +632,7 @@ def merge(argv):
         prog="capstan-merge", description="Land a passed ticket on its feature branch.")
     parser.add_argument("feature")
     parser.add_argument("ticket")
-    parser.add_argument("--tickets", required=True, help="the feature's ticket directory")
+    parser.add_argument("--tickets", help="local ticket directory (overrides the backend)")
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     parser.add_argument("--message", help="squash commit message; needed for several wip commits")
     args = parser.parse_args(argv)
@@ -437,8 +640,9 @@ def merge(argv):
     gitops.check_name("feature", args.feature)
     gitops.check_name("ticket id", args.ticket)
     repo = repo_root(args.repo)
-    key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
-    ticket = find_ticket(args.tickets, args.ticket)
+    key = checkout_key(repo)
+    backend = backends.resolve_backend(repo, key, tickets_dir=args.tickets)
+    ticket = find_ticket(backend, key, args.feature, args.ticket)
 
     with state_lock("merge"):
         # Read under the lock, so the approvals checked are the ones merged.
@@ -467,7 +671,7 @@ def place_ticket(repo, key, feature, ticket, role, pick):
 
     `pick(label)` picks the worker's model on a host or raises; hosts it refuses
     aren't considered, so a placement is never saved on a host that can't run
-    the job. Returns the placement and the model picked there.
+    the job. Returns the host, placement, and the model picked there.
     """
     _, fleet_hosts, counts = fleet_state()
     has_hook = workspaces.node_hook(key) is not None
@@ -495,7 +699,7 @@ def place_ticket(repo, key, feature, ticket, role, pick):
     base = gitops.feature_base(repo, feature)
     title = f"{feature} {ticket.id}"
     workspace = workspaces.set_up(host, repo, key, feature, ticket.id, base, title)
-    return {
+    placement = {
         "host": host.label,
         "server_id": None if host.is_self else host.server_id,
         "workspace_id": workspace.id,
@@ -507,7 +711,8 @@ def place_ticket(repo, key, feature, ticket, role, pick):
         "can_push": pushes,
         # Set when the repo's hook made the workspace, so cleanup hands it back.
         "hook_files": workspace.hook_files,
-    }, picks[host.label]
+    }
+    return host, placement, picks[host.label]
 
 
 def check_placed_host(placement, job_os, heavy, branch):
@@ -515,7 +720,7 @@ def check_placed_host(placement, job_os, heavy, branch):
 
     A heavy launch needs a free slot now; the ticket stays on its host
     (D-009), so Hamster retries later rather than moving it. When the worker
-    is told its branch, the worktree must still be on it.
+    is told its branch, the worktree must still be on it. Returns the host.
     """
     label = placement["host"]
     _, fleet_hosts, counts = fleet_state()
@@ -526,6 +731,7 @@ def check_placed_host(placement, job_os, heavy, branch):
         raise fleet.FleetError(f"{label} has no free heavy slot; retry when one frees up")
     if branch:
         workspaces.check_worktree(host, placement["directory"], placement["checkout"], branch)
+    return host
 
 
 def feature_states(key, feature):
@@ -553,7 +759,7 @@ def dispatch_worker(argv):
     parser.add_argument("feature")
     parser.add_argument("ticket")
     parser.add_argument("--role", required=True)
-    parser.add_argument("--tickets", required=True, help="the feature's ticket directory")
+    parser.add_argument("--tickets", help="local ticket directory (overrides the backend)")
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     parser.add_argument("--avoid-family", action="append", default=[],
                         help="model family to rule out; repeatable")
@@ -571,14 +777,10 @@ def dispatch_worker(argv):
     if args.notes:
         brief += "\n## From Hamster\n\n" + Path(args.notes).read_text()
     repo = repo_root(args.repo)
-    key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
-    ticket = find_ticket(args.tickets, args.ticket)
+    key = checkout_key(repo)
+    backend = backends.resolve_backend(repo, key, tickets_dir=args.tickets)
+    ticket = find_ticket(backend, key, args.feature, args.ticket)
     gitops.check_name("ticket id", ticket.id)
-    # Relative to the repo, so it names the same file in the worker's checkout.
-    # A feature check reads the whole ticket directory and the design beside it.
-    document = Path(args.tickets).resolve().relative_to(repo)
-    if ticket.file:
-        document /= ticket.file
     workload = dispatch.workload(args.role, ticket.workload)
     branch = f"wip/{args.feature}/{ticket.id}"
 
@@ -613,13 +815,16 @@ def dispatch_worker(argv):
                 raise fleet.FleetError(
                     f"{placement['host']} can't push to {key}, so a {args.role} there "
                     f"couldn't hand its work back; bring {ticket.id}'s failure to the user")
-            check_placed_host(placement, ticket.os, workload == hosts.HEAVY_WORKLOAD, branch)
+            heavy = workload == hosts.HEAVY_WORKLOAD
+            host = check_placed_host(placement, ticket.os, heavy, branch)
             choice = pick(placement["host"])
         else:
-            placement, choice = place_ticket(repo, key, args.feature, ticket, args.role, pick)
+            host, placement, choice = place_ticket(
+                repo, key, args.feature, ticket, args.role, pick)
             state["placement"] = placement
             fleet.save_ticket_state(key, args.feature, ticket.id, state)
 
+        read_lines = backend.prepare_worker(host, key, args.feature, ticket, placement)
         provider = choice["provider"].split("/", 1)[0]
         server = ["--server", placement["server_id"]] if placement["server_id"] else []
         thinking = []
@@ -635,7 +840,7 @@ def dispatch_worker(argv):
             f"--label={hosts.FEATURE_LABEL}={args.feature}",
             f"--label={REPO_LABEL}={key}",
             f"--label={TICKET_LABEL}={ticket.id}",
-            prompt=dispatch.worker_prompt(brief, args.feature, ticket.id, document, branch,
+            prompt=dispatch.worker_prompt(brief, args.feature, ticket.id, read_lines, branch,
                                           placement),
         )
         agents.append({"role": args.role, "agent_id": launched["agentId"],
@@ -875,6 +1080,7 @@ COMMANDS = {
     "capstan-host-add": host_add,
     "capstan-handoff": handoff,
     "capstan-plan": plan,
+    "capstan-ticket": ticket_command,
     "capstan-model": model,
     "capstan-merge": merge,
     "capstan-dispatch": dispatch_worker,
@@ -888,7 +1094,7 @@ def main():
     try:
         return COMMANDS[command](argv)
     except (fleet.FleetError, gitops.GitError, models.ModelPoolError,
-            dispatch.DispatchError) as error:
+            dispatch.DispatchError, backends.BackendError) as error:
         print(f"{command}: {error}", file=sys.stderr)
         return 1
 

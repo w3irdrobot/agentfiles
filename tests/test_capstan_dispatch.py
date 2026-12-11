@@ -1,10 +1,13 @@
 """Which model families a dispatched worker must avoid, feature checks, and
 where a repo with a workspace hook may be placed."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
@@ -150,7 +153,7 @@ class HookPlacementTests(unittest.TestCase):
 class WorkerPromptTests(unittest.TestCase):
     def prompt(self, directory, checkout):
         placement = {"directory": directory, "checkout": checkout}
-        return dispatch.worker_prompt("Brief.", "f", "001", "docs/001.md", "wip/f/001", placement)
+        return dispatch.worker_prompt("Brief.", "f", "001", [], "wip/f/001", placement)
 
     def test_a_checkout_inside_the_workspace_is_pointed_out(self):
         prompt = self.prompt("/work/f-001", "/work/f-001/repo")
@@ -167,8 +170,9 @@ class FeatureCheckTests(unittest.TestCase):
     def test_final_review_requires_the_plan_before_retirement(self):
         with tempfile.TemporaryDirectory() as checkout:
             retired = Path(checkout, "docs", "feature", "tickets")
+            backend = cli.backends.resolve_backend(checkout, "", tickets_dir=retired)
             with self.assertRaisesRegex(cli.fleet.FleetError, "require the active ticket plan"):
-                cli.find_ticket(retired, "final-review")
+                cli.find_ticket(backend, "", "feature", "final-review")
 
     def test_os_checks_hold_a_build_slot_on_their_os(self):
         check = dispatch.feature_check("qa-macos-2")
@@ -198,6 +202,92 @@ class FeatureCheckTests(unittest.TestCase):
     def test_ticket_ids_and_unknown_checks_are_not_checks(self):
         for name in ("003", "qa-windows", "qa-linux-", "final-review-x"):
             self.assertIsNone(dispatch.feature_check(name), name)
+
+
+class DispatchBackendTests(unittest.TestCase):
+    KEY = "example.invalid/test/repo"
+    HOST = host("worker", "linux")
+    READ_LINES = [
+        "- Read: `capstan-ticket show 001 --feature f`",
+        "- Read: `capstan-ticket doc design --feature f`",
+    ]
+
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.repo = Path(scratch.name).resolve()
+        cli.gitops.git(self.repo, "init", "--quiet")
+        cli.gitops.git(self.repo, "remote", "add", "origin", f"https://{self.KEY}.git")
+        self.placement = {"host": self.HOST.label, "server_id": self.HOST.server_id,
+                          "workspace_id": "work-1", "directory": "/work/f-001",
+                          "checkout": "/work/f-001"}
+        self.choice = {"provider": "codex/sol", "family": "openai"}
+        self.backend = mock.create_autospec(cli.backends.TicketBackend, instance=True)
+        metadata = {"id": "001", "status": "planned", "depends_on": [], "blockers": []}
+        self.backend.read_plan.return_value = ([(None, "Build", metadata)], [])
+        self.backend.prepare_worker.return_value = self.READ_LINES
+        self.use_patch(mock.patch.dict(cli.backends.BUILTINS, {"stub": lambda *_: self.backend}))
+        config = {"repos": {self.KEY: {"backend": "stub"}}}
+        self.use_patch(mock.patch.object(cli.fleet, "load_backends_config", return_value=config))
+        self.use_patch(mock.patch.object(cli.fleet, "load_model_pool", return_value=POOL))
+        self.use_patch(mock.patch.object(cli.fleet, "STATE_ROOT", self.repo / "state"))
+        self.use_patch(mock.patch.object(cli, "place_ticket",
+                                        return_value=(self.HOST, self.placement, self.choice)))
+        self.launch = self.use_patch(mock.patch.object(
+            cli.fleet, "paseo", return_value={"agentId": "agent-1"}))
+
+    def use_patch(self, patch):
+        result = patch.start()
+        self.addCleanup(patch.stop)
+        return result
+
+    def dispatch(self, *options):
+        argv = ["capstan-dispatch", "f", "001", "--repo", str(self.repo),
+                "--role", "implementer", *options]
+        with mock.patch.object(sys, "argv", ["cli.py", *argv]), redirect_stdout(io.StringIO()):
+            return cli.main()
+
+    def test_prepares_the_placed_host_and_renders_every_read_line(self):
+        self.assertEqual(self.dispatch(), 0)
+
+        self.backend.read_plan.assert_called_once_with(self.KEY, "f")
+        picked_host, key, feature, ticket, placement = self.backend.prepare_worker.call_args.args
+        self.assertEqual((picked_host, key, feature, ticket.id, placement),
+                         (self.HOST, self.KEY, "f", "001", self.placement))
+        prompt = self.launch.call_args.kwargs["prompt"]
+        job = prompt.split("## This job\n\n", 1)[1]
+        self.assertIn("\n".join(self.READ_LINES) + "\n- Work on", job)
+
+    def test_preflight_failure_leaves_a_placement_for_retry_without_launching(self):
+        self.backend.prepare_worker.side_effect = cli.backends.BackendError("ticket hasn't synced")
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(self.dispatch(), 1)
+
+        self.assertEqual(error.getvalue(), "capstan-dispatch: ticket hasn't synced\n")
+        self.launch.assert_not_called()
+        state = cli.fleet.load_ticket_state(self.KEY, "f", "001")
+        self.assertEqual(state["placement"], self.placement)
+        self.assertEqual(state["agents"], [])
+
+        self.backend.prepare_worker.side_effect = None
+        with (mock.patch.object(cli, "fleet_state", return_value=({}, [self.HOST], {})),
+              mock.patch.object(cli.workspaces, "check_worktree"),
+              mock.patch.object(cli, "host_models", return_value=set(POOL["models"]))):
+            self.assertEqual(self.dispatch(), 0)
+        self.assertIs(self.backend.prepare_worker.call_args.args[0], self.HOST)
+        self.launch.assert_called_once()
+
+    def test_tickets_override_keeps_the_repo_relative_read_line(self):
+        directory = self.repo / "custom/tickets"
+        backend = cli.backends.resolve_backend(self.repo, self.KEY, tickets_dir=directory)
+        backend.ticket_create(self.KEY, "f", "001", "Build", {})
+
+        self.assertEqual(self.dispatch("--tickets", str(directory)), 0)
+
+        self.backend.read_plan.assert_not_called()
+        prompt = self.launch.call_args.kwargs["prompt"]
+        self.assertIn("- Read: `custom/tickets/001-build.md` (relative to the repository root)\n",
+                      prompt)
 
 
 if __name__ == "__main__":

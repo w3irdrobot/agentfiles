@@ -16,6 +16,8 @@ import gitops  # noqa: E402
 
 
 class HandoffTests(unittest.TestCase):
+    KEY = "example.invalid/test/repo"
+
     def setUp(self):
         scratch = tempfile.TemporaryDirectory()
         self.addCleanup(scratch.cleanup)
@@ -23,10 +25,12 @@ class HandoffTests(unittest.TestCase):
         self.repo = self.folder / "repo"
         (self.repo / "docs/designs/f").mkdir(parents=True)
         gitops.git(self.folder, "init", "--quiet", str(self.repo))
+        self.config = {}
         self.launches = []
         patches = (
             mock.patch.dict(os.environ, {"PASEO_WORKSPACE_ID": "workspace-1"}),
             mock.patch.object(cli.fleet, "paseo", self.launch),
+            mock.patch.object(cli.fleet, "load_backends_config", return_value=self.config),
         )
         for patch in patches:
             patch.start()
@@ -46,9 +50,12 @@ class HandoffTests(unittest.TestCase):
 
         self.assertIn(f"checked out at {self.repo}.", prompt)
         self.assertIn(f"in {self.repo}/docs/designs/f.", prompt)
+        self.assertIn("Retire the tickets in the repository", prompt)
         self.assertNotIn("--repo", prompt)
 
     def test_from_another_folder_hamster_is_told_to_pass_the_repo(self):
+        gitops.git(self.repo, "remote", "add", "origin", f"https://{self.KEY}.git")
+        self.config["repos"] = {self.KEY: {"backend": "unavailable"}}
         prompt = self.handoff(self.folder, "--repo", "repo", "--docs", "docs/designs/f")
 
         self.assertIn(f"in {self.repo}/docs/designs/f.", prompt)
@@ -58,6 +65,20 @@ class HandoffTests(unittest.TestCase):
         with self.assertRaisesRegex(cli.fleet.FleetError, "isn't a directory"):
             self.handoff(self.folder, "--repo", "repo", "--docs", "repo/docs/designs/f")
         self.assertEqual(self.launches, [])
+
+    def test_external_docs_reference_is_rendered_without_a_local_directory(self):
+        gitops.git(self.repo, "remote", "add", "origin", f"https://{self.KEY}.git")
+        self.config["repos"] = {self.KEY: {"backend": "stub"}}
+        backend = mock.create_autospec(cli.backends.TicketBackend, instance=True)
+        backend.retires_in_repo = False
+        backend.docs_ref.return_value = "the Personal Space"
+        with mock.patch.dict(cli.backends.BUILTINS, {"stub": lambda *_: backend}):
+            prompt = self.handoff(self.repo)
+
+        backend.docs_ref.assert_called_once_with(self.KEY, "f")
+        self.assertIn("Its design and tickets are in the Personal Space.", prompt)
+        self.assertIn("Close the feature through its ticket backend with `capstan-ticket close`.",
+                      prompt)
 
 
 if __name__ == "__main__":

@@ -118,7 +118,8 @@ class RepoFilesBackend(TicketBackend):
             raise BackendError(str(error)) from None
         path.write_text(text)
 
-    def feature_create(self, repo_key, feature, design, decisions=None):
+    def feature_create(self, repo_key, feature, design, decisions=None, *, title=None):
+        # In repo-files the design Markdown already carries the feature's title.
         docs = self.docs_dir(feature)
         if docs.exists():
             raise BackendError(f"{docs} already exists")
