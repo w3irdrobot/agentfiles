@@ -176,6 +176,14 @@ def _table_from_anyblock(block):
     if not isinstance(rows, list) or not rows:
         raise document.DocumentError("table has no rows")
 
+    columns = block.get("columns")
+    if columns is not None and not isinstance(columns, list):
+        raise document.DocumentError("table columns must be a list")
+    # Anytype trims trailing empty cells, so the width has to come from the
+    # columns list; without one, rows keep their own widths and TableBlock
+    # fails closed if they disagree.
+    width = len(columns) if columns else None
+
     parsed_rows = []
     for index, row in enumerate(rows, start=1):
         if not isinstance(row, dict):
@@ -187,8 +195,13 @@ def _table_from_anyblock(block):
             raise document.DocumentError(f"unexpected header row at row {index}")
 
         cells = row.get("cells")
-        if not isinstance(cells, list) or not cells:
-            raise document.DocumentError(f"table row {index} has no cells")
+        if cells is None:
+            cells = []
+        elif not isinstance(cells, list):
+            raise document.DocumentError(f"table row {index} cells must be a list")
+        if width is not None and len(cells) > width:
+            raise document.DocumentError(
+                f"table row {index} has {len(cells)} cells but the table has {width} columns")
         parsed_cells = []
         for cell in cells:
             if cell is None:
@@ -197,6 +210,8 @@ def _table_from_anyblock(block):
                 parsed_cells.append(cell.strip())
             else:
                 raise document.DocumentError(f"non-text cell in row {index}")
+        if width is not None:
+            parsed_cells.extend([""] * (width - len(parsed_cells)))
         parsed_rows.append(parsed_cells)
 
     return document.TableBlock(parsed_rows[0], parsed_rows[1:])
@@ -221,7 +236,11 @@ def _non_list_from_anyblock(block, block_type, indent):
             raise document.DocumentError("headings cannot be indented inside a list item")
         return document.HeadingBlock(HEADING_TYPES[block_type], _block_text(block))
     if block_type == "paragraph":
-        return document.ParagraphBlock(_block_text(block))
+        text = _block_text(block).strip()
+        if not text:
+            # The app leaves an empty paragraph block behind for a blank line.
+            return None
+        return document.ParagraphBlock(text)
     if block_type == "code":
         language = block.get("language")
         if language is None:
@@ -298,7 +317,9 @@ def blocks_to_document(blocks, *, object_id=None):
                     target.append(_ListNode(style, item))
                 stack.append(item.children)
             else:
-                target.append(_non_list_from_anyblock(block, block_type, indent))
+                entry = _non_list_from_anyblock(block, block_type, indent)
+                if entry is not None:
+                    target.append(entry)
         except document.DocumentError as error:
             raise _block_error(object_id, block_id, block_type, str(error)) from None
 

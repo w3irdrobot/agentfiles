@@ -11,6 +11,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,6 +39,24 @@ REPO_KEY = "github.com/w3irdrobot/agentfiles"
 
 def fixture(name):
     return json.loads((FIXTURES / name).read_text())
+
+
+_INLINE_CODE_SPAN = re.compile(r"`([^`]*)`")
+
+
+def move_spaces_out_of_inline_code(text):
+    """Mirror how the live service moves spaces at inline-code edges."""
+
+    def replace(match):
+        inner = match.group(1)
+        content = inner.strip(" ")
+        if content == inner or not content:
+            return match.group(0)
+        leading_spaces = inner[:len(inner) - len(inner.lstrip(" "))]
+        trailing_spaces = inner[len(inner.rstrip(" ")):]
+        return f"{leading_spaces}`{content}`{trailing_spaces}"
+
+    return _INLINE_CODE_SPAN.sub(replace, text)
 
 
 class AnytypeStub:
@@ -233,15 +252,20 @@ class AnytypeStub:
                 return None, (400, self.error("validation_failed", "table requires columns"))
             stored_rows = []
             for row_index, row in enumerate(rows, start=1):
-                cells = row.get("cells") or []
+                cells = [
+                    move_spaces_out_of_inline_code(cell) if isinstance(cell, str) else cell
+                    for cell in row.get("cells") or []
+                ]
                 if len(cells) != len(columns):
                     return None, (400, self.error(
                         "validation_failed",
                         f"row {row_index} has {len(cells)} cells but table has {len(columns)} columns"))
-                stored_row = {
-                    "id": f"row-{row_index}",
-                    "cells": [None if cell == "" else cell for cell in cells],
-                }
+                # Anytype drops trailing empty cells; an all-empty row keeps no cells.
+                while cells and cells[-1] == "":
+                    cells.pop()
+                stored_row = {"id": f"row-{row_index}"}
+                if cells:
+                    stored_row["cells"] = [None if cell == "" else cell for cell in cells]
                 if row.get("is_header"):
                     stored_row["is_header"] = True
                 stored_rows.append(stored_row)
@@ -255,6 +279,8 @@ class AnytypeStub:
             stored["language"] = raw["language"]
         text = raw.get("text")
         if text:
+            if raw["type"] != "code":
+                text = move_spaces_out_of_inline_code(text)
             stored["text"] = text
         return stored, None
 
@@ -432,6 +458,19 @@ class FixtureTests(unittest.TestCase):
         self.assertEqual(obj["type"], "capstan_ticket")
         self.assertEqual(obj["properties"]["ticket_id"], "001")
         self.assertEqual(obj["properties"]["status"], ["done"])
+
+    def test_captured_read_normalization_fixture_normalizes_cells_and_paragraphs(self):
+        payload = fixture("read_normalization.json")
+
+        doc = anytype.blocks_to_document(payload["blocks"], object_id=payload["id"])
+
+        self.assertEqual(doc, document.Document([
+            document.HeadingBlock(1, "Scratch 010 design"),
+            # Anytype moved the trailing space out of the code span; reading
+            # strips it. The app's empty paragraph after the table is skipped.
+            document.ParagraphBlock("Headings start with `#`"),
+            document.TableBlock(["a", "b", "c"], [["x", "y", ""], ["", "", ""]]),
+        ]))
 
     def test_captured_decisions_blocks_translate_directly_to_document(self):
         payload = fixture("decisions_blocks.json")
@@ -638,6 +677,119 @@ class BlockTranslationTests(unittest.TestCase):
         self.assertIn("obj-table", str(caught.exception))
         self.assertIn("tbl-2", str(caught.exception))
         self.assertIn("table", str(caught.exception))
+
+    def test_trimmed_table_rows_are_padded_to_the_columns_width(self):
+        blocks = [{
+            "id": "tbl-3",
+            "type": "table",
+            "columns": [{"id": "col-1"}, {"id": "col-2"}, {"id": "col-3"}],
+            "rows": [
+                {"is_header": True, "cells": ["a", "b", "c"]},
+                {"cells": ["x", "y"]},
+                {"cells": ["x"]},
+                {},
+            ],
+        }]
+
+        doc = anytype.blocks_to_document(blocks, object_id="obj-table")
+
+        self.assertEqual(doc, document.Document([
+            document.TableBlock(["a", "b", "c"], [
+                ["x", "y", ""],
+                ["x", "", ""],
+                ["", "", ""],
+            ]),
+        ]))
+
+    def test_table_row_with_more_cells_than_columns_fails_closed(self):
+        blocks = [{
+            "id": "tbl-4",
+            "type": "table",
+            "columns": [{"id": "col-1"}, {"id": "col-2"}],
+            "rows": [
+                {"is_header": True, "cells": ["a", "b", "c"]},
+            ],
+        }]
+
+        with self.assertRaises(backends.BackendError) as caught:
+            anytype.blocks_to_document(blocks, object_id="obj-table")
+
+        message = str(caught.exception)
+        self.assertIn("obj-table", message)
+        self.assertIn("tbl-4", message)
+        self.assertIn("table row 1 has 3 cells but the table has 2 columns", message)
+
+    def test_table_row_cells_must_be_a_list(self):
+        blocks = [{
+            "id": "tbl-5",
+            "type": "table",
+            "columns": [{"id": "col-1"}],
+            "rows": [
+                {"is_header": True, "cells": "a,b"},
+            ],
+        }]
+
+        with self.assertRaises(backends.BackendError) as caught:
+            anytype.blocks_to_document(blocks, object_id="obj-table")
+
+        message = str(caught.exception)
+        self.assertIn("obj-table", message)
+        self.assertIn("tbl-5", message)
+        self.assertIn("table row 1 cells must be a list", message)
+
+    def test_table_columns_must_be_a_list_when_present(self):
+        blocks = [{
+            "id": "tbl-6",
+            "type": "table",
+            "columns": "a,b,c",
+            "rows": [
+                {"is_header": True, "cells": ["a", "b", "c"]},
+            ],
+        }]
+
+        with self.assertRaises(backends.BackendError) as caught:
+            anytype.blocks_to_document(blocks, object_id="obj-table")
+
+        message = str(caught.exception)
+        self.assertIn("obj-table", message)
+        self.assertIn("tbl-6", message)
+        self.assertIn("table columns must be a list", message)
+
+    def test_paragraph_text_is_stripped(self):
+        blocks = [{"id": "p1", "type": "paragraph", "text": "Headings start with `#` "}]
+
+        doc = anytype.blocks_to_document(blocks, object_id="obj-para")
+
+        self.assertEqual(doc, document.Document([
+            document.ParagraphBlock("Headings start with `#`"),
+        ]))
+
+    def test_empty_paragraphs_are_skipped(self):
+        blocks = [
+            {"id": "p1", "type": "paragraph"},
+            {"id": "p2", "type": "paragraph", "text": ""},
+            {"id": "p3", "type": "paragraph", "text": "   "},
+            {"id": "p4", "type": "paragraph", "text": "Kept."},
+        ]
+
+        doc = anytype.blocks_to_document(blocks, object_id="obj-empty")
+
+        self.assertEqual(doc, document.Document([document.ParagraphBlock("Kept.")]))
+
+    def test_empty_paragraph_inside_a_list_item_is_skipped(self):
+        blocks = [
+            {"id": "b1", "type": "bulleted_list_item", "text": "Item"},
+            {"id": "p1", "type": "paragraph", "indent": 1},
+            {"id": "p2", "type": "paragraph", "indent": 1, "text": "Kept child."},
+        ]
+
+        doc = anytype.blocks_to_document(blocks, object_id="obj-child")
+
+        self.assertEqual(doc, document.Document([
+            document.ListBlock("bullet", [
+                document.ListItem("Item", children=(document.ParagraphBlock("Kept child."),)),
+            ]),
+        ]))
 
     def test_insert_blocks_ops_chunks_at_256_on_top_level_boundaries(self):
         # 255 paragraphs plus a 4-block nested bullet item = 259 blocks.
@@ -994,6 +1146,32 @@ class RoundTripTests(AnytypeTestCase):
         self.assertEqual(len(ticket_gets), 1)
         self.assertNotIn("format", ticket_gets[0][2])
         self.assertEqual(ticket.body, document.Document(full.blocks[1:]))
+
+    def test_trimmed_cells_and_inline_code_edge_spaces_are_normalized_on_read(self):
+        written = document.Document([
+            document.ParagraphBlock("Headings start with `# `"),
+            document.TableBlock(["a", "b", "c"], [["x", "y", ""], ["", "", ""]]),
+        ])
+        self.backend.feature_create(REPO_KEY, "norm", "Norm", written)
+
+        design = self.backend.read_design(REPO_KEY, "norm")
+
+        # Anytype moves the space out of the inline code; the read strips it
+        # from the paragraph's edge and pads the trimmed table rows.
+        self.assertEqual(design.body, document.Document([
+            document.ParagraphBlock("Headings start with `#`"),
+            document.TableBlock(["a", "b", "c"], [["x", "y", ""], ["", "", ""]]),
+        ]))
+
+    def test_an_empty_paragraph_from_an_app_edit_does_not_block_the_read(self):
+        self.create_feature("smoke", "Smoke")
+        feature_row = self.backend.find_feature(self.project, "smoke")
+        empty_paragraph = {"id": "app-empty", "type": "paragraph"}
+        self.app.objects[feature_row["id"]]["blocks"].append(empty_paragraph)
+
+        design = self.backend.read_design(REPO_KEY, "smoke")
+
+        self.assertEqual(design.body, document.Document([]))
 
     def test_replace_body_deletes_only_top_level_blocks_from_indented_fixture(self):
         captured_blocks = fixture("feature_blocks.json")["blocks"]

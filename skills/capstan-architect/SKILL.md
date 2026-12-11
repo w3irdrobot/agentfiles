@@ -19,12 +19,14 @@ The examples below name both paths.
 
 A body that goes through `capstan-ticket`, on any backend, must fit its
 strict Markdown subset: headings `#` to `###`, paragraphs, bullet, numbered,
-and task lists, backtick-fenced code, `> ` quotes, and pipe tables. It refuses
-a frontmatter header, `####` and deeper, raw HTML, horizontal rules, indented
-code, `~~~` fences, and reference link definitions, naming the line. Writes
-take `--format markdown|json` (default `markdown`); `show` and `doc` take
-`--json` to print the model. "Ticket documents" in `capstan/README.md` in
-agentfiles has the details.
+and task lists, backtick-fenced code, `> ` quotes, and pipe tables. All five
+body-writing commands — `feature-create`, `ticket-create`, `ticket-update`,
+`doc-set`, and `doc-append` — refuse a body whose first non-empty line is
+`---`, including after a UTF-8 BOM, and also refuse `####` and deeper, HTML
+blocks, horizontal rules, indented code, `~~~` fences, and reference link
+definitions, naming the line. Writes take `--format markdown|json` (default
+`markdown`); `show` and `doc` take `--json` to print the model. "Ticket
+documents" in `capstan/README.md` in agentfiles has the details.
 
 Read [the writing guide](references/writing.md) before drafting prose and
 [the templates](references/templates.md) before creating documents.
@@ -80,9 +82,10 @@ Markdown: the backend stores the metadata as object properties, so
 `capstan-ticket ticket-create --feature <feature> --id <id> --title "<title>"
 --body-file <ticket.md> --repo <checkout>`, passing every non-default field as
 a flag (`--depends-on`, `--blocker`, `--os`, `--workload`,
-`--preserve-commits`) — anything not passed takes the default. `ticket-create`,
-`ticket-update`, and `doc-set` refuse a body whose first line is `---`:
-settings go in flags, not a frontmatter header. IDs may be letters, digits,
+`--preserve-commits`) — anything not passed takes the default. The
+body-writing commands refuse a body whose first non-empty line is `---`,
+including after a UTF-8 BOM: settings go in flags, not a frontmatter
+header. IDs may be letters, digits,
 and dashes between alphanumeric groups; `repo-files` still needs the filename
 to start with the ID.
 

@@ -123,6 +123,12 @@ which is why headings stop at level 3
 A feature's body shows its title twice in the app: the object name and the
 `# ` heading.
 
+Anytype also re-serializes inline Markdown on read: `<feature>` comes back as
+`\<feature>` and `__init__` as `**init**`. The result renders the same and is
+stable on later cycles. Empty paragraphs and trimmed table cells are normalized
+on read
+([D-017](../docs/designs/ticket-backends/decisions.md#d-017--normalize-anytypes-own-serialization-on-read)).
+
 ## Ticket documents
 
 Every backend stores tickets, designs, and decisions in one structured model:
@@ -140,11 +146,13 @@ design or the feature's decisions without reading or rewriting what's there;
 running it twice appends twice.
 
 Markdown input must stay inside the subset the renderer writes, so a body
-reads back exactly as written. The parser refuses, with a line number:
+reads back with the same block structure. The parser refuses, with a line
+number:
 
-- a `---` frontmatter header (ticket fields go in flags)
+- a body whose first non-empty line is `---`, including after a UTF-8 BOM
+  (ticket fields go in flags)
 - `####` and deeper, and setext headings
-- raw HTML blocks, horizontal rules, and reference link definitions
+- HTML blocks, horizontal rules, and reference link definitions
 - indented code blocks and `~~~` fences (use backtick fences)
 - headings and tables inside list items
 
