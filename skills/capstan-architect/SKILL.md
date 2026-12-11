@@ -17,6 +17,15 @@ they are files in the repository, as below. With an external backend such as
 `capstan-ticket`; pass `--repo <checkout>` so the command resolves the backend.
 The examples below name both paths.
 
+A body that goes through `capstan-ticket`, on any backend, must fit its
+strict Markdown subset: headings `#` to `###`, paragraphs, bullet, numbered,
+and task lists, backtick-fenced code, `> ` quotes, and pipe tables. It refuses
+a frontmatter header, `####` and deeper, raw HTML, horizontal rules, indented
+code, `~~~` fences, and reference link definitions, naming the line. Writes
+take `--format markdown|json` (default `markdown`); `show` and `doc` take
+`--json` to print the model. "Ticket documents" in `capstan/README.md` in
+agentfiles has the details.
+
 Read [the writing guide](references/writing.md) before drafting prose and
 [the templates](references/templates.md) before creating documents.
 
@@ -56,7 +65,9 @@ missing or vague one gets filled in by the strictest reviewer.
 
 Record significant accepted choices in the decision log with their real dates,
 via `decisions.md` for `repo-files` or `capstan-ticket doc-set decisions` for an
-external backend. Proposals stay in the design's open questions until the user
+external backend; a decision accepted after the log exists goes on the end
+with `capstan-ticket doc-append decisions --feature <feature> --file
+<entry.md>`. Proposals stay in the design's open questions until the user
 accepts them.
 
 ## 3. Plan the tickets

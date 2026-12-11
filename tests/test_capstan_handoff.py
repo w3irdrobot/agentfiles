@@ -10,9 +10,16 @@ import unittest
 from unittest import mock
 
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "capstan/lib"))
 import cli  # noqa: E402
 import gitops  # noqa: E402
+
+
+REPO_FILES_CLOSE_OUT = "Retire the tickets in the repository at close-out."
+EXTERNAL_CLOSE_OUT = (
+    "Close the feature through its ticket backend with `capstan-ticket close`."
+)
 
 
 class HandoffTests(unittest.TestCase):
@@ -50,7 +57,7 @@ class HandoffTests(unittest.TestCase):
 
         self.assertIn(f"checked out at {self.repo}.", prompt)
         self.assertIn(f"in {self.repo}/docs/designs/f.", prompt)
-        self.assertIn("Retire the tickets in the repository", prompt)
+        self.assertIn(REPO_FILES_CLOSE_OUT, prompt)
         self.assertNotIn("--repo", prompt)
 
     def test_from_another_folder_hamster_is_told_to_pass_the_repo(self):
@@ -77,8 +84,7 @@ class HandoffTests(unittest.TestCase):
 
         backend.docs_ref.assert_called_once_with(self.KEY, "f")
         self.assertIn("Its design and tickets are in the Personal Space.", prompt)
-        self.assertIn("Close the feature through its ticket backend with `capstan-ticket close`.",
-                      prompt)
+        self.assertIn(EXTERNAL_CLOSE_OUT, prompt)
 
     def test_close_out_sentences_are_the_ones_the_hamster_skill_quotes(self):
         repo_files = cli.hamster_prompt(
@@ -88,12 +94,14 @@ class HandoffTests(unittest.TestCase):
             "f", self.repo, "the Personal Space",
             starts_in_repo=True, retires_in_repo=False)
 
-        self.assertIn("Retire the tickets in the repository at close-out.", repo_files)
+        self.assertIn(REPO_FILES_CLOSE_OUT, repo_files)
         self.assertNotIn("Close the feature through its ticket backend", repo_files)
-        self.assertIn(
-            "Close the feature through its ticket backend with `capstan-ticket close`.",
-            external)
+        self.assertIn(EXTERNAL_CLOSE_OUT, external)
         self.assertNotIn("Retire the tickets in the repository", external)
+
+        skill = (ROOT / "skills/capstan-hamster/SKILL.md").read_text(encoding="utf-8")
+        self.assertIn(REPO_FILES_CLOSE_OUT, skill)
+        self.assertIn(EXTERNAL_CLOSE_OUT, skill)
 
 
 if __name__ == "__main__":

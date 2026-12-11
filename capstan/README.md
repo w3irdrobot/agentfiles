@@ -112,9 +112,44 @@ it leaves those types and properties in the Space. Then
 Hamster records the gaps and decisions in the Space and runs
 `capstan-ticket close --feature <feature>` instead of a retirement commit.
 
-Anytype's Markdown export drops blank lines and code-fence languages;
-Capstan restores them when reading. A feature's body shows its title twice in
-the app: the object name and the `# ` heading.
+Capstan maps its document blocks one to one onto Anytype's native blocks
+([D-013](../docs/designs/ticket-backends/decisions.md#d-013--native-anytype-v2-blocks-with-fail-closed-reads)).
+Reading a page that holds anything else, such as an image, callout, or toggle
+added in the app, fails and names the object, block ID, and block type rather
+than dropping the block. Remove it to unblock the read. Two quirks of the API:
+a table write needs a `columns` list, and `anytype-cli` v0.5.4 stores H4 as H3,
+which is why headings stop at level 3
+([D-016](../docs/designs/ticket-backends/decisions.md#d-016--cap-headings-at-level-3)).
+A feature's body shows its title twice in the app: the object name and the
+`# ` heading.
+
+## Ticket documents
+
+Every backend stores tickets, designs, and decisions in one structured model:
+a list of blocks. A block is a heading (levels 1–3), paragraph, list (bullet,
+ordered, or task, with nested blocks under an item), fenced code block with an
+optional language, quote, or table
+([D-012](../docs/designs/ticket-backends/decisions.md#d-012--structured-internal-document-model-across-all-backends)).
+
+`capstan-ticket show <id>` and `capstan-ticket doc <design|decisions>` print
+Markdown rendered from the model; add `--json` for the model itself. The
+writes, `feature-create`, `ticket-create`, `ticket-update`, `doc-set`, and
+`doc-append`, take `--format markdown|json` (default `markdown`) for the body.
+`doc-append <design|decisions> --file <file>` adds blocks to the end of the
+design or the feature's decisions without reading or rewriting what's there;
+running it twice appends twice.
+
+Markdown input must stay inside the subset the renderer writes, so a body
+reads back exactly as written. The parser refuses, with a line number:
+
+- a `---` frontmatter header (ticket fields go in flags)
+- `####` and deeper, and setext headings
+- raw HTML blocks, horizontal rules, and reference link definitions
+- indented code blocks and `~~~` fences (use backtick fences)
+- headings and tables inside list items
+
+Inline markup within a line passes through as text, and a paragraph's
+wrapped lines join into one line.
 
 ## Workspace hooks
 

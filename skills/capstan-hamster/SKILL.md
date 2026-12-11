@@ -13,8 +13,8 @@ design is `docs/designs/capstan/design.md` in agentfiles, if you need the why.
 Your workspace is normally the Architect's checkout of the target repository.
 Run Capstan's commands from it; their `--repo` defaults to it. Your launch
 prompt names the close-out mode, which tells you which store the plan lives
-in: `Retire the tickets in the repository at close-out` means a `repo-files`
-plan; `Close the feature through its ticket backend with capstan-ticket close`
+in: "Retire the tickets in the repository at close-out." means a `repo-files`
+plan; "Close the feature through its ticket backend with `capstan-ticket close`."
 means an external backend such as `anytype`. Absent that line, decide from
 `~/.config/capstan/backends.yaml` (no entry: `repo-files`).
 
@@ -271,9 +271,8 @@ those are your working-copy files, so keep them until close-out.
    `git merge --ff-only origin/feat/<feature>`. Make sure the tip is the one
    the last final review read. Your uncommitted status edits (`repo-files`
    only) ride along because workers leave ticket files alone.
-2. Your launch prompt names the close-out mode (`Retire the tickets in the
-   repository at close-out`, or `Close the feature through its ticket backend
-   with capstan-ticket close`); it comes from the backend `capstan-handoff`
+2. Your launch prompt names the close-out mode (one of the two sentences at
+   the top of this skill); it comes from the backend `capstan-handoff`
    resolved, where an explicit `--docs` forces `repo-files`. Absent that, fall
    back to `~/.config/capstan/backends.yaml` (no entry: `repo-files`). Before
    deleting anything, save the reviewed tip, the review evidence, and the
@@ -291,15 +290,16 @@ those are your working-copy files, so keep them until close-out.
      it. If the design calls for removing the whole design directory, remove it
      and fix links to it. Keep this commit limited to retirement and its
      documentation changes. Record its hash and push `HEAD:refs/heads/feat/<feature>`.
-   - External backend: no commit and no retirement on `feat/<feature>`. Write
-     the same doc updates with `capstan-ticket doc-set design --feature <feature>
-     --file <updated-design>` and `capstan-ticket doc-set decisions --feature
-     <feature> --file <updated-decisions>`, then run `capstan-ticket close
-     --feature <feature>` to mark the Feature closed. For the decisions file,
-     start from `capstan-ticket doc decisions --feature-only --feature
-     <feature>`: it prints only the feature's decisions, with no project
-     section or combined-read headings, so writing it back can't copy the
-     project's decisions into the feature log.
+   - External backend: no commit and no retirement on `feat/<feature>`.
+     Write the open gaps and the build decisions to their own files and append
+     them with `capstan-ticket doc-append design --feature <feature> --file
+     <gaps.md>` and `capstan-ticket doc-append decisions --feature <feature>
+     --file <decisions.md>`; existing blocks are never read back or rewritten.
+     Start the gaps file with its own heading, such as `## Open questions from
+     the build`, since it lands at the end of the design. Record each append in
+     `<state>/hamster.md` as soon as it succeeds; a repeated `doc-append`
+     would duplicate the blocks. Then run `capstan-ticket close
+     --feature <feature>` to mark the Feature closed.
 3. Show the user the review evidence and PR body draft and ask to open the PR.
    Open it only on their yes.
 4. After the PR merges, or the user closes it unmerged, run
@@ -315,8 +315,11 @@ paths, then push or use the already-pushed commit. If the hash was never
 recorded, verify that the commit immediately after the reviewed tip is the
 planned retirement and record it. If retirement is still in progress, use
 the saved draft and finish the pending changes. For an external backend there
-is no retirement commit, so resuming means re-running the `doc-set` and
-`capstan-ticket close` calls from the saved draft — both are safe to repeat.
+is no retirement commit: skip each append your record marks done, and for
+one that isn't marked, read `capstan-ticket doc design --feature <feature>` or
+`capstan-ticket doc decisions --feature-only --feature <feature>` first to see
+whether it landed before repeating it. `capstan-ticket close` is safe to
+repeat.
 Once retirement starts, the
 saved record and reports carry close-out through the PR and cleanup.
 

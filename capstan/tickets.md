@@ -5,8 +5,8 @@ them is set per repository in `~/.config/capstan/backends.yaml` (see the
 [README](README.md#ticket-backends)); absent an entry, `repo-files` is used.
 With `repo-files`, Hamster deletes them in the last commit before the PR and
 fixes links to the deleted files. An external backend such as `anytype` has no
-files to retire: Hamster records open gaps and build decisions in the Space
-with `capstan-ticket doc-set` and closes the feature with
+files to retire: Hamster appends open gaps and build decisions in the Space
+with `capstan-ticket doc-append` and closes the feature with
 `capstan-ticket close`. Either way, open gaps and build decisions go into the
 design and decision log. If the feature's design calls for deleting the whole
 design directory (`repo-files` only), Hamster deletes it and records the gaps
@@ -38,6 +38,12 @@ Ticket IDs are letters, digits, and dashes, such as `001` or `ENG-142`
 `qa-macos`, `final-review`, and their `-N` reruns are reserved for feature
 checks and can't be used for tickets. The first `# ` heading is the ticket's
 title.
+
+Through `capstan-ticket`, a ticket body on any backend is the strict Markdown
+subset in the [README](README.md#ticket-documents); writes take `--format
+markdown|json` (default `markdown`), and `capstan-ticket show <id> --json`
+prints the fields and body as JSON. An external backend keeps the fields as
+object properties, so its body carries no frontmatter.
 
 `capstan-plan --feature <feature>` (or `capstan-plan <dir>` for a `repo-files`
 ticket directory) checks every ticket and the references between them:
