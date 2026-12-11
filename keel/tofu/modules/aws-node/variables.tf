@@ -50,7 +50,7 @@ variable "data_gb" {
 variable "exec_user" {
   description = "Linux username for the unprivileged execution user created by cloud-init."
   type        = string
-  default     = "w3irdrobot"
+  default     = "agent"
 
   validation {
     condition = (
@@ -61,14 +61,30 @@ variable "exec_user" {
   }
 }
 
-variable "ssh_public_keys" {
-  description = "OpenSSH public keys authorized for root and the execution user."
+variable "root_ssh_public_keys" {
+  description = "OpenSSH public keys authorized for root."
   type        = list(string)
 
   validation {
-    condition     = length(var.ssh_public_keys) > 0
-    error_message = "Provide at least one SSH public key."
+    condition     = length(var.root_ssh_public_keys) > 0
+    error_message = "Provide at least one SSH public key for root."
   }
+}
+
+variable "exec_ssh_public_keys" {
+  description = "OpenSSH public keys authorized for the execution user."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.exec_ssh_public_keys) > 0
+    error_message = "Provide at least one SSH public key for the execution user."
+  }
+}
+
+variable "purpose" {
+  description = "Optional purpose tag value (keel:purpose), or null to omit the tag."
+  type        = string
+  default     = null
 }
 
 variable "kache_bucket_arn" {

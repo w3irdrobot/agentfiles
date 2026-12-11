@@ -1,5 +1,12 @@
 locals {
   manage_kache_profile = var.kache_bucket_arn != null
+  node_tags = merge(
+    {
+      "keel:node" = var.name
+      "keel:os"   = "fedora"
+    },
+    var.purpose == null ? {} : { "keel:purpose" = var.purpose },
+  )
 }
 
 data "aws_ami" "fedora" {
@@ -32,8 +39,9 @@ resource "aws_instance" "node" {
   # Cloud-init creates users and installs keys on first boot.
   user_data_replace_on_change = true
   user_data = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
-    exec_user       = var.exec_user
-    ssh_public_keys = var.ssh_public_keys
+    exec_user            = var.exec_user
+    root_ssh_public_keys = var.root_ssh_public_keys
+    exec_ssh_public_keys = var.exec_ssh_public_keys
   })
 
   metadata_options {
@@ -46,7 +54,7 @@ resource "aws_instance" "node" {
     volume_size = var.root_gb
   }
 
-  tags = { Name = var.name }
+  tags = merge(local.node_tags, { Name = var.name })
 }
 
 resource "aws_ebs_volume" "data" {
@@ -56,7 +64,7 @@ resource "aws_ebs_volume" "data" {
   type              = "gp3"
   size              = var.data_gb
 
-  tags = { Name = "${var.name}-data" }
+  tags = merge(local.node_tags, { Name = "${var.name}-data" })
 }
 
 resource "aws_volume_attachment" "data" {
@@ -77,7 +85,7 @@ resource "aws_iam_role" "kache" {
     }]
   })
 
-  tags = { Name = "${var.name}-kache" }
+  tags = merge(local.node_tags, { Name = "${var.name}-kache" })
 }
 
 resource "aws_iam_role_policy" "kache" {
@@ -114,5 +122,5 @@ resource "aws_iam_instance_profile" "kache" {
   count = local.manage_kache_profile ? 1 : 0
   role  = aws_iam_role.kache[count.index].name
 
-  tags = { Name = "${var.name}-kache" }
+  tags = merge(local.node_tags, { Name = "${var.name}-kache" })
 }
