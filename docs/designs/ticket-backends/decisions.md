@@ -172,3 +172,39 @@ would force all-Spaces keys on every node. Verified live against the
 003 re-derives request and response shapes from the running service's
 `/docs/openapi.json` and live calls.
 
+## D-011 — Answers to the final review's open questions
+
+Accepted: 2026-12-11, by the user
+
+The first final review left these open. Each is now decided; ticket 005
+builds the ones marked *fix*.
+
+- **Feature-only decisions read (fix).** `capstan-ticket doc decisions
+  --feature-only` prints only the feature's decisions. Close-out writes back
+  from it, so project decisions are never copied into a feature log.
+- **No `--tickets` on `capstan-gate` or `capstan-ticket` (won't do).** Gates
+  never read tickets. A `repo-files` plan outside the default layout uses the
+  explicit forms (`capstan-plan <dir>`, `--tickets` on dispatch and merge,
+  working-copy status edits).
+- **Close-out chosen by the handoff prompt's wording (keep, fix).** A unit
+  test pins the two sentences `hamster_prompt` emits, so changing them breaks
+  a test instead of silently changing which close-out the Hamster skill picks.
+- **Paragraph breaks through Anytype (fix if broken).** Verify live that a
+  decisions doc with several paragraphs survives `doc-set` then `doc`
+  unchanged. If paragraphs merge, fix the read or write side. The duplicated
+  feature title in the Anytype app is cosmetic and stays.
+- **Worker PATH for the pre-flight (doc).** A worker host's Paseo daemon must
+  have `~/.local/bin` on its PATH so `paseo run` finds `capstan-ticket`;
+  without it, dispatch fails closed. No macOS host serves an Anytype repo yet.
+- **Empty ticket directory (fix).** `capstan-plan <dir>` with no ticket files
+  in `<dir>` is an error, not "Nothing available."
+- **Pre-flight is bounded by time (fix).** About 15 seconds overall with a
+  few attempts, not 15 full `paseo run` attempts.
+- **Case-insensitive routing (fix).** `backends.yaml` matches host, owner,
+  and repository case-insensitively, as GitHub does.
+- **`doc-set` block limit (accepted).** Bodies over about 511 blocks fail
+  with a 400 because one PATCH takes at most 512 operations. The batch is
+  atomic, so nothing is lost; designs run around 150 blocks.
+- **Read-only keys on `POST /search` (deferred).** Verified when the first
+  worker-only node gets a read-only key; the spec describes search as a read.
+
