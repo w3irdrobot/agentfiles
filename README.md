@@ -99,6 +99,18 @@ changes or a diverged branch. `--pull --all-hosts` then brings every other
 connected Capstan host to the same commit the same way, through Paseo; each
 needs the one-time setup above first.
 
+## Keel
+
+[Keel](docs/designs/keel/design.md) creates and reaches agent nodes with one
+`keel` command over OpenTofu; it starts with AWS and a live trial in
+[keel/README.md](keel/README.md). Link it alongside the other tools and build
+its pinned OpenTofu and jq:
+
+```bash
+./link.py --tools codex,claude --keel
+nix build .#keel-tools --out-link ~/.local/state/keel/tools
+```
+
 ## Updating a worker
 
 Pulling new commits into a linked checkout deploys them. Check the checkout's

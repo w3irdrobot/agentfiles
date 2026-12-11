@@ -6,6 +6,7 @@ there's none on PATH.
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -56,6 +57,17 @@ NODES = {
     "booting": {"public_ip": None, "exec_user": "w3irdrobot"},
     "no-user": {"public_ip": "198.51.100.11"},
 }
+
+EXAMPLE_FLEET = ROOT / "keel/examples/aws-fleet"
+# The per-node fields keel ssh reads now and Ansible inventory will read later.
+NODE_FIELDS = (
+    "instance_id",
+    "public_ip",
+    "private_ip",
+    "admin_user",
+    "exec_user",
+    "data_device_name",
+)
 
 
 class KeelTestCase(unittest.TestCase):
@@ -326,6 +338,34 @@ class SshTests(KeelTestCase):
         result = self.keel("ssh", "fleets/personal")
 
         self.assert_fails(result, "keel ssh needs a node name")
+
+
+class ExampleFleetTests(unittest.TestCase):
+    """The example fleet's nodes output must stay in the shape keel ssh reads."""
+
+    def nodes_block(self):
+        outputs = (EXAMPLE_FLEET / "outputs.tf").read_text()
+        start = 'output "nodes" {\n'
+        self.assertIn(start, outputs)
+        return outputs.split(start, 1)[1].split("\n}\n", 1)[0]
+
+    def exported_node_fields(self):
+        # tofu fmt aligns the "=" signs, so match each field wherever padded.
+        pattern = r"(?m)^\s+(\w+)\s+= module\.builder_1\.\1$"
+        return set(re.findall(pattern, self.nodes_block()))
+
+    def test_nodes_export_carries_every_field_per_node(self):
+        nodes = self.nodes_block()
+
+        self.assertIn('"builder-1" = {', nodes)
+        self.assertEqual(self.exported_node_fields(), set(NODE_FIELDS))
+
+    def test_keel_ssh_reads_only_exported_fields(self):
+        script = KEEL.read_text()
+        read_fields = set(re.findall(r'node_field "\$nodes" (\w+)', script))
+
+        self.assertTrue(read_fields, "keel ssh stopped reading named node fields")
+        self.assertLessEqual(read_fields, self.exported_node_fields())
 
 
 if __name__ == "__main__":
