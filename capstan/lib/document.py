@@ -285,14 +285,14 @@ class TicketRecord:
     def to_dict(self) -> dict:
         return {
             # Copy the lists so the returned dict does not alias the record.
-            **self._frontmatter(),
+            **self.metadata(),
             "depends_on": list(self.depends_on),
             "blockers": list(self.blockers),
             "title": self.title,
             "body": self.body.to_dict(),
         }
 
-    def _frontmatter(self):
+    def metadata(self) -> dict:
         return {field: getattr(self, field) for field in _TICKET_METADATA}
 
     @classmethod
@@ -619,6 +619,15 @@ def parse_markdown(text: str) -> Document:
     return Document(parser.blocks())
 
 
+def leading_title(doc: Document) -> str | None:
+    """Return a document's opening H1 title, if present."""
+    if doc.blocks:
+        first = doc.blocks[0]
+        if isinstance(first, HeadingBlock) and first.level == 1:
+            return first.text.strip() or None
+    return None
+
+
 def _render_table_row(cells):
     escaped = [cell.replace("|", r"\|") for cell in cells]
     return "| " + " | ".join(escaped) + " |"
@@ -685,7 +694,7 @@ def render_markdown(doc: Document) -> str:
 def render_ticket(record: TicketRecord) -> str:
     body = render_markdown(record.body)
     try:
-        return ticket_files.render_ticket(record._frontmatter(), record.title, body)
+        return ticket_files.render_ticket(record.metadata(), record.title, body)
     except ticket_files.TicketFileError as error:
         raise DocumentError(str(error)) from None
 

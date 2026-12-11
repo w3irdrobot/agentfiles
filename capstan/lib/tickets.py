@@ -16,19 +16,8 @@ DEFAULTS = {"os": "any", "workload": "heavy", "preserve_commits": False}
 TICKET_WRITE_FIELDS = ("status", "depends_on", "blockers", "os", "workload",
                        "preserve_commits")
 
-FRONTMATTER_FENCE = "---"
 BODY_FRONTMATTER_ERROR = (
     "a body can't start with a `---` frontmatter header; settings go in flags")
-
-
-def body_starts_with_frontmatter(text):
-    """Whether a body's first line is a frontmatter fence.
-
-    Ticket and doc bodies are Markdown only; a leading `---` usually means
-    someone pasted frontmatter, whose settings belong in command flags.
-    """
-    lines = text.splitlines()
-    return bool(lines) and lines[0].rstrip() == FRONTMATTER_FENCE
 
 # Ticket IDs are alphanumeric with dashes between the groups: `001`, `ENG-142`.
 # They name branches and files, so no spaces, underscores, or leading dashes.

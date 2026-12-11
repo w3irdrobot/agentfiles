@@ -1,6 +1,6 @@
 """The interface every Capstan ticket backend implements.
 
-A backend translates its own storage into the `(source, title, frontmatter)`
+A backend translates its own storage into the `(source, title, metadata)`
 documents `tickets.build_plan` validates, and persists the writes Capstan's
 commands ask for. Plan validation and scheduling stay in `tickets.py` and
 `dispatch.py`; concurrency stays inside each backend.
@@ -8,7 +8,7 @@ commands ask for. Plan validation and scheduling stay in `tickets.py` and
 
 from abc import ABC, abstractmethod
 
-import tickets
+from document import DecisionsRecord, DesignRecord, Document, TicketRecord
 
 
 class BackendError(ValueError):
@@ -29,26 +29,21 @@ class TicketBackend(ABC):
     # Whether the backend needs its backends.yaml entry to be constructed.
     wants_entry = False
 
-    def validate_body(self, text):
-        """Refuse a body with a frontmatter header; settings go in flags."""
-        if tickets.body_starts_with_frontmatter(text):
-            raise BackendError(tickets.BODY_FRONTMATTER_ERROR)
-
     @abstractmethod
     def read_plan(self, repo_key, feature):
         """`(documents, read_errors)` for `tickets.build_plan`."""
 
     @abstractmethod
-    def read_ticket(self, repo_key, feature, ticket_id):
-        """One ticket's full Markdown, frontmatter included."""
+    def read_ticket(self, repo_key, feature, ticket_id) -> TicketRecord:
+        """One ticket's metadata and body."""
 
     @abstractmethod
-    def read_doc(self, repo_key, feature, kind, feature_only=False):
-        """The feature's `design` or `decisions` doc as Markdown.
+    def read_design(self, repo_key, feature) -> DesignRecord:
+        """The feature's design."""
 
-        `feature_only` returns just the feature's decisions without the
-        project-level doc or the combined read's headings.
-        """
+    @abstractmethod
+    def read_decisions(self, repo_key, feature, *, feature_only=False) -> DecisionsRecord:
+        """Project and feature decisions, skipping project decisions for `feature_only`."""
 
     @abstractmethod
     def set_status(self, repo_key, feature, ticket_id, status):
@@ -67,20 +62,26 @@ class TicketBackend(ABC):
         """Check the worker can read its ticket; return the `## This job` read lines."""
 
     @abstractmethod
-    def feature_create(self, repo_key, feature, design, decisions=None, *, title=None):
-        """Create a feature with its design and optional title and decisions."""
+    def feature_create(
+        self, repo_key, feature, title, design: Document, decisions: Document | None = None
+    ):
+        """Create a feature with its design and optional decisions."""
 
     @abstractmethod
-    def ticket_create(self, repo_key, feature, ticket_id, title, fields, body=""):
-        """Write one new ticket; `fields` are the frontmatter minus `id`."""
+    def ticket_create(self, repo_key, feature, ticket: TicketRecord):
+        """Write one new ticket."""
 
     @abstractmethod
-    def ticket_update(self, repo_key, feature, ticket_id, fields, body=None):
-        """Change a ticket's frontmatter fields, and its body when given."""
+    def ticket_update(self, repo_key, feature, ticket_id, fields, body: Document | None = None):
+        """Change a ticket's metadata fields, and its body when given."""
 
     @abstractmethod
-    def doc_set(self, repo_key, feature, kind, text):
+    def doc_set(self, repo_key, feature, kind, doc: Document):
         """Replace the feature's `design` or `decisions` doc."""
+
+    @abstractmethod
+    def doc_append(self, repo_key, feature, kind, doc: Document):
+        """Append blocks to the feature's `design` or `decisions` doc."""
 
     @abstractmethod
     def list_projects(self, repo_key):

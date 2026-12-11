@@ -12,6 +12,7 @@ import sys
 
 import backends
 import dispatch
+import document
 import fleet
 import gitops
 import hosts
@@ -31,7 +32,7 @@ GATE_FLAGS = ("deslop_passed", "qa_passed")
 MERGE_CONFLICT_EXIT = 2
 # `git config --get` exits 1 when the key isn't set.
 MISSING_CONFIG_EXIT = 1
-# `ticket-create` and `ticket-update` write these frontmatter fields by name.
+# `ticket-create` and `ticket-update` write these metadata fields by name.
 TICKET_WRITE_FIELDS = tickets.TICKET_WRITE_FIELDS
 
 
@@ -419,7 +420,7 @@ def ticket_write_args(parser, *, creating):
 
 
 def ticket_changes(args):
-    """The frontmatter fields the command line set, leaving out the ones it didn't."""
+    """Only the ticket metadata fields set on the command line."""
     options = vars(args)
     return {name: options[name] for name in TICKET_WRITE_FIELDS
             if options.get(name) is not None}
@@ -434,12 +435,31 @@ def ticket_text(path):
         raise backends.BackendError(f"couldn't read {path}: {error}") from None
 
 
-def ticket_body(path):
-    """A ticket or doc body, refusing a pasted frontmatter header."""
+def ticket_body(path, input_format):
+    """Read a structured body from a file or stdin."""
     text = ticket_text(path)
-    if tickets.body_starts_with_frontmatter(text):
-        raise backends.BackendError(f"{path}: {tickets.BODY_FRONTMATTER_ERROR}")
-    return text
+    try:
+        if input_format == "json":
+            return document.Document.from_dict(json.loads(text))
+        return document.parse_markdown(text)
+    except (document.DocumentError, json.JSONDecodeError) as error:
+        raise backends.BackendError(f"{path}: {error}") from None
+
+
+def ticket_record(args, fields, body):
+    body = body if body is not None else document.Document([])
+    if document.leading_title(body) == args.title.strip():
+        body = document.Document(body.blocks[1:])
+    metadata = {"status": "planned", "depends_on": [], "blockers": [],
+                **tickets.DEFAULTS, **fields}
+    return document.TicketRecord(id=args.id, title=args.title, body=body, **metadata)
+
+
+def print_record(record, as_json, render):
+    if as_json:
+        print(json.dumps(record.to_dict(), indent=2))
+    else:
+        sys.stdout.write(render(record))
 
 
 def ticket_list(backend, key, feature, as_json):
@@ -462,10 +482,12 @@ def ticket_command(argv):
     listing.add_argument("--json", action="store_true")
     show = commands.add_parser("show", help="read one ticket")
     show.add_argument("id")
+    show.add_argument("--json", action="store_true")
     show.add_argument("--check", action="store_true",
                       help="check access without printing the ticket")
     doc = commands.add_parser("doc", help="read the design or decisions")
     doc.add_argument("kind", choices=("design", "decisions"))
+    doc.add_argument("--json", action="store_true")
     doc.add_argument("--feature-only", action="store_true",
                      help="decisions without the project-level doc or headings")
     projects = commands.add_parser("projects", help="list projects in the backend")
@@ -491,10 +513,16 @@ def ticket_command(argv):
     ticket_write_args(ticket_update, creating=False)
     doc_set = commands.add_parser("doc-set", help="replace the design or feature decisions")
     doc_set.add_argument("kind", choices=("design", "decisions"))
-    doc_set.add_argument("--file", default="-", help="Markdown file (default: stdin)")
+    doc_set.add_argument("--file", default="-", help="body file (default: stdin)")
+    doc_append = commands.add_parser("doc-append", help="append to the design or feature decisions")
+    doc_append.add_argument("kind", choices=("design", "decisions"))
+    doc_append.add_argument("--file", required=True, help="body file, or - for stdin")
+
+    for command in (feature_create, ticket_create, ticket_update, doc_set, doc_append):
+        command.add_argument("--format", choices=("markdown", "json"), default="markdown")
 
     backend_commands = (listing, show, doc, status, close, feature_create,
-                        ticket_create, ticket_update, doc_set)
+                        ticket_create, ticket_update, doc_set, doc_append)
     for command in backend_commands:
         add_backend_options(command)
     # `projects` lists across a backend, and init-project creates one, so
@@ -537,34 +565,47 @@ def ticket_command(argv):
         case "list":
             return ticket_list(backend, key, feature, args.json)
         case "show":
-            document = backend.read_ticket(key, feature, args.id)
+            record = backend.read_ticket(key, feature, args.id)
             if not args.check:
-                sys.stdout.write(document)
+                print_record(record, args.json, document.render_ticket)
         case "doc":
-            if args.feature_only:
-                if args.kind != "decisions":
+            if args.kind == "design":
+                if args.feature_only:
                     raise backends.BackendError(
                         "--feature-only only applies to `doc decisions`")
-                sys.stdout.write(backend.read_doc(
-                    key, feature, args.kind, feature_only=True))
+                record = backend.read_design(key, feature)
+                print_record(record, args.json, document.render_design)
             else:
-                sys.stdout.write(backend.read_doc(key, feature, args.kind))
+                record = backend.read_decisions(key, feature, feature_only=args.feature_only)
+                has_decisions = record.project is not None or record.feature_doc is not None
+                if not args.feature_only and not has_decisions:
+                    raise backends.BackendError(f"no decisions doc for {feature}")
+                if args.json:
+                    print(json.dumps(record.to_dict(), indent=2))
+                else:
+                    rendered = document.render_decisions(record, feature_only=args.feature_only)
+                    sys.stdout.write(rendered)
         case "status":
             backend.set_status(key, feature, args.id, args.status)
         case "close":
             backend.close_feature(key, feature)
         case "feature-create":
-            design = ticket_text(args.body_file) if args.body_file else f"# {args.title}\n"
-            backend.feature_create(key, feature, design, title=args.title)
+            if args.body_file:
+                design = ticket_body(args.body_file, args.format)
+            else:
+                design = document.Document([document.HeadingBlock(1, args.title)])
+            backend.feature_create(key, feature, args.title, design)
         case "ticket-create" | "ticket-update":
             fields = ticket_changes(args)
-            body = ticket_body(args.body_file) if args.body_file else None
+            body = ticket_body(args.body_file, args.format) if args.body_file else None
             if args.action == "ticket-create":
-                backend.ticket_create(key, feature, args.id, args.title, fields, body or "")
+                backend.ticket_create(key, feature, ticket_record(args, fields, body))
             else:
                 backend.ticket_update(key, feature, args.id, fields, body)
         case "doc-set":
-            backend.doc_set(key, feature, args.kind, ticket_body(args.file))
+            backend.doc_set(key, feature, args.kind, ticket_body(args.file, args.format))
+        case "doc-append":
+            backend.doc_append(key, feature, args.kind, ticket_body(args.file, args.format))
     return 0
 
 
@@ -1135,7 +1176,7 @@ def main():
     try:
         return COMMANDS[command](argv)
     except (fleet.FleetError, gitops.GitError, models.ModelPoolError,
-            dispatch.DispatchError, backends.BackendError) as error:
+            dispatch.DispatchError, backends.BackendError, document.DocumentError) as error:
         print(f"{command}: {error}", file=sys.stderr)
         return 1
 

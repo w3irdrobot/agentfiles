@@ -9,6 +9,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
 import backends  # noqa: E402
+import document  # noqa: E402
 import fleet  # noqa: E402
 import ticket_files  # noqa: E402
 import tickets  # noqa: E402
@@ -184,6 +185,13 @@ class RepoFilesTests(unittest.TestCase):
     def plan(self):
         return tickets.build_plan(self.backend.read_plan(REPO_KEY, "feat")[0])
 
+    def create_ticket(self, ticket_id, title, **fields):
+        metadata = {"status": "planned", "depends_on": [], "blockers": [],
+                    **tickets.DEFAULTS, **fields}
+        record = document.TicketRecord(id=ticket_id, title=title,
+                                       body=document.Document([]), **metadata)
+        return self.backend.ticket_create(REPO_KEY, "feat", record)
+
     def test_read_plan_returns_documents_build_plan_accepts(self):
         plan = self.plan()
 
@@ -196,8 +204,13 @@ class RepoFilesTests(unittest.TestCase):
         self.assertEqual(documents, [])
         self.assertIn("ticket directory is missing", errors[0])
 
-    def test_read_ticket_returns_the_whole_file(self):
-        self.assertEqual(self.backend.read_ticket(REPO_KEY, "feat", "001"), TICKET)
+    def test_read_ticket_separates_the_title_from_the_body(self):
+        record = self.backend.read_ticket(REPO_KEY, "feat", "001")
+
+        self.assertEqual(record, document.TicketRecord(
+            id="001", title="001 — first ticket", status="planned", depends_on=[], blockers=[],
+            os="any", workload="light", preserve_commits=False,
+            body=document.parse_markdown("The first ticket's body.\n")))
 
     def test_read_ticket_names_a_missing_ticket(self):
         with self.assertRaisesRegex(backends.BackendError, "no ticket 009"):
@@ -213,9 +226,9 @@ class RepoFilesTests(unittest.TestCase):
         (self.tickets / "ENG-142-fix-thing.md").write_text(
             TICKET.replace('"001"', '"ENG-142-fix"'))
 
-        self.assertIn('id: "ENG-142"', self.backend.read_ticket(REPO_KEY, "feat", "ENG-142"))
-        self.assertIn('id: "ENG-142-fix"',
-                     self.backend.read_ticket(REPO_KEY, "feat", "ENG-142-fix"))
+        self.assertEqual(self.backend.read_ticket(REPO_KEY, "feat", "ENG-142").id, "ENG-142")
+        self.assertEqual(self.backend.read_ticket(REPO_KEY, "feat", "ENG-142-fix").id,
+                         "ENG-142-fix")
 
     def test_read_ticket_refuses_an_invalid_id(self):
         for ticket_id in ("", "qa-linux", "001 x"):
@@ -223,61 +236,60 @@ class RepoFilesTests(unittest.TestCase):
                 with self.assertRaisesRegex(backends.BackendError, "id"):
                     self.backend.read_ticket(REPO_KEY, "feat", ticket_id)
 
-    def test_read_doc_returns_the_design(self):
-        text = self.backend.read_doc(REPO_KEY, "feat", "design")
+    def test_read_design_returns_the_title_and_document(self):
+        record = self.backend.read_design(REPO_KEY, "feat")
 
-        self.assertEqual(text, "# Design\n\nDo the thing.\n")
+        self.assertEqual(record, document.DesignRecord(
+            "feat", "Design", None, document.parse_markdown("# Design\n\nDo the thing.\n")))
 
-    def test_read_doc_names_a_missing_design(self):
+    def test_read_design_names_a_missing_design(self):
         (self.docs / "design.md").unlink()
 
         with self.assertRaisesRegex(backends.BackendError, "design.md is missing"):
-            self.backend.read_doc(REPO_KEY, "feat", "design")
+            self.backend.read_design(REPO_KEY, "feat")
 
-    def test_read_doc_combines_project_and_feature_decisions(self):
-        (self.repo / "docs/decisions.md").write_text("# Project decisions\n\nD-9 keep it small.\n")
+    def test_read_decisions_carries_project_and_feature_documents_and_sources(self):
+        project = "# Project decisions\n\nD-9 keep it small.\n"
+        (self.repo / "docs/decisions.md").write_text(project)
 
-        text = self.backend.read_doc(REPO_KEY, "feat", "decisions")
+        record = self.backend.read_decisions(REPO_KEY, "feat")
 
-        self.assertIn("## Project decisions (docs/decisions.md)", text)
-        self.assertIn("D-9 keep it small.", text)
-        self.assertIn("## Feature decisions (docs/designs/feat/decisions.md)", text)
-        self.assertIn("D-001 accepted.", text)
-        self.assertLess(text.index("Project decisions"), text.index("Feature decisions"))
+        self.assertEqual(record, document.DecisionsRecord(
+            "feat", project=document.parse_markdown(project), project_source="docs/decisions.md",
+            feature_doc=document.parse_markdown("# Decisions\n\nD-001 accepted.\n"),
+            feature_source="docs/designs/feat/decisions.md"))
 
-    def test_read_doc_returns_just_feature_decisions_when_the_project_has_none(self):
-        text = self.backend.read_doc(REPO_KEY, "feat", "decisions")
+    def test_read_decisions_has_no_project_document_when_it_is_missing(self):
+        record = self.backend.read_decisions(REPO_KEY, "feat")
 
-        self.assertNotIn("Project decisions", text)
-        self.assertIn("Feature decisions", text)
+        self.assertIsNone(record.project)
+        self.assertIsNone(record.project_source)
+        self.assertIsNotNone(record.feature_doc)
 
-    def test_read_doc_feature_only_returns_just_the_feature_markdown(self):
-        (self.repo / "docs/decisions.md").write_text("Project rule.\n")
+    def test_read_decisions_feature_only_skips_even_an_invalid_project_doc(self):
+        (self.repo / "docs/decisions.md").write_text("##### Unsupported heading\n")
 
-        text = self.backend.read_doc(REPO_KEY, "feat", "decisions", feature_only=True)
+        record = self.backend.read_decisions(REPO_KEY, "feat", feature_only=True)
 
-        self.assertEqual(text, "# Decisions\n\nD-001 accepted.\n")
+        self.assertIsNone(record.project)
+        self.assertEqual(record.feature_doc,
+                         document.parse_markdown("# Decisions\n\nD-001 accepted.\n"))
 
-    def test_read_doc_feature_only_is_empty_without_a_feature_doc(self):
+    def test_read_decisions_feature_only_is_empty_without_a_feature_doc(self):
         (self.docs / "decisions.md").unlink()
         (self.repo / "docs/decisions.md").write_text("Project rule.\n")
 
         self.assertEqual(
-            self.backend.read_doc(REPO_KEY, "feat", "decisions", feature_only=True), "")
+            self.backend.read_decisions(REPO_KEY, "feat", feature_only=True),
+            document.DecisionsRecord("feat"))
 
-    def test_read_doc_decisions_without_any_doc_is_an_error(self):
-        (self.docs / "decisions.md").unlink()
-
-        with self.assertRaisesRegex(backends.BackendError, "no decisions doc"):
-            self.backend.read_doc(REPO_KEY, "feat", "decisions")
-
-    def test_read_doc_refuses_an_unknown_kind(self):
-        with self.assertRaisesRegex(backends.BackendError, "unknown doc kind 'readme'"):
-            self.backend.read_doc(REPO_KEY, "feat", "readme")
+    def test_read_decisions_feature_only_requires_the_feature_directory(self):
+        with self.assertRaisesRegex(backends.BackendError, "missing is missing"):
+            self.backend.read_decisions(REPO_KEY, "missing", feature_only=True)
 
     def test_a_feature_name_that_escapes_the_docs_is_refused(self):
         with self.assertRaisesRegex(backends.BackendError, "may use only"):
-            self.backend.read_doc(REPO_KEY, "../secrets", "design")
+            self.backend.read_design(REPO_KEY, "../secrets")
 
     def test_set_status_updates_only_the_status_line(self):
         self.backend.set_status(REPO_KEY, "feat", "001", "in progress")
@@ -308,32 +320,33 @@ class RepoFilesTests(unittest.TestCase):
             self.backend.set_status(REPO_KEY, "feat", "001", "banana")
 
     def test_feature_create_writes_the_docs_directory(self):
-        docs = self.backend.feature_create(REPO_KEY, "new", "# Design\n", "# Decisions\n")
+        docs = self.backend.feature_create(
+            REPO_KEY, "new", "New", document.parse_markdown("# Design\n"),
+            document.parse_markdown("# Decisions\n"))
 
         self.assertEqual(docs, self.repo / "docs/designs/new")
         self.assertEqual(sorted(path.name for path in docs.iterdir()),
                          ["decisions.md", "design.md"])
 
     def test_feature_create_skips_decisions_when_none_is_given(self):
-        docs = self.backend.feature_create(REPO_KEY, "new", "# Design\n")
+        docs = self.backend.feature_create(REPO_KEY, "new", "New", document.Document([]))
 
         self.assertEqual([path.name for path in docs.iterdir()], ["design.md"])
 
     def test_feature_create_refuses_an_existing_feature(self):
         with self.assertRaisesRegex(backends.BackendError, "already exists"):
-            self.backend.feature_create(REPO_KEY, "feat", "# Design\n")
+            self.backend.feature_create(REPO_KEY, "feat", "Existing", document.Document([]))
 
     def test_ticket_create_writes_a_ticket_the_plan_accepts(self):
-        path = self.backend.ticket_create(REPO_KEY, "feat", "010", "Add a thing",
-                                          {"status": "planned", "depends_on": ["001"]})
+        path = self.create_ticket("010", "Add a thing", depends_on=["001"])
 
         self.assertEqual(path.name, "010-add-a-thing.md")
         plan = self.plan()
         self.assertEqual(plan.errors, [])
         self.assertIn("010", [ticket.id for ticket in plan.tickets])
 
-    def test_ticket_create_fills_the_documented_fields(self):
-        path = self.backend.ticket_create(REPO_KEY, "feat", "010", "Add a thing", {})
+    def test_ticket_create_writes_the_documented_fields(self):
+        path = self.create_ticket("010", "Add a thing")
 
         frontmatter, body = ticket_files.parse_frontmatter(path.read_text(), path.name)
         self.assertEqual(frontmatter, {"id": "010", "status": "planned", "depends_on": [],
@@ -343,55 +356,39 @@ class RepoFilesTests(unittest.TestCase):
 
     def test_ticket_create_refuses_a_taken_id(self):
         with self.assertRaisesRegex(backends.BackendError, "already exists"):
-            self.backend.ticket_create(REPO_KEY, "feat", "001", "Again", {})
+            self.create_ticket("001", "Again")
 
     def test_ticket_create_allows_an_id_another_ticket_prefixes(self):
         (self.tickets / "sc-123-fix-thing.md").write_text(
             TICKET.replace('"001"', '"sc-123-fix"'))
 
-        path = self.backend.ticket_create(REPO_KEY, "feat", "sc-123", "Core work", {})
+        path = self.create_ticket("sc-123", "Core work")
 
         self.assertEqual(path.name, "sc-123-core-work.md")
 
     def test_ticket_create_refuses_a_destination_another_ticket_lands_on(self):
-        self.backend.ticket_create(REPO_KEY, "feat", "sc-123-fix", "Long Id", {})
+        self.create_ticket("sc-123-fix", "Long Id")
 
         with self.assertRaisesRegex(backends.BackendError, "can't create.*already exists"):
-            self.backend.ticket_create(REPO_KEY, "feat", "sc-123", "Fix Long Id", {})
+            self.create_ticket("sc-123", "Fix Long Id")
 
     def test_ticket_create_refuses_to_overwrite_an_unreadable_file(self):
         (self.tickets / "001-first.md").write_text("not frontmatter at all\n")
 
         with self.assertRaisesRegex(backends.BackendError, "can't create"):
-            self.backend.ticket_create(REPO_KEY, "feat", "001", "First", {})
+            self.create_ticket("001", "First")
 
-    def test_ticket_create_refuses_unknown_fields(self):
+    def test_ticket_update_refuses_unknown_fields(self):
         with self.assertRaisesRegex(backends.BackendError, "unknown ticket field"):
-            self.backend.ticket_create(REPO_KEY, "feat", "010", "Add a thing", {"sprint": 3})
-
-    def test_ticket_create_refuses_a_frontmatter_body(self):
-        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
-            self.backend.ticket_create(REPO_KEY, "feat", "010", "Add a thing", {},
-                                       "---\nstatus: blocked\n---\n")
-
-    def test_ticket_update_refuses_a_frontmatter_body(self):
-        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
-            self.backend.ticket_update(REPO_KEY, "feat", "001", {},
-                                       "---\nstatus: blocked\n---\n")
-
-    def test_doc_set_refuses_a_frontmatter_body(self):
-        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
-            self.backend.doc_set(REPO_KEY, "feat", "design",
-                                 "---\ntitle: no\n---\n")
+            self.backend.ticket_update(REPO_KEY, "feat", "001", {"sprint": 3})
 
     def test_ticket_create_refuses_fields_the_plan_would_reject(self):
         with self.assertRaisesRegex(backends.BackendError, "status must be one of"):
-            self.backend.ticket_create(REPO_KEY, "feat", "010", "Add a thing",
-                                       {"status": "banana"})
+            self.create_ticket("010", "Add a thing", status="banana")
 
     def test_ticket_create_refuses_an_empty_title(self):
         with self.assertRaisesRegex(backends.BackendError, "non-empty title"):
-            self.backend.ticket_create(REPO_KEY, "feat", "010", "  ", {})
+            self.create_ticket("010", "  ")
 
     def test_ticket_update_changes_fields_in_place(self):
         self.backend.ticket_update(REPO_KEY, "feat", "001",
@@ -424,8 +421,9 @@ class RepoFilesTests(unittest.TestCase):
             self.backend.ticket_update(REPO_KEY, "feat", "001", {"status": "banana"})
 
     def test_ticket_update_replaces_the_body_when_given_one(self):
-        self.backend.ticket_update(REPO_KEY, "feat", "001", {},
-                                   body="# 001 — rewritten\n\nNew body.\n")
+        self.backend.ticket_update(
+            REPO_KEY, "feat", "001", {},
+            body=document.parse_markdown("# 001 — rewritten\n\nNew body.\n"))
 
         text = (self.tickets / "001-first.md").read_text()
         self.assertIn("New body.", text)
@@ -445,18 +443,57 @@ class RepoFilesTests(unittest.TestCase):
         self.assertEqual(frontmatter["blockers"], [])
 
     def test_doc_set_replaces_the_design(self):
-        path = self.backend.doc_set(REPO_KEY, "feat", "design", "# Design v2\n")
+        path = self.backend.doc_set(REPO_KEY, "feat", "design",
+                                    document.parse_markdown("# Design v2\n"))
 
         self.assertEqual(path.read_text(), "# Design v2\n")
 
     def test_doc_set_creates_a_missing_feature_doc(self):
-        path = self.backend.doc_set(REPO_KEY, "fresh", "decisions", "# Decisions\n")
+        path = self.backend.doc_set(REPO_KEY, "fresh", "decisions",
+                                    document.parse_markdown("# Decisions\n"))
 
         self.assertEqual(path, self.repo / "docs/designs/fresh/decisions.md")
 
     def test_doc_set_refuses_an_unknown_kind(self):
         with self.assertRaisesRegex(backends.BackendError, "unknown doc kind"):
-            self.backend.doc_set(REPO_KEY, "feat", "readme", "# Readme\n")
+            self.backend.doc_set(REPO_KEY, "feat", "readme", document.Document([]))
+
+    def test_doc_append_preserves_existing_bytes_in_both_documents(self):
+        body = document.parse_markdown("## Added\n\nWrapped\nparagraph.\n")
+        cases = (
+            ("design", b"# Design\r\n\r\nA wrapped\r\nparagraph.\r\n", b"\r\n"),
+            ("decisions", b"A wrapped\nparagraph.", b"\n\n"),
+        )
+        for kind, original, separator in cases:
+            with self.subTest(kind=kind):
+                path = self.docs / f"{kind}.md"
+                path.write_bytes(original)
+
+                self.backend.doc_append(REPO_KEY, "feat", kind, body)
+
+                self.assertEqual(path.read_bytes(), original + separator
+                                 + b"## Added\n\nWrapped paragraph.\n")
+
+    def test_doc_append_creates_decisions_for_an_existing_feature(self):
+        (self.docs / "decisions.md").unlink()
+
+        path = self.backend.doc_append(REPO_KEY, "feat", "decisions",
+                                       document.parse_markdown("A decision.\n"))
+
+        self.assertEqual(path.read_text(), "A decision.\n")
+
+    def test_doc_append_requires_the_design_to_exist(self):
+        path = self.docs / "design.md"
+        path.unlink()
+
+        with self.assertRaisesRegex(backends.BackendError, "design.md is missing"):
+            self.backend.doc_append(REPO_KEY, "feat", "design", document.Document([]))
+        self.assertFalse(path.exists())
+
+    def test_doc_append_requires_the_feature_to_exist(self):
+        with self.assertRaisesRegex(backends.BackendError, "absent is missing"):
+            self.backend.doc_append(REPO_KEY, "absent", "decisions", document.Document([]))
+        self.assertFalse((self.docs.parent / "absent").exists())
 
     def test_close_feature_is_a_no_op(self):
         self.assertIsNone(self.backend.close_feature(REPO_KEY, "feat"))

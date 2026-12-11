@@ -15,8 +15,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import document
 import fleet
-import ticket_files
 import tickets
 import workspaces
 
@@ -118,26 +118,6 @@ def bool_property(properties, key):
     if isinstance(value, str):
         return value.lower() in ("true", "1", "yes")
     return bool(value)
-
-
-def split_title(text):
-    """`(heading, rest)` when the first non-empty line is a `# ` heading."""
-    lines = text.splitlines()
-    for index, line in enumerate(lines):
-        if not line.strip():
-            continue
-        if line.startswith("# "):
-            return line[2:].strip(), "\n".join(lines[index + 1:]).lstrip("\n")
-        break
-    return None, text
-
-
-def strip_matching_title(text, title):
-    """Drop a leading `# title`; `read_ticket` renders the title from the name."""
-    heading, rest = split_title(text)
-    if heading is not None and heading == title:
-        return rest
-    return text
 
 
 FENCE_START = re.compile(r"^( {0,3})(`{3,}|~{3,})(.*)$")
@@ -645,8 +625,11 @@ class AnytypeBackend(TicketBackend):
         payload = self.request("GET", path, query={"format": "md"})
         # The Markdown export drops code-fence languages; the blocks keep them.
         blocks = self.request("GET", path).get("blocks") or []
-        return clean_markdown(payload.get("markdown") or "", name,
-                              code_languages(blocks))
+        text = clean_markdown(payload.get("markdown") or "", name, code_languages(blocks))
+        try:
+            return document.parse_markdown(text)
+        except document.DocumentError as error:
+            raise BackendError(f"Anytype object {object_id}: {error}") from None
 
     def read_ticket(self, repo_key, feature, ticket_id):
         self.checked_id(ticket_id)
@@ -655,7 +638,7 @@ class AnytypeBackend(TicketBackend):
         row = self.ticket(project, feature_row, ticket_id)
         values = self.ticket_values(row, self.dependency_map(project))
         body = self.object_body(self.space_id(), row["id"], row.get("name") or "")
-        return ticket_files.render_ticket(values, row.get("name") or ticket_id, body)
+        return document.TicketRecord(title=row.get("name") or ticket_id, body=body, **values)
 
     def object_row(self, space_id, object_id):
         """One object in the shape search rows use."""
@@ -692,41 +675,37 @@ class AnytypeBackend(TicketBackend):
                 known.add(object_id)
         return project_docs, feature_docs
 
-    def decisions_text(self, docs):
-        """The given decisions docs as Markdown, without the combined headings."""
-        bodies = []
+    def decisions_body(self, docs):
+        if not docs:
+            return None
+        blocks = []
         for row in sorted_docs(docs):
-            body = self.object_body(self.space_id(), row["id"],
-                                    row.get("name") or "").rstrip()
-            if body:
-                bodies.append(body)
-        if not bodies:
-            return ""
-        return "\n\n".join(bodies) + "\n"
+            body = self.object_body(self.space_id(), row["id"], row.get("name") or "")
+            blocks.extend(body.blocks)
+        return document.Document(blocks)
 
-    def read_doc(self, repo_key, feature, kind, feature_only=False):
+    def read_design(self, repo_key, feature):
         project = self.project(repo_key)
-        if kind == "design":
-            feature_row = self.feature(project, feature)
-            return self.object_body(self.space_id(), feature_row["id"],
-                                    feature_row.get("name") or "")
-        if kind != "decisions":
-            raise BackendError(f"unknown doc kind {kind!r}; design or decisions")
+        row = self.feature(project, feature)
+        name = row.get("name") or ""
+        status = text_property(row.get("properties") or {}, PROP_STATUS) or None
+        body = self.object_body(self.space_id(), row["id"], name)
+        return document.DesignRecord(feature, name or feature, status, body)
+
+    def read_decisions(self, repo_key, feature, *, feature_only=False):
+        project = self.project(repo_key)
         feature_row = self.feature(project, feature)
         project_docs, feature_docs = self.decisions_rows(project, feature_row)
         if feature_only:
-            return self.decisions_text(feature_docs)
-        sections = []
+            project_docs = []
         where = f"Anytype Space {self.space_name!r}"
-        for heading, docs in (("Project decisions", project_docs),
-                              ("Feature decisions", feature_docs)):
-            for row in sorted_docs(docs):
-                body = self.object_body(self.space_id(), row["id"],
-                                        row.get("name") or "")
-                sections.append(f"## {heading} ({where})\n\n{body.rstrip()}")
-        if not sections:
-            raise BackendError(f"no decisions doc for {feature} in Anytype")
-        return "\n\n".join(sections) + "\n"
+        return document.DecisionsRecord(
+            feature,
+            project=self.decisions_body(project_docs),
+            project_source=where if project_docs else None,
+            feature_doc=self.decisions_body(feature_docs),
+            feature_source=where if feature_docs else None,
+        )
 
     # -- writing ---------------------------------------------------------------
 
@@ -795,7 +774,7 @@ class AnytypeBackend(TicketBackend):
         }
         return self.create_object(space_id, DECISIONS_TYPE, name, properties, body)
 
-    def feature_create(self, repo_key, feature, design, decisions=None, *, title=None):
+    def feature_create(self, repo_key, feature, title, design, decisions=None):
         project = self.project(repo_key)
         if self.find_feature(project, feature) is not None:
             raise BackendError(f"feature {feature} already exists in Anytype project "
@@ -806,27 +785,26 @@ class AnytypeBackend(TicketBackend):
             PROP_SLUG: feature,
             PROP_PROJECT: [project["id"]],
             PROP_STATUS: ["active"],
-        }, design)
+        }, document.render_markdown(design))
         if decisions is not None:
             decisions_id = self.create_decisions(
-                space_id, project, feature_id, f"{name} decisions", decisions)
+                space_id, project, feature_id, f"{name} decisions",
+                document.render_markdown(decisions))
             self.patch_object(space_id, feature_id, [{
                 "op": "set_properties",
                 "set": {PROP_DECISIONS: [decisions_id]},
             }])
         return feature_id
 
-    def ticket_create(self, repo_key, feature, ticket_id, title, fields, body=""):
-        ticket_id = self.checked_id(ticket_id)
-        if not isinstance(title, str) or not title.strip():
+    def ticket_create(self, repo_key, feature, ticket):
+        ticket_id = self.checked_id(ticket.id)
+        if not ticket.title.strip():
             raise BackendError("a ticket needs a non-empty title")
-        self.refuse_unknown_fields(fields)
         project = self.project(repo_key)
         feature_row = self.feature(project, feature)
         if self.find_ticket(project, feature_row, ticket_id) is not None:
             raise BackendError(f"ticket {ticket_id} already exists in {feature}")
-        values = {"id": ticket_id, "status": "planned", "depends_on": [],
-                  "blockers": [], **tickets.DEFAULTS, **fields}
+        values = ticket.metadata()
         problems = tickets.field_problems(None, values)
         if problems:
             raise BackendError("; ".join(problems))
@@ -844,9 +822,8 @@ class AnytypeBackend(TicketBackend):
             PROP_WORKLOAD: [values["workload"]],
             PROP_PRESERVE_COMMITS: bool(values["preserve_commits"]),
         }
-        self.validate_body(body)
-        stored = strip_matching_title(body, title)
-        return self.create_object(self.space_id(), TICKET_TYPE, title, properties, stored)
+        stored = document.render_markdown(ticket.body)
+        return self.create_object(self.space_id(), TICKET_TYPE, ticket.title, properties, stored)
 
     def check_blockers(self, blockers):
         for blocker in blockers:
@@ -887,49 +864,63 @@ class AnytypeBackend(TicketBackend):
         if updates:
             ops.append({"op": "set_properties", "set": updates})
         if body is not None:
-            self.validate_body(body)
-            name = row.get("name") or ticket_id
-            heading, rest = split_title(body)
-            if heading:
-                name = heading
-                body = rest
+            title = document.leading_title(body)
+            if title is not None:
+                body = document.Document(body.blocks[1:])
+            name = title or row.get("name") or ticket_id
             ops.append({"op": "set_properties", "set": {"name": name}})
-            ops.extend(self.replace_body_ops(self.space_id(), row["id"], body))
+            ops.extend(self.replace_body_ops(
+                self.space_id(), row["id"], document.render_markdown(body)))
         self.patch_object(self.space_id(), row["id"], ops)
         return row["id"]
 
-    def doc_set(self, repo_key, feature, kind, text):
-        self.validate_body(text)
+    def doc_set(self, repo_key, feature, kind, doc):
         project = self.project(repo_key)
         feature_row = self.feature(project, feature)
         space_id = self.space_id()
+        text = document.render_markdown(doc)
         if kind == "design":
-            name = feature_row.get("name") or feature
-            heading, _ = split_title(text)
-            if heading:
-                name = heading
+            name = document.leading_title(doc) or feature_row.get("name") or feature
             ops = [{"op": "set_properties", "set": {"name": name}}]
             ops.extend(self.replace_body_ops(space_id, feature_row["id"], text))
             self.patch_object(space_id, feature_row["id"], ops)
             return feature_row["id"]
         if kind != "decisions":
             raise BackendError(f"unknown doc kind {kind!r}; design or decisions")
+        decisions_id = self.feature_decisions_id(space_id, project, feature, feature_row)
+        ops = self.replace_body_ops(space_id, decisions_id, text)
+        self.patch_object(space_id, decisions_id, ops)
+        return decisions_id
+
+    def feature_decisions_id(self, space_id, project, feature, feature_row):
         _, feature_docs = self.decisions_rows(project, feature_row)
         if len(feature_docs) > 1:
             raise BackendError(f"several Anytype decisions docs exist for {feature}")
         if feature_docs:
-            decisions_id = feature_docs[0]["id"]
-        else:
-            decisions_id = self.create_decisions(
-                space_id, project, feature_row["id"],
-                f"{feature_row.get('name') or feature} decisions", "")
-            self.patch_object(space_id, feature_row["id"], [{
-                "op": "set_properties",
-                "add": {PROP_DECISIONS: [decisions_id]},
-            }])
-        ops = self.replace_body_ops(space_id, decisions_id, text)
-        self.patch_object(space_id, decisions_id, ops)
+            return feature_docs[0]["id"]
+        name = feature_row.get("name") or feature
+        decisions_id = self.create_decisions(
+            space_id, project, feature_row["id"], f"{name} decisions", "")
+        self.patch_object(space_id, feature_row["id"], [{
+            "op": "set_properties",
+            "add": {PROP_DECISIONS: [decisions_id]},
+        }])
         return decisions_id
+
+    def doc_append(self, repo_key, feature, kind, doc):
+        project = self.project(repo_key)
+        feature_row = self.feature(project, feature)
+        space_id = self.space_id()
+        if kind == "design":
+            object_id = feature_row["id"]
+        elif kind == "decisions":
+            object_id = self.feature_decisions_id(space_id, project, feature, feature_row)
+        else:
+            raise BackendError(f"unknown doc kind {kind!r}; design or decisions")
+        text = document.render_markdown(doc)
+        if text:
+            self.patch_object(space_id, object_id, [{"op": "insert_blocks", "markdown": text}])
+        return object_id
 
     def set_status(self, repo_key, feature, ticket_id, status):
         if status not in tickets.STATUSES:

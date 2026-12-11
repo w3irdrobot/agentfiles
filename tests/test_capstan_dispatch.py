@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
 import cli  # noqa: E402
 import dispatch  # noqa: E402
+import document  # noqa: E402
 import hosts  # noqa: E402
 
 
@@ -280,7 +281,10 @@ class DispatchBackendTests(unittest.TestCase):
     def test_tickets_override_keeps_the_repo_relative_read_line(self):
         directory = self.repo / "custom/tickets"
         backend = cli.backends.resolve_backend(self.repo, self.KEY, tickets_dir=directory)
-        backend.ticket_create(self.KEY, "f", "001", "Build", {})
+        ticket = document.TicketRecord(
+            id="001", title="Build", status="planned", depends_on=[], blockers=[],
+            os="any", workload="heavy", preserve_commits=False, body=document.Document([]))
+        backend.ticket_create(self.KEY, "f", ticket)
 
         self.assertEqual(self.dispatch("--tickets", str(directory)), 0)
 

@@ -23,6 +23,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
 import backends  # noqa: E402
 import cli  # noqa: E402
+import document  # noqa: E402
 import fleet  # noqa: E402
 import tickets  # noqa: E402
 from backends import anytype  # noqa: E402
@@ -177,10 +178,6 @@ class AnytypeStub:
             obj = {"id": object_id, "type": body["type"], "name": body.get("name", ""),
                    "properties": copy.deepcopy(body.get("properties") or {}),
                    "body": "", "blocks": []}
-            markdown = body.get("markdown")
-            if markdown:
-                heading, rest = anytype.split_title(markdown)
-                obj["body"] = rest if heading == obj["name"] else markdown
             self.objects[object_id] = obj
             return 201, {"id": object_id, "type": obj["type"], "etag": "etag-fixture"}
         if method == "GET":
@@ -530,40 +527,47 @@ class RoundTripTests(AnytypeTestCase):
         self.bootstrap()
         self.project = self.backend.project(REPO_KEY)
 
+    def create_feature(self, slug, title, *, decisions=None):
+        decisions_doc = document.parse_markdown(decisions) if decisions is not None else None
+        self.backend.feature_create(REPO_KEY, slug, title, document.Document([]), decisions_doc)
+
+    def create_ticket(self, feature, ticket_id, title, *, body="", **fields):
+        metadata = {"status": "planned", "depends_on": [], "blockers": [],
+                    **tickets.DEFAULTS, **fields}
+        record = document.TicketRecord(id=ticket_id, title=title,
+                                       body=document.parse_markdown(body), **metadata)
+        return self.backend.ticket_create(REPO_KEY, feature, record)
+
     def test_feature_design_and_decisions_round_trip(self):
         design = "# Smoke Feature\n\nDesign body with **bold**.\n\n## Section\n\nMore.\n"
         decisions = "# Smoke decisions\n\nD-001: keep it working.\n"
-        self.backend.feature_create(REPO_KEY, "smoke", design, decisions,
-                                    title="Smoke Feature")
+        design_doc = document.parse_markdown(design)
+        decisions_doc = document.parse_markdown(decisions)
+        self.backend.feature_create(REPO_KEY, "smoke", "Smoke Feature", design_doc, decisions_doc)
 
-        self.assertEqual(self.backend.read_doc(REPO_KEY, "smoke", "design"), design)
-        text = self.backend.read_doc(REPO_KEY, "smoke", "decisions")
-        self.assertIn("## Feature decisions", text)
-        self.assertIn("D-001: keep it working.", text)
+        record = self.backend.read_design(REPO_KEY, "smoke")
+        self.assertEqual((record.feature, record.title, record.status),
+                         ("smoke", "Smoke Feature", "active"))
+        self.assertEqual(document.render_design(record), design)
+        self.assertEqual(self.backend.read_decisions(REPO_KEY, "smoke").feature_doc, decisions_doc)
 
     def test_project_and_feature_decisions_come_back_together(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", "Feature rule.\n",
-                                    title="Smoke")
+        self.create_feature("smoke", "Smoke", decisions="Feature rule.\n")
         self.backend.create_object(
             self.backend.space_id(), anytype.DECISIONS_TYPE, "Project decisions",
             {anytype.PROP_PROJECT: [self.project["id"]]}, "Project rule.\n")
 
-        text = self.backend.read_doc(REPO_KEY, "smoke", "decisions")
+        record = self.backend.read_decisions(REPO_KEY, "smoke")
 
-        self.assertIn("## Project decisions", text)
-        self.assertIn("Project rule.", text)
-        self.assertIn("## Feature decisions", text)
-        self.assertIn("Feature rule.", text)
-        self.assertLess(text.index("Project rule."), text.index("Feature rule."))
+        self.assertEqual(record.project, document.parse_markdown("Project rule."))
+        self.assertEqual(record.feature_doc, document.parse_markdown("Feature rule."))
 
     def test_ticket_create_plan_show_status_and_close(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        self.backend.ticket_create(REPO_KEY, "smoke", "001", "First ticket", {})
-        self.backend.ticket_create(
-            REPO_KEY, "smoke", "002", "Second ticket",
-            {"depends_on": ["001"], "blockers": ["Wait for review"],
-             "os": "linux", "workload": "light", "preserve_commits": True},
-            "Second body.\n")
+        self.create_feature("smoke", "Smoke")
+        self.create_ticket("smoke", "001", "First ticket")
+        self.create_ticket("smoke", "002", "Second ticket", depends_on=["001"],
+                           blockers=["Wait for review"], os="linux", workload="light",
+                           preserve_commits=True, body="Second body.\n")
 
         documents, errors = self.backend.read_plan(REPO_KEY, "smoke")
         self.assertEqual(errors, [])
@@ -577,8 +581,10 @@ class RoundTripTests(AnytypeTestCase):
                          ("linux", "light", True))
 
         shown = self.backend.read_ticket(REPO_KEY, "smoke", "002")
-        self.assertIn("depends_on: ['001']", shown)
-        self.assertIn("# Second ticket\n\nSecond body.\n", shown)
+        self.assertEqual(shown, document.TicketRecord(
+            id="002", title="Second ticket", status="planned", depends_on=["001"],
+            blockers=["Wait for review"], os="linux", workload="light", preserve_commits=True,
+            body=document.parse_markdown("Second body.\n")))
 
         self.backend.set_status(REPO_KEY, "smoke", "001", "done")
         plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "smoke")[0])
@@ -592,32 +598,56 @@ class RoundTripTests(AnytypeTestCase):
         self.assertEqual(feature["properties"]["status"], ["closed"])
 
     def test_ticket_update_changes_fields_and_body_title(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        self.backend.ticket_create(REPO_KEY, "smoke", "001", "Old title", {})
+        self.create_feature("smoke", "Smoke")
+        self.create_ticket("smoke", "001", "Old title")
 
         self.backend.ticket_update(REPO_KEY, "smoke", "001", {"status": "in progress"},
-                                   "\n# New title\n\nNew body.\n")
+                                   document.parse_markdown("# New title\n\nNew body.\n"))
 
         shown = self.backend.read_ticket(REPO_KEY, "smoke", "001")
-        self.assertIn("status: in progress", shown)
-        self.assertIn("# New title\n\nNew body.\n", shown)
+        self.assertEqual(shown.status, "in progress")
+        self.assertEqual(shown.title, "New title")
+        self.assertEqual(shown.body, document.parse_markdown("New body.\n"))
         documents, _ = self.backend.read_plan(REPO_KEY, "smoke")
         self.assertEqual(documents[0][1], "New title")
 
     def test_doc_set_replaces_design_and_decisions(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", "Old decisions.\n",
-                                    title="Smoke")
+        self.create_feature("smoke", "Smoke", decisions="Old decisions.\n")
 
-        self.backend.doc_set(REPO_KEY, "smoke", "design", "# New design\n\nNew body.\n")
-        self.backend.doc_set(REPO_KEY, "smoke", "decisions", "New decisions.\n")
+        design = document.parse_markdown("# New design\n\nNew body.\n")
+        decisions = document.parse_markdown("New decisions.\n")
+        self.backend.doc_set(REPO_KEY, "smoke", "design", design)
+        self.backend.doc_set(REPO_KEY, "smoke", "decisions", decisions)
 
-        self.assertEqual(self.backend.read_doc(REPO_KEY, "smoke", "design"),
-                         "# New design\n\nNew body.\n")
-        self.assertIn("New decisions.", self.backend.read_doc(REPO_KEY, "smoke", "decisions"))
-        self.assertNotIn("Old decisions.", self.backend.read_doc(REPO_KEY, "smoke", "decisions"))
+        record = self.backend.read_design(REPO_KEY, "smoke")
+        self.assertEqual(record.title, "New design")
+        self.assertEqual(record.body, design)
+        self.assertEqual(self.backend.read_decisions(REPO_KEY, "smoke").feature_doc, decisions)
+
+    def test_doc_append_keeps_existing_design_blocks(self):
+        self.create_feature("smoke", "Smoke")
+        original = document.parse_markdown("Original design.")
+        feature_id = self.backend.doc_set(REPO_KEY, "smoke", "design", original)
+        original_ids = list(self.app.objects[feature_id]["blocks"])
+        extra = document.parse_markdown("More context.")
+
+        self.backend.doc_append(REPO_KEY, "smoke", "design", extra)
+
+        blocks = self.app.objects[feature_id]["blocks"]
+        self.assertEqual(blocks[:len(original_ids)], original_ids)
+        record = self.backend.read_design(REPO_KEY, "smoke")
+        self.assertEqual(record.body, document.Document([*original.blocks, *extra.blocks]))
+
+    def test_doc_append_creates_missing_feature_decisions(self):
+        self.create_feature("smoke", "Smoke")
+        extra = document.parse_markdown("A decision.")
+
+        self.backend.doc_append(REPO_KEY, "smoke", "decisions", extra)
+
+        self.assertEqual(self.backend.read_decisions(REPO_KEY, "smoke").feature_doc, extra)
 
     def test_project_decisions_linked_only_by_relation_are_included(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        self.create_feature("smoke", "Smoke")
         decisions_id = self.backend.create_object(
             self.backend.space_id(), anytype.DECISIONS_TYPE, "Loose decisions",
             {}, "Project rule from a relation.\n")
@@ -626,103 +656,80 @@ class RoundTripTests(AnytypeTestCase):
             "set": {anytype.PROP_DECISIONS: [decisions_id]},
         }])
 
-        text = self.backend.read_doc(REPO_KEY, "smoke", "decisions")
+        record = self.backend.read_decisions(REPO_KEY, "smoke")
 
-        self.assertIn("Project rule from a relation.", text)
+        self.assertEqual(record.project, document.parse_markdown("Project rule from a relation."))
 
     def test_list_projects_reports_the_repo_and_feature(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        self.create_feature("smoke", "Smoke")
 
         self.assertEqual(self.backend.list_projects(REPO_KEY), [{
             "repo_key": REPO_KEY, "backend": "anytype", "features": ["smoke"]}])
 
     def test_duplicate_ticket_ids_are_refused(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        self.backend.ticket_create(REPO_KEY, "smoke", "001", "First", {})
+        self.create_feature("smoke", "Smoke")
+        self.create_ticket("smoke", "001", "First")
 
         with self.assertRaisesRegex(backends.BackendError, "already exists"):
-            self.backend.ticket_create(REPO_KEY, "smoke", "001", "Again", {})
+            self.create_ticket("smoke", "001", "Again")
 
     def test_a_missing_dependency_is_refused(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        self.create_feature("smoke", "Smoke")
 
         with self.assertRaisesRegex(backends.BackendError, "no ticket 009"):
-            self.backend.ticket_create(REPO_KEY, "smoke", "001", "First",
-                                       {"depends_on": ["009"]})
+            self.create_ticket("smoke", "001", "First", depends_on=["009"])
 
     def test_a_dependency_resolves_within_its_feature(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        smoke_001 = self.backend.ticket_create(REPO_KEY, "smoke", "001", "Smoke first", {})
-        self.backend.feature_create(REPO_KEY, "other", "# Other\n", title="Other")
-        other_001 = self.backend.ticket_create(REPO_KEY, "other", "001", "Other first", {})
+        self.create_feature("smoke", "Smoke")
+        smoke_001 = self.create_ticket("smoke", "001", "Smoke first")
+        self.create_feature("other", "Other")
+        other_001 = self.create_ticket("other", "001", "Other first")
 
-        smoke_002 = self.backend.ticket_create(
-            REPO_KEY, "smoke", "002", "Smoke second", {"depends_on": ["001"]})
+        smoke_002 = self.create_ticket("smoke", "002", "Smoke second", depends_on=["001"])
 
         self.assertNotEqual(smoke_001, other_001)
         self.assertEqual(self.app.objects[smoke_002]["properties"]["depends_on"],
                          [smoke_001])
 
     def test_a_dependency_only_another_feature_has_is_refused(self):
-        self.backend.feature_create(REPO_KEY, "other", "# Other\n", title="Other")
-        self.backend.ticket_create(REPO_KEY, "other", "009", "Other's", {})
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        self.backend.ticket_create(REPO_KEY, "smoke", "001", "First", {})
+        self.create_feature("other", "Other")
+        self.create_ticket("other", "009", "Other's")
+        self.create_feature("smoke", "Smoke")
+        self.create_ticket("smoke", "001", "First")
 
         with self.assertRaisesRegex(backends.BackendError, "no ticket 009"):
-            self.backend.ticket_create(REPO_KEY, "smoke", "002", "Second",
-                                       {"depends_on": ["009"]})
+            self.create_ticket("smoke", "002", "Second", depends_on=["009"])
         with self.assertRaisesRegex(backends.BackendError, "no ticket 009"):
             self.backend.ticket_update(REPO_KEY, "smoke", "001",
                                        {"depends_on": ["009"]})
 
-    def test_ticket_create_refuses_a_frontmatter_body(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        body = "---\nstatus: blocked\n---\n"
-
-        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
-            self.backend.ticket_create(REPO_KEY, "smoke", "002", "Second", {}, body)
-
-    def test_ticket_update_refuses_a_frontmatter_body(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        self.backend.ticket_create(REPO_KEY, "smoke", "001", "First", {})
-        body = "---\nstatus: blocked\n---\n"
-
-        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
-            self.backend.ticket_update(REPO_KEY, "smoke", "001", {}, body)
-
-    def test_doc_set_refuses_a_frontmatter_body(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        body = "---\nstatus: blocked\n---\n"
-
-        with self.assertRaisesRegex(backends.BackendError, "settings go in flags"):
-            self.backend.doc_set(REPO_KEY, "smoke", "decisions", body)
-
     def test_feature_only_decisions_leave_out_the_project_doc(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", "Feature rule.\n",
-                                    title="Smoke")
+        self.create_feature("smoke", "Smoke", decisions="Feature rule.\n")
         self.backend.create_object(
             self.backend.space_id(), anytype.DECISIONS_TYPE, "Project decisions",
             {anytype.PROP_PROJECT: [self.project["id"]]}, "Project rule.\n")
 
-        text = self.backend.read_doc(REPO_KEY, "smoke", "decisions", feature_only=True)
+        record = self.backend.read_decisions(REPO_KEY, "smoke", feature_only=True)
 
-        self.assertEqual(text, "Feature rule.\n")
+        self.assertIsNone(record.project)
+        self.assertEqual(record.feature_doc, document.parse_markdown("Feature rule."))
 
     def test_blockers_stay_one_per_line(self):
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
+        self.create_feature("smoke", "Smoke")
 
         with self.assertRaisesRegex(backends.BackendError, "one line"):
-            self.backend.ticket_create(REPO_KEY, "smoke", "001", "First",
-                                       {"blockers": ["two\nlines"]})
+            self.create_ticket("smoke", "001", "First", blockers=["two\nlines"])
 
 
 class PrepareWorkerTests(AnytypeTestCase):
     def setUp(self):
         super().setUp()
         self.bootstrap()
-        self.backend.feature_create(REPO_KEY, "smoke", "# Smoke\n", title="Smoke")
-        self.backend.ticket_create(REPO_KEY, "smoke", "001", "First", {})
+        self.backend.feature_create(REPO_KEY, "smoke", "Smoke", document.Document([]))
+        record = document.TicketRecord(
+            id="001", title="First", status="planned", depends_on=[], blockers=[],
+            body=document.Document([]), **tickets.DEFAULTS)
+        self.backend.ticket_create(REPO_KEY, "smoke", record)
         self.host = mock.Mock()
         self.host.label = "worker"
         self.placement = {"checkout": "/work/smoke/repo"}

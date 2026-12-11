@@ -4,9 +4,12 @@ The checkout is bound when the backend is built; `repo_key` only names the
 repository in errors and listings, since one checkout is one project here.
 """
 
+import fcntl
+from os import SEEK_END
 from pathlib import Path
 import re
 
+import document
 import gitops
 import ticket_files
 import tickets
@@ -21,7 +24,6 @@ PROJECT_DECISIONS = Path("docs/decisions.md")
 TICKETS_DIR = "tickets"
 # The frontmatter ticket_create and ticket_update own, in the documented order.
 TICKET_FIELDS = tickets.TICKET_WRITE_FIELDS
-FIELD_DEFAULTS = {"status": "planned", "depends_on": [], "blockers": [], **tickets.DEFAULTS}
 
 
 def slugify(title):
@@ -74,39 +76,53 @@ class RepoFilesBackend(TicketBackend):
         return ticket_files.read_documents(directory)
 
     def read_ticket(self, repo_key, feature, ticket_id):
-        return self.ticket_path(feature, self.checked_id(ticket_id)).read_text()
+        path = self.ticket_path(feature, self.checked_id(ticket_id))
+        try:
+            frontmatter, lines = ticket_files.parse_frontmatter(path.read_text(), path.name)
+        except ticket_files.TicketFileError as error:
+            raise BackendError(str(error)) from None
+        problems = tickets.field_problems(path.name, frontmatter)
+        if problems:
+            raise BackendError("; ".join(problems))
+        values = {**tickets.DEFAULTS, **frontmatter}
+        metadata = {field: values[field] for field in TICKET_FIELDS}
+        body = self.parse_body("\n".join(lines), path)
+        title = document.leading_title(body)
+        if title is not None:
+            body = document.Document(body.blocks[1:])
+        return document.TicketRecord(id=ticket_id, title=title or ticket_id, body=body, **metadata)
 
-    def read_doc(self, repo_key, feature, kind, feature_only=False):
+    def read_design(self, repo_key, feature):
+        body = self.read_document(self.docs_dir(feature) / DESIGN)
+        title = document.leading_title(body) or feature
+        return document.DesignRecord(feature, title, None, body)
+
+    def read_decisions(self, repo_key, feature, *, feature_only=False):
         docs = self.docs_dir(feature)
-        if kind == "decisions":
-            return self.read_decisions(docs, feature_only=feature_only)
-        return self.read_file(self.doc_path(docs, kind))
+        if feature_only and not docs.is_dir():
+            raise BackendError(f"{docs} is missing")
+        project = self.repo / PROJECT_DECISIONS
+        local = docs / DECISIONS
+        has_project = not feature_only and project.is_file()
+        has_feature = local.is_file()
+        return document.DecisionsRecord(
+            feature,
+            project=self.read_document(project) if has_project else None,
+            project_source=str(PROJECT_DECISIONS) if has_project else None,
+            feature_doc=self.read_document(local) if has_feature else None,
+            feature_source=str(local.relative_to(self.repo)) if has_feature else None,
+        )
 
-    def read_decisions(self, docs, feature_only=False):
-        """The project's and the feature's decisions together, each headed (D-008).
-
-        `feature_only` is the close-out read: just the feature's own Markdown,
-        with no heading, so it can be written back without the project section.
-        """
-        if feature_only:
-            path = docs / DECISIONS
-            return path.read_text() if path.is_file() else ""
-        sources = [("Project decisions", self.repo / PROJECT_DECISIONS),
-                   ("Feature decisions", docs / DECISIONS)]
-        found = [(heading, path) for heading, path in sources if path.is_file()]
-        if not found:
-            missing = " or ".join(str(path) for _, path in sources)
-            raise BackendError(f"no decisions doc: {missing}")
-        sections = []
-        for heading, path in found:
-            sections.append(f"## {heading} ({path.relative_to(self.repo)})\n\n"
-                           f"{path.read_text().rstrip()}")
-        return "\n\n".join(sections) + "\n"
-
-    def read_file(self, path):
+    def read_document(self, path):
         if not path.is_file():
             raise BackendError(f"{path} is missing")
-        return path.read_text()
+        return self.parse_body(path.read_text(), path)
+
+    def parse_body(self, text, path):
+        try:
+            return document.parse_markdown(text)
+        except document.DocumentError as error:
+            raise BackendError(f"{path}: {error}") from None
 
     def doc_path(self, docs, kind):
         if kind == "design":
@@ -125,46 +141,42 @@ class RepoFilesBackend(TicketBackend):
             raise BackendError(str(error)) from None
         path.write_text(text)
 
-    def feature_create(self, repo_key, feature, design, decisions=None, *, title=None):
-        # In repo-files the design Markdown already carries the feature's title.
+    def feature_create(self, repo_key, feature, title, design, decisions=None):
+        # The design's own heading carries the title in repo-files.
         docs = self.docs_dir(feature)
         if docs.exists():
             raise BackendError(f"{docs} already exists")
+        design_text = document.render_markdown(design)
+        decisions_text = document.render_markdown(decisions) if decisions is not None else None
         docs.mkdir(parents=True)
-        (docs / DESIGN).write_text(design)
-        if decisions is not None:
-            (docs / DECISIONS).write_text(decisions)
+        (docs / DESIGN).write_text(design_text)
+        if decisions_text is not None:
+            (docs / DECISIONS).write_text(decisions_text)
         return docs
 
-    def ticket_create(self, repo_key, feature, ticket_id, title, fields, body=""):
+    def ticket_create(self, repo_key, feature, ticket):
         """Write `<id>-<slug>.md` with the documented frontmatter, validated."""
-        ticket_id = self.checked_id(ticket_id)
-        if not isinstance(title, str) or not title.strip():
+        ticket_id = self.checked_id(ticket.id)
+        if not ticket.title.strip():
             raise BackendError("a ticket needs a non-empty title")
-        self.refuse_unknown_fields(fields)
-        self.validate_body(body)
         directory = self.tickets_dir(feature)
         if ticket_files.tickets_with_id(directory, ticket_id):
             raise BackendError(f"ticket {ticket_id} already exists in {directory}")
-        frontmatter = {"id": ticket_id}
-        for field in TICKET_FIELDS:
-            frontmatter[field] = fields.get(field, FIELD_DEFAULTS[field])
-        name = f"{ticket_id}-{slugify(title)}.md"
-        problems = tickets.field_problems(name, frontmatter)
+        name = f"{ticket_id}-{slugify(ticket.title)}.md"
+        problems = tickets.field_problems(name, ticket.metadata())
         if problems:
             raise BackendError("; ".join(problems))
-        try:
-            text = ticket_files.render_ticket(frontmatter, title, body)
-        except ticket_files.TicketFileError as error:
-            raise BackendError(str(error)) from None
+        text = document.render_ticket(ticket)
         directory.mkdir(parents=True, exist_ok=True)
         path = directory / name
         # Another ticket can land on the same file name (`ENG-142` with the
         # title "Fix Long Id" collides with `ENG-142-fix` and "Long Id"), and
         # so can a file too broken to have an id; neither may be overwritten.
-        if path.exists():
-            raise BackendError(f"can't create {path}: it already exists")
-        path.write_text(text)
+        try:
+            with path.open("x") as output:
+                output.write(text)
+        except FileExistsError:
+            raise BackendError(f"can't create {path}: it already exists") from None
         return path
 
     def ticket_update(self, repo_key, feature, ticket_id, fields, body=None):
@@ -182,8 +194,12 @@ class RepoFilesBackend(TicketBackend):
                     raise BackendError("; ".join(problems))
                 text = ticket_files.set_frontmatter(text, fields, path.name)
             if body is not None:
-                self.validate_body(body)
-                text = ticket_files.replace_body(text, body, path.name)
+                if document.leading_title(body) is None:
+                    _, lines = ticket_files.split_frontmatter(text, path.name)
+                    title = ticket_files.first_heading(lines) or ticket_id
+                    body = document.Document([document.HeadingBlock(1, title), *body.blocks])
+                rendered = document.render_markdown(body)
+                text = ticket_files.replace_body(text, "\n" + rendered, path.name)
         except ticket_files.TicketFileError as error:
             raise BackendError(str(error)) from None
         path.write_text(text)
@@ -195,11 +211,40 @@ class RepoFilesBackend(TicketBackend):
             raise BackendError(f"unknown ticket field(s) {', '.join(unknown)}; "
                                f"a ticket carries {', '.join(TICKET_FIELDS)}")
 
-    def doc_set(self, repo_key, feature, kind, text):
-        self.validate_body(text)
+    def doc_set(self, repo_key, feature, kind, doc):
         path = self.doc_path(self.docs_dir(feature), kind)
+        text = document.render_markdown(doc)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
+        return path
+
+    def doc_append(self, repo_key, feature, kind, doc):
+        docs = self.docs_dir(feature)
+        path = self.doc_path(docs, kind)
+        if not docs.is_dir():
+            raise BackendError(f"{docs} is missing")
+        mode = "a+b"
+        if kind == "design":
+            # Open the existing design without allowing a missing one to be created.
+            mode = "r+b"
+        text = document.render_markdown(doc).encode("utf-8")
+        try:
+            with path.open(mode) as output:
+                if not text:
+                    return path
+                fcntl.flock(output, fcntl.LOCK_EX)
+                size = output.seek(0, SEEK_END)
+                # Two line breaks take up to four bytes with CRLF.
+                output.seek(max(0, size - len(b"\r\n\r\n")))
+                tail = output.read()
+                # Keep the original bytes and add only the missing line breaks.
+                newline = b"\r\n" if tail.endswith(b"\r\n") else b"\n"
+                if tail and not tail.endswith(newline * 2):
+                    separator = newline if tail.endswith(newline) else newline * 2
+                    text = separator + text
+                output.write(text)
+        except FileNotFoundError:
+            raise BackendError(f"{path} is missing") from None
         return path
 
     def close_feature(self, repo_key, feature):

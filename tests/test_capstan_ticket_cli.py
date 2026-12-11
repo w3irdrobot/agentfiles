@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
 import cli  # noqa: E402
+import document  # noqa: E402
 
 
 class TicketCliFixture(unittest.TestCase):
@@ -75,12 +76,26 @@ class RepoFilesTicketCliTests(TicketCliFixture):
 
     def test_doc_feature_only_is_empty_when_the_feature_has_no_decisions(self):
         project = self.repo / "docs/decisions.md"
-        project.parent.mkdir()
+        self.docs.mkdir(parents=True)
         project.write_text("Project rule.\n")
 
         output, _ = self.ticket("doc", "decisions", "--feature-only")
 
         self.assertEqual(output, "")
+
+    def test_doc_feature_only_fails_when_the_feature_is_missing(self):
+        output, error = self.ticket("doc", "decisions", "--feature-only", expected=1)
+
+        self.assertEqual(output, "")
+        self.assertIn(f"{self.docs} is missing", error)
+
+    def test_doc_decisions_fails_when_neither_document_exists(self):
+        self.docs.mkdir(parents=True)
+
+        output, error = self.ticket("doc", "decisions", "--json", expected=1)
+
+        self.assertEqual(output, "")
+        self.assertIn("no decisions doc", error)
 
     def test_doc_feature_only_is_refused_for_the_design(self):
         output, error = self.ticket("doc", "design", "--feature-only", expected=1)
@@ -94,14 +109,28 @@ class RepoFilesTicketCliTests(TicketCliFixture):
 
         self.assertEqual((self.docs / "design.md").read_text(), design)
 
-    def test_ticket_create_refuses_a_body_with_a_frontmatter_header(self):
-        body = self.write_body("---\nstatus: blocked\n---\n")
-
-        output, error = self.ticket("ticket-create", "--id", "001", "--title", "Build",
-                                    "--body-file", body, expected=1)
-
-        self.assertEqual(output, "")
-        self.assertIn("settings go in flags", error)
+    def test_write_commands_reject_frontmatter_and_unsupported_markdown(self):
+        writes = (
+            ("feature-create", "--title", "Build", "--body-file", "-"),
+            ("ticket-create", "--id", "001", "--title", "Build", "--body-file", "-"),
+            ("ticket-update", "--id", "001", "--body-file", "-"),
+            ("doc-set", "decisions", "--file", "-"),
+            ("doc-append", "decisions", "--file", "-"),
+        )
+        header = "---\nstatus: blocked\n---\n"
+        cases = (
+            (header, "settings go in flags"),
+            ("\n" + header, "settings go in flags"),
+            ("\ufeff" + header, "settings go in flags"),
+            ("##### Too deep\n", "heading"),
+        )
+        for command in writes:
+            for body, message in cases:
+                with self.subTest(command=command[0], body=body):
+                    output, error = self.ticket(*command, stdin=body, expected=1)
+                    self.assertEqual(output, "")
+                    self.assertIn(message, error)
+                    self.assertNotIn("Traceback", error)
 
     def test_ticket_update_refuses_a_frontmatter_body_on_stdin(self):
         self.ticket("ticket-create", "--id", "001", "--title", "Build")
@@ -113,12 +142,80 @@ class RepoFilesTicketCliTests(TicketCliFixture):
         self.assertIn("settings go in flags", error)
         self.assertIn("status: planned", self.ticket("show", "001")[0])
 
-    def test_doc_set_refuses_a_frontmatter_body(self):
-        output, error = self.ticket("doc-set", "decisions", "--file", "-",
-                                    stdin="---\ntitle: no\n---\n", expected=1)
+    def test_doc_set_rejects_malformed_json_and_invalid_documents(self):
+        for data, message in (("{", "line 1"), ('{"blocks": null}', "must be an array")):
+            with self.subTest(data=data):
+                output, error = self.ticket("doc-set", "decisions", "--format", "json",
+                                            stdin=data, expected=1)
+                self.assertEqual(output, "")
+                self.assertIn(message, error)
+                self.assertNotIn("Traceback", error)
 
-        self.assertEqual(output, "")
-        self.assertIn("settings go in flags", error)
+    def test_design_create_and_read_with_json(self):
+        body = document.parse_markdown("# Design\n\nSome context.\n")
+        path = self.write_body(json.dumps(body.to_dict()))
+        self.ticket("feature-create", "--title", "Design", "--body-file", path, "--format", "json")
+
+        output, _ = self.ticket("doc", "design", "--json")
+
+        self.assertEqual(json.loads(output),
+                         document.DesignRecord("f", "Design", None, body).to_dict())
+
+    def test_ticket_create_and_show_with_json(self):
+        body = document.parse_markdown("- [x] First step\n")
+        self.ticket("ticket-create", "--id", "001", "--title", "Build", "--body-file", "-",
+                    "--format", "json", stdin=json.dumps(body.to_dict()))
+
+        output, _ = self.ticket("show", "001", "--json")
+
+        self.assertEqual(json.loads(output), {
+            "id": "001", "title": "Build", "status": "planned", "depends_on": [], "blockers": [],
+            "os": "any", "workload": "heavy", "preserve_commits": False, "body": body.to_dict(),
+        })
+
+    def test_ticket_update_with_json_keeps_the_title_when_only_body_is_given(self):
+        self.ticket("ticket-create", "--id", "001", "--title", "Build")
+        body = document.parse_markdown("## Outcome\n\nThe new body.\n")
+        self.ticket("ticket-update", "--id", "001", "--body-file", "-", "--format", "json",
+                    stdin=json.dumps(body.to_dict()))
+
+        output, _ = self.ticket("show", "001", "--json")
+
+        record = document.TicketRecord.from_dict(json.loads(output))
+        self.assertEqual(record.title, "Build")
+        self.assertEqual(record.body, body)
+
+    def test_decisions_set_and_append_with_json(self):
+        project_body = document.parse_markdown("Project rule.")
+        project = self.repo / "docs/decisions.md"
+        project.parent.mkdir()
+        project.write_text(document.render_markdown(project_body))
+        first = document.parse_markdown("First decision.")
+        second = document.parse_markdown("Second decision.")
+        self.ticket("doc-set", "decisions", "--format", "json", stdin=json.dumps(first.to_dict()))
+        self.ticket("doc-append", "decisions", "--file", "-", "--format", "json",
+                    stdin=json.dumps(second.to_dict()))
+
+        output, _ = self.ticket("doc", "decisions", "--json")
+        feature_body = document.Document([*first.blocks, *second.blocks])
+        self.assertEqual(json.loads(output), document.DecisionsRecord(
+            "f", project=project_body, project_source="docs/decisions.md",
+            feature_doc=feature_body, feature_source="docs/designs/f/decisions.md").to_dict())
+
+        output, _ = self.ticket("doc", "decisions", "--feature-only", "--json")
+        self.assertEqual(json.loads(output), document.DecisionsRecord(
+            "f", feature_doc=feature_body, feature_source="docs/designs/f/decisions.md").to_dict())
+
+    def test_doc_append_with_markdown_keeps_wrapped_lines(self):
+        design = "# Build\n\nKeep these\nlines.\n"
+        self.docs.mkdir(parents=True)
+        path = self.docs / "design.md"
+        path.write_text(design)
+        addition = self.write_body("## Gaps\n\nStill open.\n")
+
+        self.ticket("doc-append", "design", "--file", addition)
+
+        self.assertEqual(path.read_text(), design + "\n## Gaps\n\nStill open.\n")
 
     def test_ticket_create_and_list_report_all_fields(self):
         self.ticket("ticket-create", "--id", "001", "--title", "First ticket")
@@ -157,7 +254,7 @@ class RepoFilesTicketCliTests(TicketCliFixture):
     def test_show_check_suppresses_a_readable_ticket(self):
         self.ticket("ticket-create", "--id", "001", "--title", "Build")
 
-        self.assertEqual(self.ticket("show", "001", "--check"), ("", ""))
+        self.assertEqual(self.ticket("show", "001", "--check", "--json"), ("", ""))
 
     def test_show_check_fails_cleanly_for_a_missing_ticket(self):
         output, error = self.ticket("show", "001", "--check", expected=1)
@@ -247,41 +344,52 @@ class ExternalTicketCliTests(TicketCliFixture):
         self.assertEqual(self.backend.read_plan.call_args_list,
                          [mock.call(self.KEY, "f"), mock.call(self.KEY, "f")])
 
-    def test_external_reads_use_the_backend_output(self):
-        self.backend.read_ticket.return_value = "# Ticket\n"
-        self.backend.read_doc.return_value = "## Project decisions\n\n## Feature decisions\n"
+    def test_external_reads_render_the_backend_records(self):
+        record = document.TicketRecord(
+            id="ENG-142", title="Build", status="planned", depends_on=[], blockers=[],
+            body=document.Document([]), **cli.tickets.DEFAULTS)
+        self.backend.read_ticket.return_value = record
+        self.backend.read_decisions.return_value = document.DecisionsRecord(
+            "f", feature_doc=document.parse_markdown("Feature rule."))
         self.backend.list_projects.return_value = [{"repo_key": self.KEY}]
 
-        self.assertEqual(self.ticket("show", "ENG-142")[0], self.backend.read_ticket.return_value)
-        self.assertEqual(self.ticket("doc", "decisions")[0], self.backend.read_doc.return_value)
+        self.assertEqual(self.ticket("show", "ENG-142")[0], document.render_ticket(record))
+        self.assertEqual(self.ticket("doc", "decisions")[0],
+                         "## Feature decisions\n\nFeature rule.\n")
         output, _ = self.run_cli("capstan-ticket", "projects", "--repo", str(self.repo))
         self.assertEqual(output, f"{self.KEY}\n")
         self.backend.read_ticket.assert_called_once_with(self.KEY, "f", "ENG-142")
-        self.backend.read_doc.assert_called_once_with(self.KEY, "f", "decisions")
+        self.backend.read_decisions.assert_called_once_with(self.KEY, "f", feature_only=False)
 
     def test_feature_only_decisions_passes_the_flag_to_the_backend(self):
-        self.backend.read_doc.return_value = "Feature rule.\n"
+        self.backend.read_decisions.return_value = document.DecisionsRecord(
+            "f", feature_doc=document.parse_markdown("Feature rule."))
 
         output, _ = self.ticket("doc", "decisions", "--feature-only")
 
         self.assertEqual(output, "Feature rule.\n")
-        self.backend.read_doc.assert_called_once_with(
-            self.KEY, "f", "decisions", feature_only=True)
+        self.backend.read_decisions.assert_called_once_with(self.KEY, "f", feature_only=True)
 
     def test_external_writes_send_only_the_requested_changes(self):
         self.ticket("feature-create", "--title", "Feature")
         self.ticket("ticket-create", "--id", "ENG-142", "--title", "Build", "--os", "linux")
         self.ticket("ticket-update", "--id", "ENG-142", "--blocker", "Needs review")
         self.ticket("doc-set", "decisions", stdin="Decision.\n")
+        self.ticket("doc-append", "decisions", "--file", "-", stdin="Another decision.\n")
         self.ticket("status", "ENG-142", "done")
         self.ticket("close")
 
         key = self.KEY
+        ticket = document.TicketRecord(
+            id="ENG-142", title="Build", status="planned", depends_on=[], blockers=[], os="linux",
+            workload="heavy", preserve_commits=False, body=document.Document([]))
         self.assertEqual(self.backend.method_calls, [
-            mock.call.feature_create(key, "f", "# Feature\n", title="Feature"),
-            mock.call.ticket_create(key, "f", "ENG-142", "Build", {"os": "linux"}, ""),
+            mock.call.feature_create(key, "f", "Feature", document.parse_markdown("# Feature")),
+            mock.call.ticket_create(key, "f", ticket),
             mock.call.ticket_update(key, "f", "ENG-142", {"blockers": ["Needs review"]}, None),
-            mock.call.doc_set(key, "f", "decisions", "Decision.\n"),
+            mock.call.doc_set(key, "f", "decisions", document.parse_markdown("Decision.")),
+            mock.call.doc_append(key, "f", "decisions",
+                                 document.parse_markdown("Another decision.")),
             mock.call.set_status(key, "f", "ENG-142", "done"),
             mock.call.close_feature(key, "f"),
         ])
