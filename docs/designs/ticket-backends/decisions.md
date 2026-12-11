@@ -324,3 +324,28 @@ round-trip promise.
 
 **Tradeoff:** Authors get three heading levels instead of four, and existing
 documents with `####` must be rewritten before `capstan-ticket` accepts them.
+
+## D-017 — Normalize Anytype's own serialization on read
+
+Accepted: 2026-12-11, by the user
+
+**Choice:** When reading native blocks, the Anytype backend undoes three
+things `anytype-cli` v0.5.4 does to content Capstan wrote or a person edited in
+the app: it pads table rows that Anytype trimmed of trailing empty cells (or
+stored without `cells`) out to the width given by the block's `columns`; it
+strips leading and trailing whitespace from paragraph text; and it skips empty
+paragraph blocks. Malformed shapes (non-list `cells`, non-text cells, more
+cells than columns) still fail closed per
+[D-013](#d-013--native-anytype-v2-blocks-with-fail-closed-reads).
+
+**Why:** The third final review found pages that `capstan-ticket` wrote
+successfully but could never read back: a table row with a blank last cell,
+and a paragraph ending in spaced inline code such as `` `# ` ``, which Anytype
+returns with the space moved outside the backticks. Pressing Enter twice in
+the Anytype app leaves an empty paragraph that blocked the whole page. None of
+these carries content, so normalizing them loses nothing.
+
+**Tradeoff:** Anytype still re-serializes inline Markdown on read (for
+example `<feature>` comes back as `\<feature>` and `__init__` as `**init**`).
+The result renders the same and is stable on later cycles, so it is documented
+rather than undone.

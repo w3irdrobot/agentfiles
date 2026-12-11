@@ -18,3 +18,4 @@ ticket retirement removes about 1,400 lines before the PR).
 7. [007 — Switch backend interface, `repo-files`, and `capstan-ticket` CLI to the structured model](007-backend-contract-and-cli-model.md) — planned; depends on 006.
 8. [008 — Translate Anytype v2 native blocks directly and drop the Markdown rebuilder](008-anytype-native-blocks.md) — planned; depends on 007.
 9. [009 — Update Capstan skills, docs, and handoff test for the structured model and `doc-append`](009-docs-skills-and-handoff-test.md) — planned; depends on 008.
+10. [010 — Normalize Anytype read-back and fix the third final review's findings](010-anytype-read-normalization.md) — planned; depends on 009.
