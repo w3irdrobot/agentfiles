@@ -138,7 +138,7 @@ capstan-ticket close --feature my-feat
 
 - Full CommonMark or GitHub Flavored Markdown parsing, inline span ASTs,
   footnotes, HTML blocks, reference links, horizontal rules, headings beyond
-  level 4, or third-party Markdown libraries (unless the strict-subset parser
+  level 3, or third-party Markdown libraries (unless the strict-subset parser
   proves unworkable in practice).
 - Rich Anytype-only blocks (`image`, `callout`, `toggle`, `bookmark`, `embed`,
   `dataview`, `equation`, etc.). Reading a page that contains one fails closed
@@ -195,7 +195,7 @@ it and Anytype v2 represents it natively:
 
 | Block `type` | Fields | Inline text? | Anytype v2 block |
 | --- | --- | --- | --- |
-| `heading` | `level` (`1`–`4`), `text` | Yes (single line) | `heading_1`..`heading_4` |
+| `heading` | `level` (`1`–`3`), `text` | Yes (single line) | `heading_1`..`heading_3` |
 | `paragraph` | `text` | Yes (single line) | `paragraph` |
 | `list` | `style` (`bullet`, `ordered`, `task`), `items` (`[{text, checked?, children}]`) | Yes (single line per item) | `bulleted_list_item`, `numbered_list_item`, `checkbox` (+ preorder `indent`) |
 | `code` | `language` (`str`, `""` when bare), `text` (verbatim multiline) | No (literal) | `code` (`language`, `text`) |
@@ -224,7 +224,7 @@ Key rules of the model:
 
 **Strict Markdown subset parser and one-way renderer:**
 
-- **Accepted syntax:** ATX headings `# ` through `#### `; paragraphs (contiguous
+- **Accepted syntax:** ATX headings `# ` through `### `; paragraphs (contiguous
   plain lines joined with single spaces); unordered (`- ` or `* `), ordered
   (`1. `, `2. `, ...), and task (`- [ ] `, `- [x] `, `- [X] `) lists with
   wrapped continuation lines joined onto the item's `text` and indented child
@@ -236,7 +236,7 @@ Key rules of the model:
 - **Explicitly rejected (with line number and clear message):** leading YAML
   frontmatter (`---` as the first non-empty line, including after blank lines or
   a UTF-8 BOM—telling authors to pass settings via flags), headings deeper than
-  `####`, setext headings, horizontal rules (`---`, `***`, `___`), indented
+  `###`, setext headings, horizontal rules (`---`, `***`, `___`), indented
   top-level code blocks, unclosed or tilde code fences, raw HTML blocks,
   reference-style link definitions, malformed tables, and headings or tables
   nested inside list items.
@@ -376,7 +376,7 @@ spaces:
 
 ### Built-in backends
 
-#### `repo-files` (implicit default)
+### `repo-files` (implicit default)
 
 Stores YAML frontmatter + strict-subset Markdown on disk under
 `docs/designs/<feature>/` ([D-014](decisions.md#d-014--repo-files-stores-strict-subset-markdown)):
@@ -402,7 +402,7 @@ Stores YAML frontmatter + strict-subset Markdown on disk under
 - `prepare_worker`: returns `- Read: <repo-relative-path> (relative to the repository root)`.
 - `retires_in_repo = True`.
 
-#### `anytype` (centralized E2EE multi-project workspace)
+### `anytype` (centralized E2EE multi-project workspace)
 
 Uses the local HTTP API v2 (`http://127.0.0.1:31012/v2/...`,
 [D-010](decisions.md#d-010--use-the-v2-http-api-for-space-scoped-keys)) exposed
@@ -428,7 +428,8 @@ Types bootstrapped by `capstan-ticket init-space` stay identical:
   One GET fetches both `properties` and `blocks`; `format=md` and the Markdown
   rebuilder are removed completely. Blocks are walked in preorder using
   `indent` (default `0`):
-  - `heading_1`..`heading_4` (and `header_4` alias) -> `heading` (`level` 1–4)
+  - `heading_1`..`heading_3` -> `heading` (`level` 1–3); `heading_4`/`header_4`
+    fail closed like any unsupported block ([D-016](decisions.md#d-016--cap-headings-at-level-3))
   - `paragraph` -> `paragraph`
   - `bulleted_list_item` / `numbered_list_item` / `checkbox` -> `list`
     (`bullet` / `ordered` / `task`, coalescing consecutive same-style items at
@@ -466,7 +467,7 @@ dedicated worker hosts use Space-scoped `--read-only` keys, `prepare_worker`
 checks access on the worker host within a 15-second end-to-end deadline, and
 workers read via `capstan-ticket show` / `list` / `doc`.
 
-#### Future built-in backends (`linear`, `shortcut`)
+### Future built-in backends (`linear`, `shortcut`)
 
 Not built in this feature; fit the same structured `TicketBackend` interface by
 translating tracker issue/doc bodies through `document.py` (or native rich-text

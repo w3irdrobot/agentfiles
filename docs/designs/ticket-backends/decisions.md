@@ -305,3 +305,22 @@ parsed `D-NNN` entry objects, and `doc-append` is not idempotent if blindly
 retried, so Hamster records completed appends in `<state>/hamster.md` before
 resuming.
 
+
+## D-016 — Cap headings at level 3
+
+Accepted: 2026-12-11, by the user
+Supersedes: the heading levels in D-012 and D-013
+
+**Choice:** The `heading` block allows levels 1–3 only. `parse_markdown`
+rejects `####` and deeper with a line-numbered error on every backend, and the
+Anytype backend writes `heading_1`..`heading_3` and fails closed on reading
+`heading_4` or `header_4` like any other unsupported block.
+
+**Why:** Ticket 008's live check showed `anytype-cli` v0.5.4 stores
+`heading_4`, `header_4`, and `####` as `heading_3` on read-back, because
+Anytype's text styles stop at H3. Allowing H4 would silently drop a level for
+real designs (this design used `####` three times), against the exact
+round-trip promise.
+
+**Tradeoff:** Authors get three heading levels instead of four, and existing
+documents with `####` must be rewritten before `capstan-ticket` accepts them.
