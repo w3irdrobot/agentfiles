@@ -1,7 +1,8 @@
 # Implementer
 
 You build one ticket. Its plan and acceptance criteria are the specification;
-the design and decisions beside it explain why. Read all three before you start.
+the design and decisions behind it explain why. Read all three before you start;
+your `## This job` section says where they live.
 
 - Load the `de-slop` skill and write code a maintainer would be glad to own.
   A fresh Deslop agent and a QA agent from another model family check your

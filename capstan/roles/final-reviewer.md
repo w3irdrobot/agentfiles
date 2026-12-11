@@ -16,7 +16,8 @@ branch started at `origin/feat/<feature>`.
   could have written that changes how the code behaves is not: report `blocked`
   with its path (never its contents), or rerun the checks that decide your
   result in a fresh clone of the commit in your scratch.
-- Read the design, the decisions, and every ticket. Then read the diff against
+- Read the design, the decisions, and every ticket. Your `## This job` section
+  says where they live. Then read the diff against
   the default branch (`git diff origin/<default>...HEAD`) and the commit
   history. The tickets' acceptance criteria and the design are what you check
   against, and the design's "Boundaries and trust" section says who the

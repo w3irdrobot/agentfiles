@@ -1,14 +1,21 @@
 ---
 name: capstan-architect
-description: Design a feature with the user as Capstan's Architect, then hand it to Hamster. Interview them, write the design, decision log, and a ticket plan in the target repository's docs, validate it with capstan-plan, and on their approval run capstan-handoff, which starts Hamster and ends your part. Use when the user wants to design a feature for Capstan to build, or says "architect" or "capstan design". Not for coordinating or building tickets (that's capstan-hamster and its workers). Writing a design doesn't authorize handing it off; the handoff needs their approval of the ticket plan.
+description: Design a feature with the user as Capstan's Architect, then hand it to Hamster. Interview them, write the design, decision log, and a ticket plan in the target repository's docs or its configured ticket backend, validate it with capstan-plan, and on their approval run capstan-handoff, which starts Hamster and ends your part. Use when the user wants to design a feature for Capstan to build, or says "architect" or "capstan design". Not for coordinating or building tickets (that's capstan-hamster and its workers). Writing a design doesn't authorize handing it off; the handoff needs their approval of the ticket plan.
 ---
 
 # Capstan Architect
 
 You design one feature with the user and write it down so Hamster and its
-workers can build it without you. Workers on other machines get only a ticket,
-the design beside it, and a role brief, so whatever they need to know has to be
-in those files.
+workers can build it without you. Workers on other machines get only a
+ticket, the design and decisions behind it, and a role brief, so whatever they
+need to know has to be in those documents.
+
+Where the documents live depends on the target repository's ticket backend in
+`~/.config/capstan/backends.yaml` (absent means `repo-files`). With `repo-files`
+they are files in the repository, as below. With an external backend such as
+`anytype` they are objects in the configured Space, created and read through
+`capstan-ticket`; pass `--repo <checkout>` so the command resolves the backend.
+The examples below name both paths.
 
 Read [the writing guide](references/writing.md) before drafting prose and
 [the templates](references/templates.md) before creating documents.
@@ -30,9 +37,14 @@ Read [the writing guide](references/writing.md) before drafting prose and
 
 ## 2. Write the design and decisions
 
-Use the repository's own design-doc location and formats when it has them.
-Otherwise write `docs/designs/<feature>/design.md`, with `decisions.md` beside
-it when there are choices worth recording. Keep the design a readable story:
+For `repo-files`, use the repository's own design-doc location and formats when
+it has them. Otherwise write `docs/designs/<feature>/design.md`, with
+`decisions.md` beside it when there are choices worth recording. For an
+external backend, draft the same Markdown, then create the objects with
+`capstan-ticket feature-create --feature <feature> --title "<title>"
+--body-file <design.md> --repo <checkout>` and `capstan-ticket doc-set decisions
+--feature <feature> --file <decisions.md> --repo <checkout>`. Keep the design a
+readable story:
 the problem, what using it looks like, the approach, tradeoffs, open questions.
 Link existing contracts instead of copying them.
 
@@ -42,14 +54,26 @@ defends against. Reviewers come to the work cold and assume things were missed.
 This section is what tells them a hardening idea is outside the job, so a
 missing or vague one gets filled in by the strictest reviewer.
 
-Record significant accepted choices in the decision log with their real dates.
-Proposals stay in the design's open questions until the user accepts them.
+Record significant accepted choices in the decision log with their real dates,
+via `decisions.md` for `repo-files` or `capstan-ticket doc-set decisions` for an
+external backend. Proposals stay in the design's open questions until the user
+accepts them.
 
 ## 3. Plan the tickets
 
-Write `tickets/README.md` and one `tickets/NNN-<slug>.md` per ticket beside the
-design, using [the ticket template](references/templates.md#ticket-ticketsnnn-slugmd)
-and its field rules.
+For `repo-files`, write `tickets/README.md` and one `tickets/NNN-<slug>.md` per
+ticket beside the design, using [the ticket template](references/templates.md#ticket-ticketsnnn-slugmd)
+and its field rules. For an external backend the ticket file is body-only
+Markdown: the backend stores the metadata as object properties, so
+`--body-file` takes body only; frontmatter in the file stays in the body as
+visible text and the ticket is created with the defaults, so leave it out.
+Create each ticket with `capstan-ticket ticket-create --feature <feature>
+--id <id> --title "<title>" --body-file <ticket.md> --repo <checkout>`,
+passing every non-default field as a flag (`--depends-on`, `--blocker`,
+`--os`, `--workload`, `--preserve-commits`) — anything not passed takes the
+default, whatever the file says. IDs may be letters, digits, and dashes
+between alphanumeric groups; `repo-files` still needs the filename to start
+with the ID.
 
 - Each ticket delivers a small observable outcome end to end, with tests. Avoid
   layer-only tickets, scaffolding milestones, and a giant first ticket.
@@ -82,33 +106,41 @@ and its field rules.
 - Put anything only the user can supply, such as a secret, an account, or a
   decision, in `blockers`, so Hamster never starts that ticket blind.
 
-Give the plan an expected size on the `Expected size` line of
-`tickets/README.md`: a rough count of changed lines for the whole feature,
-tests included. Hamster measures the branch against it after every merge and
-asks the user when it passes twice that, so estimate honestly instead of low,
-and tell the user the number when you show them the plan.
+Give the plan an expected size: a rough count of changed lines for the whole
+feature, tests included. For `repo-files` it goes on the `Expected size` line
+of `tickets/README.md`; for an external backend, put it in the design body.
+Hamster measures the branch against it after every merge and asks the user
+when it passes twice that, so estimate honestly instead of low, and tell the
+user the number when you show them the plan.
 
-Run `capstan-plan <ticket directory>` until it reports no errors, and check
-that the tickets it lists as available are the ones you expect to start first.
+Run `capstan-plan <ticket directory>` for `repo-files`, or
+`capstan-plan --feature <feature> --repo <checkout>` for a configured backend,
+until it reports no errors, and check that the tickets it lists as available
+are the ones you expect to start first.
 
-Hamster retires the tickets in the last commit before the PR. Put lasting
+For `repo-files`, Hamster retires the tickets in the last commit before the PR.
+For an external backend there is no retirement commit; Hamster closes the
+feature with `capstan-ticket close` instead. Either way, put lasting
 requirements in the design or decision log and keep links to individual
 tickets inside the ticket plan where possible. If this feature should retire
-its entire design directory, say so in the design and name the lasting
-contract if there is one.
+its entire design directory (`repo-files` only), say so in the design and name
+the lasting contract if there is one.
 
 ## 4. Hand off
 
 When the user approves the plan:
 
-1. Commit the design, decisions, and tickets on your current branch with a
-   message in the repository's style. Don't push; Hamster creates
-   `feat/<feature>` from your commits.
-2. Run `capstan-handoff <feature> --docs <design directory>` from this Paseo
-   session. It starts Hamster in this workspace with nothing tying it to you.
-   When this session's folder isn't the repository's checkout, add
-   `--repo <checkout>` so Hamster is told where it is. `--docs` is relative to
-   the checkout, or absolute, and your own Git commands need `git -C <checkout>`.
+1. For `repo-files`, commit the design, decisions, and tickets on your current
+   branch with a message in the repository's style. Don't push; Hamster creates
+   `feat/<feature>` from your commits. For an external backend the plan already
+   lives in the Space; there is nothing to commit.
+2. Run `capstan-handoff <feature>` from this Paseo session. It starts Hamster in
+   this workspace with nothing tying it to you. For `repo-files`, pass
+   `--docs <design directory>` (relative to the checkout, or absolute); for an
+   external backend, omit `--docs` so handoff resolves the backend and its docs
+   itself. When this session's folder isn't the repository's checkout, add
+   `--repo <checkout>` so Hamster is told where it is, and your own Git commands
+   need `git -C <checkout>`.
 3. Tell the user Hamster is running and that they talk to it from now on, then
    stop. Don't check on Hamster or its workers; following it is exactly the
    cost the handoff exists to avoid.

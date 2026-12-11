@@ -11,15 +11,29 @@ keep the user out of everything except the decisions that are theirs. The
 design is `docs/designs/capstan/design.md` in agentfiles, if you need the why.
 
 Your workspace is normally the Architect's checkout of the target repository.
-Run Capstan's commands from it; their `--repo` defaults to it. `<tickets>`
-below is the feature's ticket directory, and `<state>` is
+Run Capstan's commands from it; their `--repo` defaults to it. Your launch
+prompt names the close-out mode, which tells you which store the plan lives
+in: `Retire the tickets in the repository at close-out` means a `repo-files`
+plan; `Close the feature through its ticket backend with capstan-ticket close`
+means an external backend such as `anytype`. Absent that line, decide from
+`~/.config/capstan/backends.yaml` (no entry: `repo-files`).
+
+For a `repo-files` plan, always use the file forms, even with the default
+`docs/designs/<feature>/tickets` layout: `capstan-plan <dir>`,
+`--tickets <dir>` on `capstan-dispatch` and `capstan-merge`, and statuses
+edited in your working copy. `capstan-ticket` resolves its backend from
+`backends.yaml`, so in a repo routed to an external backend it reads and
+writes that store — wrong for a feature handed off with `--docs`. For an
+external backend there is no ticket directory; use `capstan-ticket …
+--feature <feature>` throughout. Either way `<state>` is
 `~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/`.
 
 When your session's folder isn't that checkout, your prompt names the checkout.
-Then add `--repo <checkout>` to `capstan-dispatch`, `capstan-gate`,
-`capstan-merge`, and `capstan-cleanup`, run Git as
-`git -C <checkout>`, and write `<tickets>` as an absolute path. "Your checkout"
-and "your working copy" below still mean that checkout.
+Then add `--repo <checkout>` to `capstan-plan`, `capstan-ticket`,
+`capstan-dispatch`, `capstan-gate`, `capstan-merge`, and `capstan-cleanup`, run
+Git as `git -C <checkout>`, and pass an absolute `--tickets <dir>` when you
+use one. "Your checkout" and "your working copy" below still mean that
+checkout.
 
 ## What needs the user
 
@@ -45,15 +59,21 @@ can step in at any time; what they say beats this skill.
    run `capstan-status`. Use them to see which agents run, which gates passed,
    and what merged. If the record says retirement started, skip to Closing
    out and check the feature branch and any existing PR.
-2. Read the design, the decisions, and every ticket while the plan is active.
-   Run `capstan-plan <tickets>`; a plan with errors goes to the user before
-   anything starts. Record the `Expected size` from `<tickets>/README.md`. A
-   plan without one goes to the user for a number before the first dispatch.
+2. Read the design, the decisions, and every ticket while the plan is active
+   (for an external backend: `capstan-ticket doc design --feature <feature>`,
+   `capstan-ticket doc decisions --feature <feature>`, `capstan-ticket list
+   --feature <feature>`; for `repo-files`, read the files under the plan's
+   ticket directory). Run `capstan-plan <dir>` for a `repo-files` plan, or
+   `capstan-plan --feature <feature>` for an external backend; a plan with
+   errors goes to the user before anything starts. Record the
+   `Expected size` from the ticket plan's `README.md` (the design body on an
+   external backend). A plan without one goes to the user for a number before the
+   first dispatch.
 3. Check that every host workers may land on has been set up with
    `capstan-sync`. `capstan-sync --pull --all-hosts` from this node does them all.
 4. On a fresh start, create the feature branch. Commit the design docs if the
-   Architect didn't. Check that `git log origin/<default>..HEAD` holds only the
-   design commits, then push with
+   Architect didn't; on an external backend there is nothing to commit. Check
+   that `git log origin/<default>..HEAD` holds only the design commits, then push with
    `git push origin HEAD:refs/heads/feat/<feature>`. Workers branch from it and
    read their ticket there, so it must exist before the first dispatch.
 
@@ -63,16 +83,19 @@ A new Hamster session resumes from it.
 
 ## Ticket statuses
 
-Track statuses in your working copy's ticket files, uncommitted, since
-`capstan-plan` reads them there: `in progress` when you dispatch the
-Implementer, `done` when the ticket merges. Workers never edit them. The
-retirement commit removes the ticket files with their local status edits.
+Set statuses the way the plan lives: on a `repo-files` plan, edit the
+ticket's `status` in your working copy, uncommitted — the retirement commit
+removes the files with your edits. On an external backend, run
+`capstan-ticket status <id> <status> --feature <feature>`, which writes
+through to the store. `in progress` when you dispatch the Implementer, `done`
+when the ticket merges. Workers never edit tickets. An external backend has no
+files to retire.
 
 ## The ticket pipeline
 
 For each ticket `capstan-plan` lists as available, without asking:
 
-1. `capstan-dispatch <feature> <id> --role implementer --tickets <tickets>`.
+1. `capstan-dispatch <feature> <id> --role implementer`.
    The first dispatch picks the host and sets up the workspace; every later
    role for the ticket runs in the same one. It prints JSON with the agent ID,
    host, and server ID. "No free heavy slot" means try again on the next
@@ -89,7 +112,7 @@ For each ticket `capstan-plan` lists as available, without asking:
    the Implementer's model family. Record whether Deslop ran or was skipped.
 4. When QA reports `pass` at the commit Deslop passed, run
    `capstan-gate <feature> <id> qa --commit <its Commit:>`, then
-   `capstan-merge <feature> <id> --tickets <tickets>`. Several wip commits need
+   `capstan-merge <feature> <id>`. Several wip commits need
    `--message`; write it in the repository's commit style, titled for the
    ticket.
 5. When QA reports `fail`, that's the next round, up to three. Send the
@@ -106,8 +129,8 @@ For each ticket `capstan-plan` lists as available, without asking:
    Send the next round to the same QA agent. After a third failed round, stop
    the ticket and bring the user the open findings.
 
-On a merge, mark the ticket `done`, archive its Implementer and QA, and look for
-newly available tickets. Archive each Deslop agent once its pass is recorded.
+On a merge, mark the ticket `done` as under "Ticket statuses", archive its
+Implementer and QA, and look for newly available tickets. Archive each Deslop agent once its pass is recorded.
 Archive with `capstan-paseo archive-agent --agent <id>`, adding
 `--server <server ID>` for another host; the MCP `archive_agent` tool only
 reaches this one. Leave the workspace; `capstan-cleanup` removes it
@@ -127,8 +150,14 @@ A blocker that names a live trial is the user's to clear. As soon as the
 tickets it names have merged, ask them to run the trial from
 `origin/feat/<feature>`, and give them the commands from those tickets'
 validation plans. Don't hold the ask until other tickets finish. When they say
-it worked, remove the blocker in your working copy, uncommitted like a status,
-and note it in your record. Anything the trial broke is a change to the plan:
+it worked, clear the blocker in one step — don't clear in one step and re-add
+in another, since an interruption between the two would free a ticket that is
+still blocked. On a `repo-files` plan, edit the `blockers` in the ticket's
+frontmatter in your working copy. On an external backend, in a single
+`capstan-ticket ticket-update --id <id> --feature <feature>` call, pass
+`--blocker <text>` once per blocker that stays — each update replaces the
+whole list — or `--clear-blockers` when none remain. Note the change in your
+record. Anything the trial broke is a change to the plan:
 draft the fix ticket or the changed tickets and bring them to the user before
 the waiting tickets start.
 
@@ -184,20 +213,21 @@ rest are out.
 
 When every ticket is `done`:
 
-Run feature checks while the ticket files are still in place. Dispatch
-checks their local statuses before it starts a worker.
+Run feature checks while the tickets are still in place. Dispatch checks
+ticket statuses from the backend before it starts a worker; on `repo-files`
+those are your working-copy files, so keep them until close-out.
 
 1. Dispatch `qa-linux` and `qa-macos` together:
-   `capstan-dispatch <feature> qa-<os> --role cross-os-qa --tickets <tickets>`.
+   `capstan-dispatch <feature> qa-<os> --role cross-os-qa`.
    Each gets a workspace on that OS branched from `origin/feat/<feature>`.
    This is where the project's end-to-end suite runs, once per feature: name it
    in the notes for the OS it targets. A rerun after a fix repeats only the
    end-to-end tests that cover what the fix changed.
 2. A `fail` that looks specific to that OS gets a Fixer in the same workspace,
    with the report as notes:
-   `capstan-dispatch <feature> qa-<os> --role fixer --tickets <tickets> --notes <report>`.
+   `capstan-dispatch <feature> qa-<os> --role fixer --notes <report>`.
    Then Deslop on `qa-<os>`, gate it, send the QA runner the rerun, gate its
-   pass, and `capstan-merge <feature> qa-<os> --tickets <tickets> --message ...`.
+   pass, and `capstan-merge <feature> qa-<os> --message ...`.
    Three rounds, as for a ticket.
 3. A failure shared across OSes, or a Fixer reporting `shared`, changes the
    plan: draft the fix ticket and bring it to the user. So does an OS-specific
@@ -212,7 +242,7 @@ checks their local statuses before it starts a worker.
    OS as `qa-<os>-2` (then `-3`), which gets a fresh workspace off the new tip
    and goes through the same loop.
 5. Once every OS passes on the current tip,
-   `capstan-dispatch <feature> final-review --role final-reviewer --tickets <tickets>`.
+   `capstan-dispatch <feature> final-review --role final-reviewer`.
    Dispatch keeps it off the families that implemented the most tickets.
 6. A `fail` goes to the user. For each failure, and each note worth their
    time, recommend one of three things with your reason: fix it, record it (an
@@ -237,21 +267,39 @@ checks their local statuses before it starts a worker.
 1. Once final review passes, or the user chose to ship after the second one,
    fetch origin and fast-forward your checkout with
    `git merge --ff-only origin/feat/<feature>`. Make sure the tip is the one
-   the last final review read. Your uncommitted status edits ride along because
-   workers leave ticket files alone.
-2. Before deleting anything, save the reviewed tip, review evidence, paths
-   to retire in `<state>/hamster.md`. Save the PR body draft in
+   the last final review read. Your uncommitted status edits (`repo-files`
+   only) ride along because workers leave ticket files alone.
+2. Your launch prompt names the close-out mode (`Retire the tickets in the
+   repository at close-out`, or `Close the feature through its ticket backend
+   with capstan-ticket close`); it comes from the backend `capstan-handoff`
+   resolved, where an explicit `--docs` forces `repo-files`. Absent that, fall
+   back to `~/.config/capstan/backends.yaml` (no entry: `repo-files`). Before
+   deleting anything, save the reviewed tip, the review evidence, and the
+   close-out plan
+   in `<state>/hamster.md` (the paths to retire for `repo-files`; the
+   `capstan-ticket` updates for an external backend). Save the PR body draft in
    `<state>/pr-body.md` with the ticket Results from the saved reports: hosts,
    models, QA rounds, what was checked, the branch's final size against the
-   plan's estimate, and any remaining gaps. In one commit on `feat/<feature>`,
-   move every open gap into the design's open questions, add decisions made
-   during the build to the decision log, delete `tickets/` (including the
-   locally edited files), and fix links to it. If the design calls for
-   removing the whole design directory, remove it and fix links to it.
-   Put the gaps and decisions in the lasting contract named by the design,
-   or update the saved PR body if the design names none. Keep this commit
-   limited to retirement and its documentation changes. Record its hash and
-   push `HEAD:refs/heads/feat/<feature>`.
+   plan's estimate, and any remaining gaps. Either way, move every open gap
+   into the design's open questions and add decisions made during the build to
+   the decision log, and put the gaps and decisions in the lasting contract the
+   design names, or update the saved PR body if it names none. Then:
+   - `repo-files`: in one commit on `feat/<feature>`, apply those doc edits,
+     delete `tickets/` (including the locally edited files), and fix links to
+     it. If the design calls for removing the whole design directory, remove it
+     and fix links to it. Keep this commit limited to retirement and its
+     documentation changes. Record its hash and push `HEAD:refs/heads/feat/<feature>`.
+   - External backend: no commit and no retirement on `feat/<feature>`. Write
+     the same doc updates with `capstan-ticket doc-set design --feature <feature>
+     --file <updated-design>` and `capstan-ticket doc-set decisions --feature
+     <feature> --file <updated-decisions>`, then run `capstan-ticket close
+     --feature <feature>` to mark the Feature closed. For the decisions file,
+     start from `capstan-ticket doc decisions --feature <feature>`: it prints a
+     `## Project decisions` section and a `## Feature decisions` section
+     (project decisions first), and there is no feature-only read. Keep only
+     the feature section's content — never the project section — or the write
+     copies the project's decisions into the feature log. (The missing
+     feature-only read is a known gap.)
 3. Show the user the review evidence and PR body draft and ask to open the PR.
    Open it only on their yes.
 4. After the PR merges, or the user closes it unmerged, run
@@ -261,12 +309,15 @@ checks their local statuses before it starts a worker.
 
 On resume, use the saved close-out record and check for an existing PR. If
 it merged or closed, go straight to cleanup. If it is open, wait for the
-merge. If there is no PR and retirement was committed, verify the retirement
-commit against the recorded reviewed parent and deleted paths, then push or
-use the already-pushed commit. If the hash was never
+merge. For `repo-files`, if there is no PR and retirement was committed,
+verify the retirement commit against the recorded reviewed parent and deleted
+paths, then push or use the already-pushed commit. If the hash was never
 recorded, verify that the commit immediately after the reviewed tip is the
 planned retirement and record it. If retirement is still in progress, use
-the saved draft and finish the pending changes. Once retirement starts, the
+the saved draft and finish the pending changes. For an external backend there
+is no retirement commit, so resuming means re-running the `doc-set` and
+`capstan-ticket close` calls from the saved draft — both are safe to repeat.
+Once retirement starts, the
 saved record and reports carry close-out through the PR and cleanup.
 
 ## Keep it light

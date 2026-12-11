@@ -96,8 +96,10 @@ Hamster reads the estimate from the `Expected size` line, so keep that label.
 
 `capstan-plan` checks the frontmatter:
 
-- `id`: a quoted number matching the file's prefix, such as `"001"`. Digits
-  only; Hamster reserves names like `qa-linux` for its feature checks.
+- `id`: a quoted ID matching the file's prefix, such as `"001"`. Letters,
+  digits, and dashes between alphanumeric groups, such as `001` or `ENG-142`;
+  no leading, trailing, or doubled dashes. `qa-linux`, `qa-macos`,
+  `final-review`, and their `-N` reruns are reserved for feature checks.
 - `status`: `planned`, `blocked`, `in progress`, `checks pending`,
   `ready for review`, or `done`. New tickets are `planned`; Hamster moves them.
 - `depends_on`: quoted IDs of tickets that must be `done` first, or `[]`. No
@@ -110,6 +112,14 @@ Hamster reads the estimate from the `Expected size` line, so keep that label.
 - `workload` (optional): `heavy` (default) takes a build slot; `light` doesn't.
 - `preserve_commits` (optional): `true` lands the ticket's commits as they are
   instead of squashing them into one.
+
+With an external ticket backend there is no frontmatter: `--body-file` takes
+the body only (from `# <id> — <outcome>` down). Frontmatter in the file stays
+in the body as visible text while the ticket is created with the defaults, so
+leave it out. `ticket-create` takes each field above as a flag (`--os`,
+`--workload`, `--preserve-commits`, `--depends-on`, `--blocker`), and anything
+not passed as a flag takes the default — pass every non-default field
+explicitly.
 
 ```markdown
 ---

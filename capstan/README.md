@@ -15,6 +15,10 @@ together.
 ## Planning
 
 - `capstan-plan` — validate a ticket plan and list the tickets available to start.
+- `capstan-ticket` — read tickets, docs, and statuses, and write them in the
+  repository's configured ticket backend (see [Ticket backends](#ticket-backends)).
+  Ticket IDs are letters, digits, and dashes, such as `001` or `ENG-142`
+  ([Capstan tickets](tickets.md)).
 - `capstan-handoff` — start Hamster in this Paseo workspace, untracked by the
   caller; `--repo` names the target checkout when the session isn't in it.
 
@@ -41,6 +45,68 @@ together.
 
 `capstan-sync` is `link.py` under another name; the rest are shims in
 `capstan/bin/` linked into `~/.local/bin`.
+
+## Ticket backends
+
+Capstan reads a repository's tickets, design, and decisions from the backend
+named in `~/.config/capstan/backends.yaml`. With no entry for the repository,
+it uses `repo-files` — the in-repo `docs/designs/<feature>/` layout. An entry
+routes the repo elsewhere:
+
+```yaml
+repos:
+  github.com/w3irdrobot/*:        # exact keys win; the longest glob otherwise
+    backend: anytype
+    space: Personal
+  github.com/maple-org/some-repo:
+    backend: anytype
+    space: Maple
+    project: some-slug            # optional; defaults to the repo name
+```
+
+`--tickets` / `--docs` / a positional directory force `repo-files` regardless of
+the config. The `anytype` backend keeps features, decisions, and tickets as
+objects in an [Anytype](https://anytype.io) Space, over the local HTTP API v2
+(v1 refuses Space-scoped keys, so Capstan uses v2). It needs the official
+`anytype-cli` (v0.5.4 verified) running on the node — `anytype service` serves
+it on `127.0.0.1:31012` — and a node-local `~/.config/capstan/anytype.yaml`
+(mode 600; Capstan reads it, `anytype-cli` does not):
+
+```yaml
+url: http://127.0.0.1:31012
+api_version: "2025-11-08"
+spaces:
+  Personal:
+    api_key: "..."
+  Maple:
+    api_key: "..."
+```
+
+Each worker node runs its own `anytype-cli` bot account, invited only to the
+Spaces that node serves, so a Maple worker never sees `Personal`. Join a Space
+with an invite link — `anytype space join <invite-link>`, where the link looks
+like `anytype://invite/?cid=<cid>&key=<key>` (see `anytype space join --help`) —
+then create the node's key per Space:
+
+```sh
+anytype auth apikey create my-node --space "Maple" --read-only
+```
+
+A dedicated worker node gets `--read-only`; a shared PM and worker node (such
+as one running Hamster) needs `--read-write`.
+
+A Space is bootstrapped once with `capstan-ticket init-space --space Maple`,
+which idempotently creates the four Capstan types (`capstan_project`,
+`capstan_feature`, `capstan_decisions`, `capstan_ticket`) and their properties;
+it leaves those types and properties in the Space. Then
+`capstan-ticket init-project --repo <checkout>` creates the repository's
+`capstan_project`. The `anytype` backend never retires files: at close-out
+Hamster records the gaps and decisions in the Space and runs
+`capstan-ticket close --feature <feature>` instead of a retirement commit.
+
+Anytype's Markdown export drops blank lines, so paragraphs read through
+`capstan-ticket` arrive as consecutive lines, and a feature's body shows its
+title twice in the app: the object name and the `# ` heading.
 
 ## Workspace hooks
 
