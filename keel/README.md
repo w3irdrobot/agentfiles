@@ -34,6 +34,7 @@ and point the module sources at your `agentfiles` checkout:
 
 ```bash
 cp -r keel/examples/aws-fleet/ ~/projects/fleets/personal/
+cd ~/projects/fleets/personal/
 ```
 
 Edit the two `source = "../../tofu/modules/..."` lines in `main.tf` to a pinned
@@ -63,13 +64,13 @@ feature.
 ## Live trial
 
 With AWS credentials available to OpenTofu (for example
-`AWS_PROFILE=admin`), run these from `~/projects`, so `fleets/personal`
-resolves to the fleet you copied:
+`AWS_PROFILE=admin`), run these from the fleet directory you copied into;
+the fleet argument is any path to it (`.` here):
 
 ```bash
-keel init fleets/personal
-keel plan fleets/personal --bootstrap-ssh
-keel apply fleets/personal --bootstrap-ssh
+keel init .
+keel plan . --bootstrap-ssh
+keel apply . --bootstrap-ssh
 ```
 
 `--bootstrap-ssh` looks up this machine's public IPv4 and opens port 22 to that
@@ -77,21 +78,21 @@ one address for the run; without it the security group keeps port 22 closed.
 Wait for cloud-init to finish, then check the node:
 
 ```bash
-keel ssh fleets/personal builder-1
+keel ssh . builder-1
 ```
 
 That connects as the execution user (`w3irdrobot` by default), which has no
 sudo. Confirm it, and that the key works for administration:
 
 ```bash
-keel ssh fleets/personal builder-1 -- sudo -n true   # fails: no sudo
-keel ssh fleets/personal builder-1 --user root       # connects with the same key
+keel ssh . builder-1 -- sudo -n true   # fails: no sudo
+keel ssh . builder-1 --user root       # connects with the same key
 ```
 
 Then clean up:
 
 ```bash
-keel destroy fleets/personal
+keel destroy .
 ```
 
 `keel --help` lists every subcommand and option.
