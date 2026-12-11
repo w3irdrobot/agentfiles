@@ -1,0 +1,407 @@
+"""keel's subcommands against stub tofu, curl, ssh, and jq, so no Nix or network is needed.
+
+The ssh lookups need a real jq to read the nodes JSON; those tests skip when
+there's none on PATH.
+"""
+
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+KEEL = ROOT / "keel/bin/keel"
+IP_URL = "https://ip.example.invalid"
+REAL_JQ = shutil.which("jq")
+
+# Each stub appends its arguments, and the bootstrap CIDR it saw, to calls.jsonl.
+# tofu answers "output -json nodes" from nodes.json; curl answers from ip.txt
+# and fails like curl -f when it's missing.
+RECORD_CALL = """\
+import json, os, sys
+from pathlib import Path
+scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
+call = {"command": Path(sys.argv[0]).name, "args": sys.argv[1:],
+        "bootstrap_ssh_cidr": os.environ.get("TF_VAR_bootstrap_ssh_cidr")}
+with open(scratch / "calls.jsonl", "a") as log:
+    log.write(json.dumps(call) + "\\n")
+"""
+STUBS = {
+    "tofu": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["version"]:
+            print("OpenTofu v0.0.0-stub")
+        if sys.argv[2:] == ["output", "-json", "nodes"]:
+            nodes = scratch / "nodes.json"
+            if not nodes.exists():
+                sys.exit("No outputs found")
+            print(nodes.read_text())
+        """),
+    "jq": RECORD_CALL + 'print("jq-0.0-stub")\n',
+    "curl": RECORD_CALL + textwrap.dedent("""\
+        response = scratch / "ip.txt"
+        if not response.exists():
+            sys.exit(22)
+        sys.stdout.write(response.read_text())
+        """),
+    "ssh": RECORD_CALL,
+}
+
+NODES = {
+    "builder-1": {"public_ip": "198.51.100.10", "exec_user": "w3irdrobot"},
+    "booting": {"public_ip": None, "exec_user": "w3irdrobot"},
+    "no-user": {"public_ip": "198.51.100.11"},
+}
+
+COMMANDS = ("init", "plan", "apply", "destroy", "output", "ssh", "version")
+
+EXAMPLE_FLEET = ROOT / "keel/examples/aws-fleet"
+# The per-node fields keel ssh reads now and Ansible inventory will read later.
+NODE_FIELDS = (
+    "instance_id",
+    "public_ip",
+    "private_ip",
+    "admin_user",
+    "exec_user",
+    "data_device_name",
+)
+
+
+class KeelTestCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.scratch = Path(temp.name)
+        self.tools = self.scratch / "tools"
+        bin_dir = self.scratch / "bin"
+        (self.tools / "bin").mkdir(parents=True)
+        bin_dir.mkdir()
+        self.write_stub(self.tools / "bin/tofu", "tofu")
+        self.write_stub(self.tools / "bin/jq", "jq")
+        self.write_stub(bin_dir / "curl", "curl")
+        self.write_stub(bin_dir / "ssh", "ssh")
+        self.environment = {
+            "HOME": str(self.scratch),
+            "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "KEEL_TOOLS": str(self.tools),
+            "KEEL_IP_URL": IP_URL,
+            "KEEL_TEST_SCRATCH": str(self.scratch),
+        }
+
+    def write_stub(self, path, name):
+        path.write_text(f"#!{sys.executable}\n" + STUBS[name])
+        path.chmod(0o755)
+
+    def keel(self, *args):
+        return subprocess.run([str(KEEL), *args], env=self.environment,
+                              capture_output=True, text=True)
+
+    def calls(self, command):
+        log = self.scratch / "calls.jsonl"
+        if not log.exists():
+            return []
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        return [call for call in calls if call["command"] == command]
+
+    def only_call(self, command):
+        calls = self.calls(command)
+        self.assertEqual(len(calls), 1, calls)
+        return calls[0]
+
+    def assert_fails(self, result, message):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+
+
+class HelpTests(KeelTestCase):
+    def test_help_lists_every_command(self):
+        for flag in ("help", "--help", "-h"):
+            with self.subTest(flag=flag):
+                result = self.keel(flag)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for command in COMMANDS:
+                    self.assertIn(f"  {command} ", result.stdout)
+                self.assertIn("--bootstrap-ssh", result.stdout)
+                self.assertIn("--ssh-cidr", result.stdout)
+                self.assertIn("--user", result.stdout)
+
+    def test_help_works_without_the_tools(self):
+        shutil.rmtree(self.tools)
+
+        result = self.keel("--help")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_every_command_prints_usage_for_help_without_the_tools(self):
+        shutil.rmtree(self.tools)
+        self.tools.mkdir()
+
+        for command in COMMANDS:
+            for flag in ("--help", "-h"):
+                with self.subTest(command=command, flag=flag):
+                    result = self.keel(command, flag)
+
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("Usage: keel", result.stdout)
+
+    def test_help_wins_over_arguments_the_command_would_reject(self):
+        result = self.keel("destroy", "fleets/personal", "-auto-approve", "--help")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Usage: keel", result.stdout)
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_no_command_prints_usage_and_fails(self):
+        result = self.keel()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Usage: keel", result.stderr)
+
+    def test_an_unknown_command_fails(self):
+        result = self.keel("provision", "fleets/personal")
+
+        self.assert_fails(result, "unknown command: provision")
+        self.assertEqual(self.calls("tofu"), [])
+
+
+class ToolsTests(KeelTestCase):
+    def test_missing_tools_print_the_nix_build_command(self):
+        shutil.rmtree(self.tools)
+
+        result = self.keel("init", "fleets/personal")
+
+        self.assert_fails(result, f"tools missing at {self.tools}")
+        self.assertIn(f"nix build {ROOT}#keel-tools --out-link {self.tools}", result.stderr)
+
+    def test_a_missing_jq_alone_counts_as_missing_tools(self):
+        (self.tools / "bin/jq").unlink()
+
+        result = self.keel("version")
+
+        self.assert_fails(result, "tools missing")
+
+    def test_version_prints_the_pinned_tofu_and_jq(self):
+        result = self.keel("version")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["OpenTofu v0.0.0-stub", "jq-0.0-stub"])
+
+
+class TofuCommandTests(KeelTestCase):
+    def test_each_command_runs_tofu_in_the_fleet_with_the_extra_arguments(self):
+        for command in ("init", "plan", "apply", "destroy", "output"):
+            with self.subTest(command=command):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel(command, "fleets/personal", "--", "-input=false", "--extra")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                tofu = self.only_call("tofu")
+                self.assertEqual(tofu["args"],
+                                 ["-chdir=fleets/personal", command, "-input=false", "--extra"])
+
+    def test_help_after_the_separator_goes_to_tofu(self):
+        result = self.keel("plan", "fleets/personal", "--", "--help")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("Usage: keel", result.stdout)
+        self.assertEqual(self.only_call("tofu")["args"],
+                         ["-chdir=fleets/personal", "plan", "--help"])
+
+    def test_the_fleet_is_required(self):
+        result = self.keel("init")
+
+        self.assert_fails(result, "keel init needs a fleet directory")
+
+    def test_an_argument_outside_the_passthrough_is_rejected(self):
+        result = self.keel("destroy", "fleets/personal", "-auto-approve")
+
+        self.assert_fails(result, "unknown option for keel destroy: -auto-approve")
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_a_second_fleet_is_rejected(self):
+        result = self.keel("init", "fleets/personal", "fleets/work")
+
+        self.assert_fails(result, "unexpected argument for keel init: fleets/work")
+
+    def test_ssh_options_are_rejected_outside_plan_and_apply(self):
+        result = self.keel("init", "fleets/personal", "--bootstrap-ssh")
+
+        self.assert_fails(result, "keel init doesn't take --bootstrap-ssh")
+        self.assertEqual(self.calls("curl"), [])
+
+    def test_user_is_only_for_ssh(self):
+        result = self.keel("plan", "fleets/personal", "--user", "root")
+
+        self.assert_fails(result, "keel plan doesn't take --user")
+
+
+class BootstrapSshTests(KeelTestCase):
+    def test_bootstrap_ssh_opens_port_22_to_this_machines_ip(self):
+        (self.scratch / "ip.txt").write_text(" 203.0.113.7\r\n")
+
+        result = self.keel("plan", "fleets/personal", "--bootstrap-ssh")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("curl")["args"], ["-fsS", IP_URL])
+        self.assertEqual(self.only_call("tofu")["bootstrap_ssh_cidr"], "203.0.113.7/32")
+
+    def test_apply_takes_bootstrap_ssh_too(self):
+        (self.scratch / "ip.txt").write_text("203.0.113.7\n")
+
+        result = self.keel("apply", "fleets/personal", "--bootstrap-ssh", "--", "-auto-approve")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tofu = self.only_call("tofu")
+        self.assertEqual(tofu["args"], ["-chdir=fleets/personal", "apply", "-auto-approve"])
+        self.assertEqual(tofu["bootstrap_ssh_cidr"], "203.0.113.7/32")
+
+    def test_ssh_cidr_is_passed_through_as_given(self):
+        result = self.keel("apply", "fleets/personal", "--ssh-cidr", "192.0.2.0/24")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["bootstrap_ssh_cidr"], "192.0.2.0/24")
+        self.assertEqual(self.calls("curl"), [])
+
+    def test_without_an_ssh_option_the_cidr_stays_unset(self):
+        result = self.keel("plan", "fleets/personal")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.only_call("tofu")["bootstrap_ssh_cidr"])
+        self.assertEqual(self.calls("curl"), [])
+
+    def test_both_ssh_options_together_are_rejected(self):
+        result = self.keel("plan", "fleets/personal", "--bootstrap-ssh",
+                           "--ssh-cidr", "192.0.2.0/24")
+
+        self.assert_fails(result, "pass --bootstrap-ssh or --ssh-cidr, not both")
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_ssh_cidr_needs_a_value(self):
+        for args in (["--ssh-cidr"], ["--ssh-cidr", ""]):
+            with self.subTest(args=args):
+                result = self.keel("plan", "fleets/personal", *args)
+
+                self.assert_fails(result, "--ssh-cidr needs a value")
+                self.assertEqual(self.calls("tofu"), [])
+
+    def test_a_response_that_isnt_an_ipv4_address_stops_the_plan(self):
+        for response in ("2001:db8::1\n", "203.0.113.256\n", "<html>blocked</html>", ""):
+            with self.subTest(response=response):
+                (self.scratch / "ip.txt").write_text(response)
+
+                result = self.keel("plan", "fleets/personal", "--bootstrap-ssh")
+
+                self.assert_fails(result, "not an IPv4 address")
+                self.assertEqual(self.calls("tofu"), [])
+
+    def test_a_failed_ip_lookup_stops_the_plan(self):
+        result = self.keel("plan", "fleets/personal", "--bootstrap-ssh")
+
+        self.assert_fails(result, f"couldn't look up this machine's public IP from {IP_URL}")
+        self.assertEqual(self.calls("tofu"), [])
+
+
+@unittest.skipUnless(REAL_JQ, "keel ssh reads the nodes output with jq; none on PATH")
+class SshTests(KeelTestCase):
+    def setUp(self):
+        super().setUp()
+        jq = self.tools / "bin/jq"
+        jq.unlink()
+        jq.symlink_to(REAL_JQ)
+        (self.scratch / "nodes.json").write_text(json.dumps(NODES))
+
+    def test_ssh_logs_in_as_the_execution_user(self):
+        result = self.keel("ssh", "fleets/personal", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tofu = self.only_call("tofu")
+        self.assertEqual(tofu["args"], ["-chdir=fleets/personal", "output", "-json", "nodes"])
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_user_overrides_the_execution_user(self):
+        result = self.keel("ssh", "fleets/personal", "builder-1", "--user", "root")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["root@198.51.100.10"])
+
+    def test_arguments_after_the_separator_go_to_ssh(self):
+        result = self.keel("ssh", "fleets/personal", "builder-1", "--", "-A", "uptime")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10", "-A", "uptime"])
+
+    def test_help_after_the_separator_goes_to_ssh(self):
+        result = self.keel("ssh", "fleets/personal", "builder-1", "--", "-h")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10", "-h"])
+
+    def test_an_unknown_node_fails(self):
+        result = self.keel("ssh", "fleets/personal", "builder-9")
+
+        self.assert_fails(result, "no node named builder-9 in fleets/personal")
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_a_node_without_a_public_ip_fails(self):
+        result = self.keel("ssh", "fleets/personal", "booting")
+
+        self.assert_fails(result, "node booting in fleets/personal has no public_ip")
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_a_node_without_an_execution_user_needs_user(self):
+        result = self.keel("ssh", "fleets/personal", "no-user")
+
+        self.assert_fails(result, "has no exec_user; pass --user")
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_a_fleet_without_a_nodes_output_fails(self):
+        (self.scratch / "nodes.json").unlink()
+
+        result = self.keel("ssh", "fleets/personal", "builder-1")
+
+        self.assert_fails(result, "couldn't read the nodes output from fleets/personal")
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_the_node_is_required(self):
+        result = self.keel("ssh", "fleets/personal")
+
+        self.assert_fails(result, "keel ssh needs a node name")
+
+
+class ExampleFleetTests(unittest.TestCase):
+    """The example fleet's nodes output must stay in the shape keel ssh reads."""
+
+    def nodes_block(self):
+        outputs = (EXAMPLE_FLEET / "outputs.tf").read_text()
+        start = 'output "nodes" {\n'
+        self.assertIn(start, outputs)
+        return outputs.split(start, 1)[1].split("\n}\n", 1)[0]
+
+    def exported_node_fields(self):
+        # tofu fmt aligns the "=" signs, so match each field wherever padded.
+        pattern = r"(?m)^\s+(\w+)\s+= module\.builder_1\.\1$"
+        return set(re.findall(pattern, self.nodes_block()))
+
+    def test_nodes_export_carries_every_field_per_node(self):
+        nodes = self.nodes_block()
+
+        self.assertIn('"builder-1" = {', nodes)
+        self.assertEqual(self.exported_node_fields(), set(NODE_FIELDS))
+
+    def test_keel_ssh_reads_only_exported_fields(self):
+        script = KEEL.read_text()
+        read_fields = set(re.findall(r'node_field "\$nodes" (\w+)', script))
+
+        self.assertTrue(read_fields, "keel ssh stopped reading named node fields")
+        self.assertLessEqual(read_fields, self.exported_node_fields())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -35,10 +35,10 @@ class LinkTests(unittest.TestCase):
         environment.start()
         self.addCleanup(environment.stop)
 
-    def link(self, capstan=True):
+    def link(self, capstan=True, keel=False):
         output = io.StringIO()
         with contextlib.redirect_stdout(output):
-            link.link_all(self.home, ("maple", "claude"), capstan=capstan)
+            link.link_all(self.home, ("maple", "claude"), capstan=capstan, keel=keel)
         return output.getvalue()
 
     def test_capstan_commands_and_the_global_gitignore_are_linked(self):
@@ -136,6 +136,40 @@ class LinkTests(unittest.TestCase):
         self.link(capstan=False)
 
         self.assertFalse((self.home / ".local/bin").exists())
+
+    def test_keel_is_linked_when_asked(self):
+        self.link(capstan=False, keel=True)
+
+        commands = sorted(path.name for path in (self.home / ".local/bin").iterdir())
+        self.assertEqual(commands, ["keel"])
+        self.assertTrue((self.home / ".local/bin/keel").samefile(ROOT / "keel/bin/keel"))
+
+    def test_a_second_keel_run_changes_nothing(self):
+        self.link(keel=True)
+
+        second = self.link(keel=True).splitlines()
+
+        self.assertIn(f"Already linked: {self.home / '.local/bin/keel'}", second)
+        self.assertTrue(all(line.startswith("Already linked: ") for line in second), second)
+
+    def test_a_keel_command_removed_from_the_checkout_is_unlinked(self):
+        self.link(capstan=False, keel=True)
+        stale = self.home / ".local/bin/keel-retired"
+        stale.symlink_to(os.path.relpath(ROOT / "keel/bin/keel-retired", stale.parent))
+
+        output = self.link(capstan=False, keel=True)
+
+        self.assertFalse(os.path.lexists(stale))
+        self.assertIn(f"Removed stale link: {stale}", output.splitlines())
+
+    def test_an_existing_keel_command_is_a_conflict(self):
+        keel = self.home / ".local/bin/keel"
+        keel.parent.mkdir(parents=True)
+        keel.write_text("#!/bin/sh\n")
+
+        with self.assertRaisesRegex(ValueError, "Conflict: .*/.local/bin/keel"):
+            self.link(capstan=False, keel=True)
+        self.assertEqual(keel.read_text(), "#!/bin/sh\n")
 
     def test_an_existing_global_gitignore_is_a_conflict(self):
         ignore = self.home / ".config/git/ignore"

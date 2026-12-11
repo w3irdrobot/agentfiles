@@ -19,12 +19,12 @@ jobs:
         run: python3 -m unittest discover -s tests -v
 
       # Provider home overrides for the runner don't apply to the scratch home.
-      - name: Rehearse provider, gitignore, and Capstan links
+      - name: Rehearse provider, gitignore, Capstan, and Keel links
         run: |
           link_home="$(mktemp -d)"
           link() {
             env -u CODEX_HOME -u CLAUDE_CONFIG_DIR -u XDG_CONFIG_HOME \
-              ./link.py --home "$link_home" --tools maple,codex,claude,opencode,antigravity --capstan
+              ./link.py --home "$link_home" --tools maple,codex,claude,opencode,antigravity --capstan --keel
           }
           link
           test "$link_home/.agents/AGENTS.md" -ef instructions/AGENTS.md
@@ -34,6 +34,7 @@ jobs:
           test "$link_home/.gemini/config/AGENTS.md" -ef instructions/AGENTS.md
           test "$link_home/.config/git/ignore" -ef git/ignore
           test "$link_home/.local/bin/capstan-sync" -ef link.py
+          test "$link_home/.local/bin/keel" -ef keel/bin/keel
           for command in capstan/bin/capstan-*; do
             name="$(basename "$command")"
             if [[ "$name" == capstan-command ]]; then

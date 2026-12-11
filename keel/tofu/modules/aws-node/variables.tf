@@ -1,0 +1,78 @@
+variable "name" {
+  description = "Name used to identify the node's AWS resources."
+  type        = string
+}
+
+variable "subnet_id" {
+  description = "Public subnet ID from the fleet network."
+  type        = string
+}
+
+variable "security_group_id" {
+  description = "Node security group ID from the fleet network."
+  type        = string
+}
+
+variable "instance_type" {
+  description = "EC2 instance type compatible with the selected AMI architecture."
+  type        = string
+}
+
+variable "architecture" {
+  description = "EC2 architecture for the Fedora Cloud AMI lookup."
+  type        = string
+  default     = "x86_64"
+
+  validation {
+    condition     = contains(["x86_64", "arm64"], var.architecture)
+    error_message = "architecture must be x86_64 or arm64."
+  }
+}
+
+variable "ami_id" {
+  description = "Fedora Cloud AMI ID override, or null to look up the latest official image."
+  type        = string
+  default     = null
+}
+
+variable "root_gb" {
+  description = "Root EBS volume size in GiB."
+  type        = number
+  default     = 40
+}
+
+variable "data_gb" {
+  description = "Data EBS volume size in GiB."
+  type        = number
+  default     = 200
+}
+
+variable "exec_user" {
+  description = "Linux username for the unprivileged execution user created by cloud-init."
+  type        = string
+  default     = "w3irdrobot"
+
+  validation {
+    condition = (
+      !contains(["root", "default"], var.exec_user) &&
+      can(regex("^[a-z_][a-z0-9_-]{0,31}$", var.exec_user))
+    )
+    error_message = "exec_user must be a lowercase Linux username other than root or default."
+  }
+}
+
+variable "ssh_public_keys" {
+  description = "OpenSSH public keys authorized for root and the execution user."
+  type        = list(string)
+
+  validation {
+    condition     = length(var.ssh_public_keys) > 0
+    error_message = "Provide at least one SSH public key."
+  }
+}
+
+variable "kache_bucket_arn" {
+  description = "S3 bucket ARN for Kache, or null to create the node without an IAM instance profile."
+  type        = string
+  default     = null
+}
