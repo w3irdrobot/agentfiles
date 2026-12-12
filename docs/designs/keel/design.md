@@ -7,9 +7,10 @@ agent-driven node skills, which describe the work in prose and leave an agent to
 improvise commands on each run.
 
 Status: accepted direction, rebuilding in small features proven live starting
-with AWS. `keel-aws` is built and ran live on 2026-12-11. `keel-ux`, which
-reworks the CLI around what that run showed, is built and waits on its first
-live run. Decisions are recorded in the [decision log](decisions.md).
+with AWS. `keel-aws` is built and ran live on 2026-12-11. `keel-ux` and
+`keel-secrets` are built and await a combined live trial after merge. Decisions
+D-001–D-029 are in the [decision log](decisions.md). The `keel-secrets` feature
+in Anytype holds its design and decisions D-030–D-034.
 
 ## The problem
 
@@ -52,7 +53,7 @@ fleets/
     keys/
       root/alex.pub    # keys allowed in as root
       agent/alex.pub   # keys allowed in as the agent user
-    .gitignore         # .terraform/ and tfplan
+    .gitignore         # .terraform/, tfplan, and terraform.tfstate.backup
   work/
     ...
 ```
@@ -62,24 +63,22 @@ There is no custom YAML schema or compiler in front of OpenTofu: OpenTofu's own
 instance type, disk sizes, execution username), and the `keys/` folders are the
 source of truth for who can log in.
 
-With `keel-ux`, standing up a node and getting into it looks like this. Every
-command works on the current directory, and `--fleet <dir>` points it elsewhere
-([D-023](decisions.md#d-023--commands-work-on-the-current-directory)):
+Fleet commands work on the current directory unless `--fleet <dir>` points them
+elsewhere ([D-023](decisions.md#d-023--commands-work-on-the-current-directory)).
 
 ```bash
 mkdir -p ~/projects/fleets/personal && cd ~/projects/fleets/personal
-keel init                    # asks for the fleet name, region, instance type, and keys
-keel plan --bootstrap-ssh    # saves tfplan
-keel apply                   # applies exactly that plan
-keel ssh personal-1                # the agent user, offering keys from keys/agent/
+keel init
+keel onboard
+keel plan --bootstrap-ssh
+keel apply
+keel ssh personal-1                # agent, offering keys from keys/agent/
 keel ssh personal-1 --user root    # root, offering keys from keys/root/
 keel destroy --yes
 ```
 
 Later features extend the same `keel` CLI with subcommands as they land:
 
-- `keel onboard` — store a fleet's YubiKey-encrypted Bitwarden token and enable
-  encrypted local OpenTofu state.
 - `keel configure [node]` — run Ansible roles against the nodes from
   `tofu output` (starting with `base` and Tailscale, then closing port 22).
 - `keel verify [node]` — check versions and services and print the manual login
@@ -91,9 +90,10 @@ QA and the Final Reviewer hold the build to this section
 ([D-020](decisions.md#d-020--trust-operator-and-fleet-inputs-enforce-a-plain-non-sudo-execution-user)):
 
 - **Trusted inputs and principals:** I am the sole operator. My workstation, the
-  `.tf` and config files in the private fleet repository, and peers on my
-  personal tailnet are trusted. Keel does not harden against a malicious fleet
-  file, a hostile operator, or an untrusted peer on a personal tailnet.
+  `.tf` and config files in the private fleet repository, my YubiKey and
+  Bitwarden Secrets Manager setup, and peers on my personal tailnet are trusted.
+  Keel does not harden against a malicious fleet file, a hostile operator, or an
+  untrusted peer on a personal tailnet.
 - **Node user hygiene:** Every created node gets a dedicated unprivileged
   execution user (default `agent`) that agents log in as, with **no root or
   sudo privileges**, a locked password, and standard tight permissions on SSH
@@ -104,8 +104,12 @@ QA and the Final Reviewer hold the build to this section
   runaway agent—not a multi-tenant sandbox defending `root` against a hostile
   local user.
 - **Actively defended against:**
-  - Plaintext secrets committed to Git, written to OpenTofu inputs/state, passed
-    on a command line where they show up in logs, or exposed to an agent prompt.
+  - Plaintext secrets committed to Git, written to OpenTofu inputs, passed on
+    a command line, logged by Keel, or exposed to an agent prompt. The Bitwarden
+    token stays encrypted on disk, and Keel keeps token and passphrase values
+    out of its debug trace.
+  - Plaintext OpenTofu state and plans. Keel requires encryption for both and
+    refuses existing plaintext state.
   - Exposing SSH (port 22) to the public internet. EC2 security groups allow no
     public inbound traffic by default; bootstrap SSH opens port 22 only to my
     single current IP (`/32`) when explicitly requested, and closes again once
@@ -114,13 +118,10 @@ QA and the Final Reviewer hold the build to this section
   (`ssh-add -L`) or from files I name, and never touches private keys. Anyone
   with a `.pub` file in a fleet's `keys/` folders gets in; the fleet repository
   being private and trusted is what controls that list.
-- **Deliberately left out of `keel-aws` and `keel-ux`:** Bitwarden Secrets
-  Manager, YubiKey `age` onboarding, OpenTofu state encryption, Ansible roles,
-  Tailscale join, Proxmox, adopting existing machines, MCP servers
-  ([D-014](decisions.md#d-014--mcp-servers-are-out-of-scope)), migrating fleets
-  created before `keel-ux` (I destroy and re-init the one trial fleet), and
-  removing the old node skills. Each arrives in its own small feature after the
-  previous one runs live.
+- **Outside the current build:** Ansible roles, Tailscale join, Proxmox,
+  adopting existing machines, removing the old node skills, in-place plaintext
+  state migration (D-032 in Anytype), and MCP servers
+  ([D-014](decisions.md#d-014--mcp-servers-are-out-of-scope)).
 
 ## Current behavior
 
@@ -156,9 +157,9 @@ shapes.
 
 ### Incremental delivery
 
-Keel ships as small Capstan features, each merged and run against a real machine
-before starting the next
-([D-019](decisions.md#d-019--ship-keel-in-small-features-proven-live-starting-with-aws)):
+Keel ships as small Capstan features with live trials on a real machine
+([D-019](decisions.md#d-019--ship-keel-in-small-features-proven-live-starting-with-aws)).
+Steps 2 and 3 share a post-merge trial under D-034.
 
 1. **`keel-aws` (done):** Pinned `keel-tools` (`opentofu`, `jq`) in
    `flake.nix`, the single `keel` Bash CLI linked by `link.py --keel`, reusable
@@ -169,11 +170,12 @@ before starting the next
    writes a new fleet; commands default to the current directory; fleets are
    named, with per-node names, tags, and separate root and agent key folders;
    `apply` runs only a saved plan; `destroy --yes`. No new AWS capability.
-3. **Secrets and encrypted state:** `keel onboard` with Bitwarden Secrets
-   Manager and YubiKey `age`, plus OpenTofu encrypted local state committed to
-   the fleet repo
+3. **`keel-secrets` (built):** `keel onboard` with Bitwarden Secrets Manager
+   and a YubiKey, enforced OpenTofu state and plan encryption, and encrypted
+   local state committed to the fleet repo
    ([D-004](decisions.md#d-004--local-opentofu-state-encrypted-and-committed),
    [D-006](decisions.md#d-006--a-yubikey-encrypted-bitwarden-token-per-fleet-per-machine)).
+   Its design and decisions D-030–D-034 live in the `keel-secrets` Anytype feature.
 4. **Ansible `base` and Tailscale:** `keel configure`, dynamic inventory from
    `tofu output -json`, Btrfs data volume setup, automatic OS updates without
    reboot, interactive Tailscale login, and closing the bootstrap port 22 rule.
@@ -188,18 +190,16 @@ The tooling lives in `agentfiles` under `keel/`: the `keel` CLI, OpenTofu
 modules, and later Ansible roles. It is public and holds nothing about any real
 machine.
 
-The private fleet repository holds only fleet data: OpenTofu roots (`.tf` files)
-its public login keys, and, once encrypted state lands, each fleet's encrypted
-state file. Every `keel` subcommand works on one fleet directory, the current
-one or `--fleet <dir>`, so fleets can share a repository or split later without
-changing the CLI.
+The private fleet repository holds the OpenTofu roots (`.tf` files), public
+login keys, and each fleet's encrypted state file. The encrypted Bitwarden
+token and YubiKey identity stub live on the workstation. Fleet commands work
+on the current directory or `--fleet <dir>`, so fleets can share a repository
+or split later without changing the CLI.
 
 Keel's workstation dependencies live in `flake.nix` under `keel-tools`, parallel
-to `capstan-tools`, built into `~/.local/state/keel/tools`. For `keel-aws`,
-`keel-tools` pins `opentofu` and `jq`; later features add `ansible`, `bws`,
-`age`, and `age-plugin-yubikey` when they are actually used. Nothing is
-installed globally, and CI's unit test suite keeps running on system Python
-without Nix.
+to `capstan-tools`, built into `~/.local/state/keel/tools`. `keel-tools` pins
+`tofu`, `jq`, `age`, `age-plugin-yubikey`, and `bws`. CI's unit test suite runs
+on system Python without Nix.
 
 ### The `keel` CLI
 
@@ -213,9 +213,12 @@ Anything after `--` goes to `tofu` or `ssh` unchanged.
 
 - `keel --help` / `keel help` / `keel <command> --help` — usage, without
   needing the tools built.
-- `keel version` — print pinned `tofu` and `jq` versions.
-- `keel init [options] [-- ...]` — in a directory with no `.tf` files, write a
-  new fleet first (below); then run `tofu init`.
+- `keel version` — print the five pinned tool versions.
+- `keel init [options] [-- ...]` — scaffold a fleet if the directory has no
+  `.tf` files or state, then run `tofu init`. Existing state requires
+  onboarding.
+- `keel onboard` — verify and store a fleet's YubiKey-encrypted Bitwarden
+  access token. See the [Keel README](../../../keel/README.md).
 - `keel plan [--bootstrap-ssh | --ssh-cidr <cidr>] [-- ...]` — run
   `tofu plan -out=tfplan`.
 - `keel apply [-- ...]` — run `tofu apply tfplan`. It refuses with "run keel
@@ -225,8 +228,9 @@ Anything after `--` goes to `tofu` or `ssh` unchanged.
 - `keel destroy [--yes] [-- ...]` — run `tofu destroy`; `--yes` (`-y`) adds
   `-auto-approve`.
 - `keel output [-- ...]` — run `tofu output`.
-- `keel ssh <node> [--user <user>] [-- ...]` — read the `nodes` output, look up
-  `<node>`, and `ssh` to its `public_ip` as its `exec_user` (or `--user`). It
+- `keel ssh <node> [--user <user>] [-- ...]` — touch the YubiKey to unlock the
+  token needed to read the `nodes` output, then `ssh` to `<node>` at its
+  `public_ip` as its `exec_user` (or `--user`). It
   passes `-o IdentitiesOnly=yes` and an `-i` for each `.pub` file in
   `keys/root/` when the user is `root`, or `keys/agent/` otherwise, so my SSH
   agent offers exactly the fleet's keys
@@ -243,13 +247,13 @@ With neither, the variable stays unset and port 22 stays closed. These flags
 belong to `plan` only, because the saved plan carries the value into `apply`.
 
 As Keel grows, `keel/bin/keel` stays the single user-facing binary and can
-dispatch new subcommands (`onboard`, `configure`, `verify`) to focused helper
+dispatch new subcommands (`configure`, `verify`) to focused helper
 scripts under `keel/`.
 
 ### Writing a new fleet with `keel init`
 
-When the fleet directory has no `.tf` files, `keel init` writes one from the
-template in `keel/templates/aws-fleet/` in my agentfiles checkout
+When the fleet directory has no `.tf` files or state, `keel init` writes one
+from the template in `keel/templates/aws-fleet/` in my agentfiles checkout
 ([D-024](decisions.md#d-024--keel-init-writes-new-fleets-pinned-to-a-pushed-commit)):
 
 - It asks for the fleet name (default: the directory's name), region
@@ -270,11 +274,11 @@ template in `keel/templates/aws-fleet/` in my agentfiles checkout
   public key. `keel init` refuses a private key or anything else before reading
   the file, so a wrong file's contents never reach the `DEBUG` trace.
 - It writes `terraform.tfvars`, `keys/root/<key-name>.pub`,
-  `keys/agent/<key-name>.pub`, and a `.gitignore` for `.terraform/` and
-  `tfplan` (adding those lines to an existing `.gitignore` instead of replacing
-  it). It never overwrites any other file that already exists.
-- Then it runs `tofu init`. In a directory that already has `.tf` files,
-  `keel init` only runs `tofu init`, as before.
+  `keys/agent/<key-name>.pub`, and adds `.terraform/`, `tfplan`, and
+  `terraform.tfstate.backup` to `.gitignore`. It preserves existing ignore
+  entries and refuses to overwrite other files.
+- Then it runs `tofu init`. A new fleet can initialize before onboarding. With
+  existing `.tf` files or state, `keel init` skips scaffolding.
 
 Key names are lowercase letters, digits, and `-`, so a file is `<person>.pub`.
 Adding someone is dropping their `.pub` into one or both folders and running
@@ -326,16 +330,11 @@ AWS console shows. A second node is a copy of the node module block with
 `-2`. The fleet reads `keys/root/*.pub` and `keys/agent/*.pub` with `fileset`
 and passes them to the node as the two key lists.
 
-### Later features (planned after `keel-ux`)
+### Later features (planned after `keel-secrets`)
 
 The broader design from the decision log remains the target for follow-up
 features:
 
-- **Secrets and encrypted state:** Bitwarden Secrets Manager with a
-  YubiKey-encrypted machine token per fleet per workstation (`keel onboard`),
-  feeding OpenTofu's built-in state/plan encryption via `TF_ENCRYPTION`
-  ([D-004](decisions.md#d-004--local-opentofu-state-encrypted-and-committed),
-  [D-006](decisions.md#d-006--a-yubikey-encrypted-bitwarden-token-per-fleet-per-machine)).
 - **Data volume and OS config (`base` role):** Format the separate data volume
   as one Btrfs filesystem with subvolumes matching `agent-node` (`projects`,
   `.cache`, `.cargo`, `/nix`, container storage) while leaving the root
@@ -361,10 +360,10 @@ instead of a custom YAML format, and carrying Ansible-specific knobs separately
 when Ansible arrives. In return, Keel drops thousands of lines of custom schema
 validation and rendering code, and OpenTofu stays directly readable and usable.
 
-Starting `keel-aws` with plain local state and standard AWS credentials means
-the first live trial doesn't exercise state encryption or Bitwarden yet. In
-return, I can verify real EC2 provisioning, cloud-init, non-sudo user setup, and
-SSH behavior in a ~900-line PR before layering secrets and Ansible on top.
+Starting `keel-aws` with plain local state and standard AWS credentials meant
+the first live trial didn't exercise state encryption or Bitwarden. In return,
+I could verify real EC2 provisioning, cloud-init, non-sudo user setup, and SSH
+behavior in a ~900-line PR before layering secrets and Ansible on top.
 
 Opening port 22 during bootstrap is a short exposure limited to one `/32` IP. An
 EC2 Instance Connect Endpoint would avoid it and give break-glass access when
@@ -387,24 +386,27 @@ prompt.
 
 None block the next feature. These remain:
 
-- **Rest of the `keel-aws` live check:** The 2026-12-11 run confirmed the AMI
-  lookup found a bootable Fedora image and that the execution user logs in with
-  its key. Still unconfirmed on a real instance: `root` key login, that the
-  execution user really has no sudo, and the data volume's device name. Check
-  these on the first live `keel-ux` run, along with the renamed resources,
-  the tags, and the key-file wiring (D-029), before the Ansible `base`
-  feature. The AMI lookup matches `Fedora-Cloud-Base-AmazonEC2.*` with `most_recent = true`,
-  so it could pick a Beta image from the same account; `ami_id` pins one.
+- **Combined `keel-ux` and `keel-secrets` trial:** After merge and before the
+  Ansible `base` feature, run `keel init`, `keel onboard`,
+  `keel plan --bootstrap-ssh`, `keel apply`, and `keel ssh` with a real YubiKey,
+  Bitwarden Secrets Manager, and AWS. Check the remaining AWS behavior from
+  D-029: `root` key login, the execution user's lack of sudo, the data volume's
+  device name, resource names and tags, and the key-file wiring. The AMI lookup
+  matches `Fedora-Cloud-Base-AmazonEC2.*` with `most_recent = true`, so it could
+  pick a Beta image from the same account. Use `ami_id` to pin one.
 - **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
   fleet contract test match HCL with regular expressions. Harmless refactors can break them.
   Revisit if they start getting in the way.
-- **YubiKey policy & OpenTofu state encryption:** Confirm PIV slot/touch policy
-  for `age-plugin-yubikey` and exact `TF_ENCRYPTION` syntax for the pinned
-  OpenTofu version. Blocks the secrets/state-encryption feature.
 - **Paseo, `agy`, Maple, and Kache S3 details:** Install paths, service setup,
   and instance-profile support. Blocks those later Ansible role features.
 - **Proxmox provider & macOS adopt:** Provider choice and non-Fedora adoption.
   Blocks the Proxmox/adopt feature.
+
+The YubiKey policy and `TF_ENCRYPTION` questions are resolved by D-030 and
+D-032 in Anytype. Onboarding uses an existing PIV identity, with
+`touch=always` and `pin=once` as the generation defaults. Keel sets
+`TF_ENCRYPTION` using PBKDF2 and AES-GCM and enforces encryption for state and
+plans.
 
 ## Supporting documents
 
