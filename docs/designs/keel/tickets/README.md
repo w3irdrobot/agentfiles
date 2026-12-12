@@ -16,3 +16,4 @@ Expected size: about 1150 changed lines for the whole feature, tests included.
 3. [003 — `keel ssh` offers the fleet's key files](003-ssh-key-files.md) — planned; depends on 001.
 4. [004 — `keel init` writes a new fleet from a pinned template](004-init-scaffold.md) — planned; depends on 001, 002, 003.
 5. [005 — README and help match the new flow](005-docs.md) — planned; depends on 004.
+6. [006 — `keel init` checks key files and pins the resolved commit](006-init-key-and-ref-checks.md) — planned; depends on 004. Fix ticket from the first final review.

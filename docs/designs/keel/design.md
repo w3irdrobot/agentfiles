@@ -231,7 +231,10 @@ Anything after `--` goes to `tofu` or `ssh` unchanged.
   `keys/root/` when the user is `root`, or `keys/agent/` otherwise, so my SSH
   agent offers exactly the fleet's keys
   ([D-025](decisions.md#d-025--login-keys-are-public-key-files-in-the-fleet)).
-  With no `.pub` files in that folder it runs plain `ssh`.
+  With no `.pub` files in that folder it runs plain `ssh`. `IdentitiesOnly`
+  limits the agent's keys, not my own SSH config: an `IdentityFile` there
+  for a matching host is still offered alongside the fleet's keys. That's
+  OpenSSH's behavior, and `keel ssh` keeps my config rather than dropping it.
 
 `--bootstrap-ssh` on `plan` looks up the workstation's current public IPv4
 address (`https://checkip.amazonaws.com`) and exports
