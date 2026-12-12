@@ -48,7 +48,7 @@ Usage: keel <command> [options] [-- <tofu or ssh arguments>]
 Commands:
   init [--fleet <dir>] [--name <name>] [--region <region>]
        [--instance-type <type>] [--key-name <name>] [--root-key <file>]
-       [--agent-key <file>] [--ref <commit>] [-- <tofu args>]
+       [--agent-key <file>] [--ref <ref>] [-- <tofu args>]
                                       In a directory without .tf files, write a
                                       new fleet from the pinned template, then
                                       run tofu init. With .tf files, only run
@@ -78,8 +78,9 @@ Init options for a new fleet:
   --root-key <file>    Public key for root (default: choose from ssh-add -L).
   --agent-key <file>   Public key for the execution user (default: choose
                        from ssh-add -L).
-  --ref <commit>       Agentfiles commit for module sources (default: the
-                       checkout's HEAD). It must be on a remote-tracking
+  --ref <ref>          Agentfiles commit, branch, or tag for module sources
+                       (default: the checkout's HEAD). The fleet pins the
+                       resolved commit, which must be on a remote-tracking
                        branch.
 
 SSH options for plan (pick at most one; port 22 stays closed without):
@@ -408,18 +409,33 @@ choose_ssh_key() {
 	done
 }
 
-read_public_key() {
-	local file="$1" content
+# A key file passed to --root-key or --agent-key must hold exactly one
+# OpenSSH public key. ssh-keygen -l alone isn't enough: it also fingerprints
+# private keys, and every key in a file that holds several. The PRIVATE KEY
+# marker and the line count are checked with grep, and the file is only read
+# into a shell variable once it passes, so a rejected file's contents never
+# reach the DEBUG xtrace.
+check_public_key_file() {
+	local option="$1" file="$2" key_lines
 	if [[ ! -f "$file" ]]; then
-		die "key file not found: $file"
+		die "$option: key file not found: $file"
 	fi
+	if grep -q -- 'BEGIN.*PRIVATE KEY' "$file"; then
+		die "$option: $file holds a private key; pass its .pub file"
+	fi
+	if ! ssh-keygen -l -f "$file" >/dev/null 2>&1; then
+		die "$option: $file is not an OpenSSH public key"
+	fi
+	key_lines="$(grep -cve '^[[:space:]]*$' "$file")"
+	if ((key_lines != 1)); then
+		die "$option: $file holds $key_lines key lines; pass a file with one public key"
+	fi
+}
+
+read_public_key() {
+	local option="$1" file="$2" content
+	check_public_key_file "$option" "$file"
 	content="$(cat "$file")"
-	if [[ -z "$(trim "$content")" ]]; then
-		die "key file is empty: $file"
-	fi
-	if [[ "$content" == *"PRIVATE KEY"* ]]; then
-		die "$file looks like a private key; pass its .pub file"
-	fi
 	printf '%s' "$content"
 }
 
@@ -451,14 +467,14 @@ collect_init_values() {
 		load_ssh_agent_keys
 	fi
 	if [[ -n "$init_root_key_file" ]]; then
-		init_root_key="$(read_public_key "$init_root_key_file")"
+		init_root_key="$(read_public_key --root-key "$init_root_key_file")"
 	elif [[ -t 0 ]]; then
 		init_root_key="$(choose_ssh_key root)"
 	else
 		die "no root key given; pass --root-key <file>"
 	fi
 	if [[ -n "$init_agent_key_file" ]]; then
-		init_agent_key="$(read_public_key "$init_agent_key_file")"
+		init_agent_key="$(read_public_key --agent-key "$init_agent_key_file")"
 	elif [[ -t 0 ]]; then
 		init_agent_key="$(choose_ssh_key agent)"
 	else
@@ -483,15 +499,11 @@ fleet_has_tf_files() {
 }
 
 resolve_init_ref() {
-	local checkout="$1" ref
-	if [[ -n "$init_ref" ]]; then
-		printf '%s' "$init_ref"
-		return
+	local checkout="$1" ref="${init_ref:-HEAD}" hash
+	if ! hash="$(git -C "$checkout" rev-parse --verify "$ref^{commit}")"; then
+		die "--ref '$ref' doesn't name a commit in $checkout"
 	fi
-	if ! ref="$(git -C "$checkout" rev-parse HEAD)"; then
-		die "couldn't read HEAD from $checkout; pass --ref <commit>"
-	fi
-	printf '%s' "$ref"
+	printf '%s' "$hash"
 }
 
 require_pushed_ref() {

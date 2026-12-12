@@ -1,7 +1,8 @@
 """keel's subcommands against stub tofu, curl, ssh, and jq, so no Nix or network is needed.
 
-The ssh lookups need a real jq to read the nodes JSON; those tests skip when
-there's none on PATH.
+The ssh lookups need a real jq to read the nodes JSON, and the init tests
+check key files with a real ssh-keygen; those tests skip when the tool is
+missing from PATH.
 """
 
 import json
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
 IP_URL = "https://ip.example.invalid"
 REAL_JQ = shutil.which("jq")
+REAL_SSH_KEYGEN = shutil.which("ssh-keygen")
 
 # Each stub appends its arguments, and the bootstrap CIDR it saw, to calls.jsonl.
 # tofu answers "output -json nodes" from nodes.json; curl answers from ip.txt
@@ -377,24 +379,36 @@ class TofuCommandTests(KeelTestCase):
         self.assert_fails(result, "keel plan doesn't take --user")
 
 
+@unittest.skipUnless(
+    REAL_SSH_KEYGEN, "keel init checks key files with ssh-keygen; none on PATH"
+)
 class InitScaffoldTests(KeelTestCase):
-    ROOT_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIroot root@example"
-    AGENT_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIagent agent@example"
-
     def setUp(self):
         super().setUp()
         (self.scratch / "main.tf").unlink()
+        self.generate_keypair("r", "root@example")
+        self.generate_keypair("a", "agent@example")
+        self.root_key = (self.scratch / "r.pub").read_text().strip()
+        self.agent_key = (self.scratch / "a.pub").read_text().strip()
         self.checkout = self.scratch / "checkout"
         (self.checkout / "keel/bin").mkdir(parents=True)
         shutil.copy2(KEEL, self.checkout / "keel/bin/keel")
         shutil.copytree(TEMPLATE_FLEET, self.checkout / "keel/templates/aws-fleet")
         self.git("init", "-q")
         self.commit_all("template")
+        self.git("branch", "-M", "main")
         self.git("update-ref", "refs/remotes/origin/main", "HEAD")
         self.ref = self.git("rev-parse", "HEAD").strip()
         self.keel_bin = self.checkout / "keel/bin/keel"
-        (self.scratch / "r.pub").write_text(self.ROOT_KEY + "\n")
-        (self.scratch / "a.pub").write_text(self.AGENT_KEY + "\n")
+
+    def generate_keypair(self, name, comment):
+        """Write a real keypair: <name> is the private half, <name>.pub the public."""
+        subprocess.run(
+            ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment,
+             "-f", str(self.scratch / name)],
+            check=True, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True,
+        )
 
     def git(self, *args):
         result = subprocess.run(
@@ -422,6 +436,13 @@ class InitScaffoldTests(KeelTestCase):
         if include_ref:
             args += ["--ref", self.ref]
         return (*args, *extra)
+
+    def init_with_keys(self, root_key_file, agent_key_file, ref=None):
+        return (
+            "init", "--name", "personal", "--key-name", "alex",
+            "--ref", self.ref if ref is None else ref,
+            "--root-key", root_key_file, "--agent-key", agent_key_file,
+        )
 
     def assert_no_scaffold(self):
         for name in (
@@ -457,11 +478,11 @@ class InitScaffoldTests(KeelTestCase):
         )
         self.assertEqual(
             (self.scratch / "keys/root/alex.pub").read_text(),
-            self.ROOT_KEY + "\n",
+            self.root_key + "\n",
         )
         self.assertEqual(
             (self.scratch / "keys/agent/alex.pub").read_text(),
-            self.AGENT_KEY + "\n",
+            self.agent_key + "\n",
         )
         self.assertEqual(
             (self.scratch / ".gitignore").read_text(),
@@ -541,6 +562,69 @@ class InitScaffoldTests(KeelTestCase):
         self.assert_no_scaffold()
         self.assertEqual(self.calls("tofu"), [])
 
+    def test_a_private_key_file_is_refused_naming_the_flag(self):
+        cases = (
+            ("--root-key", "r", "a.pub"),
+            ("--agent-key", "r.pub", "a"),
+        )
+        for flag, root_key, agent_key in cases:
+            with self.subTest(flag=flag):
+                result = self.keel(*self.init_with_keys(
+                    str(self.scratch / root_key), str(self.scratch / agent_key)
+                ))
+
+                self.assert_fails(result, flag)
+                self.assert_fails(result, "private key")
+                self.assert_no_scaffold()
+                self.assertEqual(self.calls("tofu"), [])
+
+    def test_a_plain_text_key_file_is_refused_naming_the_flag(self):
+        notes = self.scratch / "notes.txt"
+        notes.write_text("not a key, just notes\n")
+
+        result = self.keel(
+            *self.init_with_keys(str(notes), str(self.scratch / "a.pub"))
+        )
+
+        self.assert_fails(result, "--root-key")
+        self.assert_fails(result, "not an OpenSSH public key")
+        self.assertIn("notes.txt", result.stderr)
+        self.assert_no_scaffold()
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_a_file_with_two_public_keys_is_refused(self):
+        two = self.scratch / "two.pub"
+        two.write_text((self.scratch / "r.pub").read_text() * 2)
+
+        result = self.keel(
+            *self.init_with_keys(str(two), str(self.scratch / "a.pub"))
+        )
+
+        self.assert_fails(result, "--root-key")
+        self.assert_fails(result, "one public key")
+        self.assert_no_scaffold()
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_a_rejected_key_file_contents_never_reach_the_debug_trace(self):
+        private = self.scratch / "r"
+        notes = self.scratch / "notes.txt"
+        notes.write_text("not a key, just notes\nsecond line\n")
+        self.environment["DEBUG"] = "1"
+
+        for key_file in (private, notes):
+            with self.subTest(key_file=key_file.name):
+                result = self.keel(
+                    *self.init_with_keys(
+                        str(key_file), str(self.scratch / "a.pub")
+                    )
+                )
+
+                self.assert_fails(result, "--root-key")
+                combined = result.stdout + result.stderr
+                for line in key_file.read_text().splitlines():
+                    self.assertNotIn(line, combined)
+                self.assert_no_scaffold()
+
     def test_unpushed_ref_is_refused_before_writing(self):
         unpushed = self.commit_unreferenced()
 
@@ -552,6 +636,35 @@ class InitScaffoldTests(KeelTestCase):
         )
 
         self.assert_fails(result, "push")
+        self.assert_no_scaffold()
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_ref_head_pins_the_resolved_commit(self):
+        result = self.keel(*self.init_with_keys(
+            str(self.scratch / "r.pub"), str(self.scratch / "a.pub"), ref="HEAD"
+        ))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        main = (self.scratch / "main.tf").read_text()
+        self.assertEqual(main.count(f"?ref={self.ref}"), 2)
+
+    def test_ref_branch_pins_the_branch_tip_commit(self):
+        result = self.keel(*self.init_with_keys(
+            str(self.scratch / "r.pub"), str(self.scratch / "a.pub"), ref="main"
+        ))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        main = (self.scratch / "main.tf").read_text()
+        self.assertEqual(main.count(f"?ref={self.ref}"), 2)
+
+    def test_an_unresolvable_ref_fails_naming_the_flag(self):
+        result = self.keel(*self.init_with_keys(
+            str(self.scratch / "r.pub"), str(self.scratch / "a.pub"),
+            ref="no-such-ref",
+        ))
+
+        self.assert_fails(result, "--ref")
+        self.assert_fails(result, "no-such-ref")
         self.assert_no_scaffold()
         self.assertEqual(self.calls("tofu"), [])
 
@@ -627,7 +740,7 @@ class InitScaffoldTests(KeelTestCase):
 
     def test_prompted_defaults_and_numbered_keys(self):
         (self.scratch / "ssh-add.txt").write_text(
-            f"{self.AGENT_KEY}\n{self.ROOT_KEY}\n"
+            f"{self.agent_key}\n{self.root_key}\n"
         )
         fleet = self.scratch / "personal"
         fleet.mkdir()
@@ -645,11 +758,11 @@ class InitScaffoldTests(KeelTestCase):
         ).strip().lower()
         self.assertEqual(
             (fleet / f"keys/root/{key_name}.pub").read_text(),
-            self.ROOT_KEY + "\n",
+            self.root_key + "\n",
         )
         self.assertEqual(
             (fleet / f"keys/agent/{key_name}.pub").read_text(),
-            self.AGENT_KEY + "\n",
+            self.agent_key + "\n",
         )
         tfvars = (fleet / "terraform.tfvars").read_text()
         self.assertIn('fleet_name    = "personal"', tfvars)
