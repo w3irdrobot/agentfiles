@@ -4,6 +4,10 @@
 # --fleet names another OpenTofu root in the private fleet repository.
 set -euo pipefail
 
+# macOS still ships Bash 3.2, which treats "${array[@]}" on an empty array as
+# an unbound variable under set -u. Code that fills an array keeps a count and
+# expands the array only after the count is known to be non-zero.
+
 if [[ "${DEBUG:-0}" == "1" ]]; then
 	set -x
 fi
@@ -22,13 +26,33 @@ ssh_cidr=""
 assume_yes=false
 parsed_count=0
 
+# Filled in by parse_args for init.
+init_name=""
+init_region=""
+init_instance_type=""
+init_key_name=""
+init_root_key_file=""
+init_agent_key_file=""
+init_ref=""
+
+# Filled in while scaffolding a new fleet.
+init_root_key=""
+init_agent_key=""
+ssh_agent_keys=()
+ssh_agent_keys_loaded=false
+
 usage() {
 	cat <<'EOF'
 Usage: keel <command> [options] [-- <tofu or ssh arguments>]
 
 Commands:
-  init [--fleet <dir>] [-- <tofu args>]
-                                      Run tofu init in the fleet directory.
+  init [--fleet <dir>] [--name <name>] [--region <region>]
+       [--instance-type <type>] [--key-name <name>] [--root-key <file>]
+       [--agent-key <file>] [--ref <commit>] [-- <tofu args>]
+                                      In a directory without .tf files, write a
+                                      new fleet from the pinned template, then
+                                      run tofu init. With .tf files, only run
+                                      tofu init.
   plan [--fleet <dir>] [ssh option] [-- <tofu args>]
                                       Run tofu plan and save it to tfplan.
   apply [--fleet <dir>] [-- <tofu args>]
@@ -45,6 +69,18 @@ Commands:
 
 Fleet option for every command:
   --fleet <dir>      Work on <dir> instead of the current directory.
+
+Init options for a new fleet:
+  --name <name>        Fleet name (default: the directory's name).
+  --region <region>    AWS region (default: us-east-2).
+  --instance-type <t>  EC2 instance type (default: t3.medium).
+  --key-name <name>    Key file name (default: login name, lowercased).
+  --root-key <file>    Public key for root (default: choose from ssh-add -L).
+  --agent-key <file>   Public key for the execution user (default: choose
+                       from ssh-add -L).
+  --ref <commit>       Agentfiles commit for module sources (default: the
+                       checkout's HEAD). It must be on a remote-tracking
+                       branch.
 
 SSH options for plan (pick at most one; port 22 stays closed without):
   --bootstrap-ssh    Open port 22 to this machine's current public IPv4 address.
@@ -79,12 +115,18 @@ usage_error() {
 }
 
 # ~/.local/bin/keel links to keel/bin/keel; following the link finds the
-# checkout that holds the flake.
+# checkout that holds the flake and the fleet template. macOS ships BSD
+# readlink, which has no -f, so walk the links here.
 agentfiles_root() {
-	local script bin_dir
-	script="$(readlink -f "${BASH_SOURCE[0]}")"
-	bin_dir="$(dirname "$script")"
-	dirname "$(dirname "$bin_dir")"
+	local source="${BASH_SOURCE[0]}" dir
+	while [[ -L "$source" ]]; do
+		dir="$(cd -P "$(dirname "$source")" && pwd)"
+		source="$(readlink "$source")"
+		if [[ "$source" != /* ]]; then
+			source="$dir/$source"
+		fi
+	done
+	cd -P "$(dirname "$source")/../.." && pwd
 }
 
 require_tools() {
@@ -134,6 +176,48 @@ parse_args() {
 			require_option_for "$command" "$1" ssh
 			require_value "$@"
 			ssh_user="$2"
+			shift
+			;;
+		--name)
+			require_option_for "$command" "$1" init
+			require_value "$@"
+			init_name="$2"
+			shift
+			;;
+		--region)
+			require_option_for "$command" "$1" init
+			require_value "$@"
+			init_region="$2"
+			shift
+			;;
+		--instance-type)
+			require_option_for "$command" "$1" init
+			require_value "$@"
+			init_instance_type="$2"
+			shift
+			;;
+		--key-name)
+			require_option_for "$command" "$1" init
+			require_value "$@"
+			init_key_name="$2"
+			shift
+			;;
+		--root-key)
+			require_option_for "$command" "$1" init
+			require_value "$@"
+			init_root_key_file="$2"
+			shift
+			;;
+		--agent-key)
+			require_option_for "$command" "$1" init
+			require_value "$@"
+			init_agent_key_file="$2"
+			shift
+			;;
+		--ref)
+			require_option_for "$command" "$1" init
+			require_value "$@"
+			init_ref="$2"
 			shift
 			;;
 		-*)
@@ -232,6 +316,273 @@ export_bootstrap_cidr() {
 	fi
 }
 
+valid_fleet_name() {
+	[[ "$1" =~ ^[a-z][a-z0-9-]*$ ]]
+}
+
+valid_key_name() {
+	[[ "$1" =~ ^[a-z0-9-]+$ ]]
+}
+
+login_name() {
+	local name="${USER:-}"
+	if [[ -z "$name" ]]; then
+		name="$(id -un)"
+	fi
+	printf '%s' "$name" | tr '[:upper:]' '[:lower:]'
+}
+
+default_fleet_name() {
+	local dir="$1"
+	if [[ -d "$dir" ]]; then
+		basename "$(cd "$dir" && pwd)"
+	else
+		basename "$dir"
+	fi
+}
+
+# Read one value on a terminal, or print the default without one. read -p
+# writes its prompt to stderr, so command substitution captures only the value.
+prompt_value() {
+	local prompt="$1" default="$2" value
+	if [[ ! -t 0 ]]; then
+		printf '%s' "$default"
+		return
+	fi
+	if ! read -r -p "$prompt [$default]: " value; then
+		die "couldn't read $prompt"
+	fi
+	if [[ -z "$value" ]]; then
+		value="$default"
+	fi
+	printf '%s' "$value"
+}
+
+load_ssh_agent_keys() {
+	if [[ "$ssh_agent_keys_loaded" == true ]]; then
+		return
+	fi
+	ssh_agent_keys_loaded=true
+
+	local listing line
+	if ! listing="$(ssh-add -L)"; then
+		die "ssh-add -L failed; pass --root-key and --agent-key <file>"
+	fi
+	ssh_agent_keys=()
+	local count=0
+	while IFS= read -r line; do
+		if [[ -n "$line" ]]; then
+			ssh_agent_keys+=("$line")
+			count=$((count + 1))
+		fi
+	done <<<"$listing"
+	if ((count == 0)); then
+		die "ssh-add -L listed no keys; pass --root-key and --agent-key <file>"
+	fi
+}
+
+choose_ssh_key() {
+	local role="$1" choice
+	load_ssh_agent_keys
+
+	printf 'SSH public keys from ssh-add -L:\n' >&2
+	local index
+	for ((index = 0; index < ${#ssh_agent_keys[@]}; index++)); do
+		printf '  %d) %s\n' "$((index + 1))" "${ssh_agent_keys[$index]}" >&2
+	done
+
+	while true; do
+		if ! read -r -p "$role key [1]: " choice; then
+			die "couldn't read the $role key choice"
+		fi
+		if [[ -z "$choice" ]]; then
+			choice=1
+		fi
+		if [[ "$choice" =~ ^[0-9]+$ ]] &&
+			((10#$choice >= 1 && 10#$choice <= ${#ssh_agent_keys[@]})); then
+			printf '%s' "${ssh_agent_keys[$((10#$choice - 1))]}"
+			return
+		fi
+		printf 'keel: choose a number from 1 to %d\n' "${#ssh_agent_keys[@]}" >&2
+	done
+}
+
+read_public_key() {
+	local file="$1" content
+	if [[ ! -f "$file" ]]; then
+		die "key file not found: $file"
+	fi
+	content="$(cat "$file")"
+	if [[ -z "$(trim "$content")" ]]; then
+		die "key file is empty: $file"
+	fi
+	if [[ "$content" == *"PRIVATE KEY"* ]]; then
+		die "$file looks like a private key; pass its .pub file"
+	fi
+	printf '%s' "$content"
+}
+
+validate_init_values() {
+	if ! valid_fleet_name "$init_name"; then
+		die "invalid fleet name '$init_name'; use lowercase letters, digits, and '-', starting with a letter"
+	fi
+	if ! valid_key_name "$init_key_name"; then
+		die "invalid key name '$init_key_name'; use lowercase letters, digits, and '-'"
+	fi
+}
+
+collect_init_values() {
+	if [[ -z "$init_name" ]]; then
+		init_name="$(prompt_value "Fleet name" "$(default_fleet_name "$fleet")")"
+	fi
+	if [[ -z "$init_region" ]]; then
+		init_region="$(prompt_value "AWS region" "us-east-2")"
+	fi
+	if [[ -z "$init_instance_type" ]]; then
+		init_instance_type="$(prompt_value "Instance type" "t3.medium")"
+	fi
+	if [[ -z "$init_key_name" ]]; then
+		init_key_name="$(prompt_value "Key name" "$(login_name)")"
+	fi
+	validate_init_values
+
+	if [[ -t 0 ]] && [[ -z "$init_root_key_file" || -z "$init_agent_key_file" ]]; then
+		load_ssh_agent_keys
+	fi
+	if [[ -n "$init_root_key_file" ]]; then
+		init_root_key="$(read_public_key "$init_root_key_file")"
+	elif [[ -t 0 ]]; then
+		init_root_key="$(choose_ssh_key root)"
+	else
+		die "no root key given; pass --root-key <file>"
+	fi
+	if [[ -n "$init_agent_key_file" ]]; then
+		init_agent_key="$(read_public_key "$init_agent_key_file")"
+	elif [[ -t 0 ]]; then
+		init_agent_key="$(choose_ssh_key agent)"
+	else
+		die "no agent key given; pass --agent-key <file>"
+	fi
+}
+
+init_scaffolding_requested() {
+	[[ -n "$init_name" || -n "$init_region" || -n "$init_instance_type" ||
+		-n "$init_key_name" || -n "$init_root_key_file" ||
+		-n "$init_agent_key_file" || -n "$init_ref" ]]
+}
+
+fleet_has_tf_files() {
+	local file
+	for file in "$1"/*.tf; do
+		if [[ -f "$file" ]]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+resolve_init_ref() {
+	local checkout="$1" ref
+	if [[ -n "$init_ref" ]]; then
+		printf '%s' "$init_ref"
+		return
+	fi
+	if ! ref="$(git -C "$checkout" rev-parse HEAD)"; then
+		die "couldn't read HEAD from $checkout; pass --ref <commit>"
+	fi
+	printf '%s' "$ref"
+}
+
+require_pushed_ref() {
+	local checkout="$1" ref="$2" branches
+	if ! branches="$(git -C "$checkout" branch -r --contains "$ref")"; then
+		die "couldn't check whether $ref is pushed from $checkout"
+	fi
+	if [[ -z "$(trim "$branches")" ]]; then
+		die "$ref is not on a remote-tracking branch of $checkout; push it first"
+	fi
+}
+
+ensure_scaffold_targets() {
+	local target
+	local -a targets=(
+		main.tf
+		variables.tf
+		outputs.tf
+		versions.tf
+		terraform.tfvars
+		"keys/root/$init_key_name.pub"
+		"keys/agent/$init_key_name.pub"
+	)
+	for target in "${targets[@]}"; do
+		if [[ -e "$fleet/$target" ]]; then
+			die "refusing to overwrite $fleet/$target"
+		fi
+	done
+}
+
+render_template() {
+	local template_dir="$1" name="$2" content
+	content="$(cat "$template_dir/$name")"
+	printf '%s\n' "${content//@KEEL_REF@/$init_ref}"
+}
+
+write_gitignore() {
+	local gitignore="$fleet/.gitignore" line
+	if [[ -e "$gitignore" && ! -f "$gitignore" ]]; then
+		die "refusing to use $gitignore: not a regular file"
+	fi
+	for line in .terraform/ tfplan; do
+		if [[ -f "$gitignore" ]] && grep -Fqx -- "$line" "$gitignore"; then
+			continue
+		fi
+		if [[ -s "$gitignore" ]] && [[ -n "$(tail -c 1 "$gitignore")" ]]; then
+			printf '\n' >>"$gitignore"
+		fi
+		printf '%s\n' "$line" >>"$gitignore"
+	done
+}
+
+write_scaffold() {
+	local template_dir="$1"
+	mkdir -p "$fleet/keys/root" "$fleet/keys/agent"
+
+	render_template "$template_dir" main.tf >"$fleet/main.tf"
+	render_template "$template_dir" variables.tf >"$fleet/variables.tf"
+	render_template "$template_dir" outputs.tf >"$fleet/outputs.tf"
+	render_template "$template_dir" versions.tf >"$fleet/versions.tf"
+
+	printf 'fleet_name    = "%s"\naws_region    = "%s"\ninstance_type = "%s"\n' \
+		"$init_name" "$init_region" "$init_instance_type" >"$fleet/terraform.tfvars"
+
+	printf '%s\n' "$init_root_key" >"$fleet/keys/root/$init_key_name.pub"
+	printf '%s\n' "$init_agent_key" >"$fleet/keys/agent/$init_key_name.pub"
+
+	write_gitignore
+}
+
+init_fleet() {
+	parse_args init "$@"
+	shift "$parsed_count"
+
+	if fleet_has_tf_files "$fleet"; then
+		if init_scaffolding_requested; then
+			usage_error "keel init scaffolding flags need a directory without .tf files"
+		fi
+		exec "$TOFU" "-chdir=$fleet" init "$@"
+	fi
+
+	local checkout
+	checkout="$(agentfiles_root)"
+	collect_init_values
+	init_ref="$(resolve_init_ref "$checkout")"
+	require_pushed_ref "$checkout" "$init_ref"
+	ensure_scaffold_targets
+	write_scaffold "$checkout/keel/templates/aws-fleet"
+
+	exec "$TOFU" "-chdir=$fleet" init "$@"
+}
+
 require_saved_plan() {
 	local plan_file="$fleet/tfplan"
 	if [[ ! -f "$plan_file" ]]; then
@@ -292,13 +643,15 @@ ssh_key_options() {
 		export LC_ALL=C
 		local key_file
 		local -a key_files=()
+		local count=0
 		for key_file in "$key_dir"/*.pub; do
 			if [[ -f "$key_file" ]]; then
 				key_files+=("$key_file")
+				count=$((count + 1))
 			fi
 		done
 
-		if ((${#key_files[@]} == 0)); then
+		if ((count == 0)); then
 			exit 0
 		fi
 
@@ -338,8 +691,16 @@ ssh_to_node() {
 	fi
 
 	local -a ssh_options=()
-	mapfile -d '' -t ssh_options < <(ssh_key_options "$user")
+	local option
+	local count=0
+	while IFS= read -r -d '' option; do
+		ssh_options+=("$option")
+		count=$((count + 1))
+	done < <(ssh_key_options "$user")
 
+	if ((count == 0)); then
+		exec ssh "$user@$public_ip" "$@"
+	fi
 	exec ssh "${ssh_options[@]}" "$user@$public_ip" "$@"
 }
 
@@ -393,6 +754,7 @@ main() {
 	case "$command" in
 	version) print_versions "$@" ;;
 	ssh) ssh_to_node "$@" ;;
+	init) init_fleet "$@" ;;
 	*) run_tofu "$command" "$@" ;;
 	esac
 }

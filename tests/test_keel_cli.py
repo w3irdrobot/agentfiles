@@ -6,6 +6,7 @@ there's none on PATH.
 
 import json
 import os
+import pty
 import re
 from pathlib import Path
 import shutil
@@ -50,6 +51,12 @@ STUBS = {
         sys.stdout.write(response.read_text())
         """),
     "ssh": RECORD_CALL,
+    "ssh-add": RECORD_CALL + textwrap.dedent("""\
+        keys = scratch / "ssh-add.txt"
+        if not keys.exists():
+            sys.exit(1)
+        sys.stdout.write(keys.read_text())
+        """),
 }
 
 NODES = {
@@ -60,7 +67,7 @@ NODES = {
 
 COMMANDS = ("init", "plan", "apply", "destroy", "output", "ssh", "version")
 
-EXAMPLE_FLEET = ROOT / "keel/examples/aws-fleet"
+TEMPLATE_FLEET = ROOT / "keel/templates/aws-fleet"
 # The per-node fields keel ssh reads now and Ansible inventory will read later.
 NODE_FIELDS = (
     "instance_id",
@@ -85,6 +92,11 @@ class KeelTestCase(unittest.TestCase):
         self.write_stub(self.tools / "bin/jq", "jq")
         self.write_stub(bin_dir / "curl", "curl")
         self.write_stub(bin_dir / "ssh", "ssh")
+        self.write_stub(bin_dir / "ssh-add", "ssh-add")
+        self.keel_bin = KEEL
+        # Most commands run in a directory that already holds a fleet. The
+        # scaffolding tests remove this and start empty.
+        (self.scratch / "main.tf").write_text("# existing fleet\n")
         self.environment = {
             "HOME": str(self.scratch),
             "PATH": f"{bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
@@ -99,8 +111,40 @@ class KeelTestCase(unittest.TestCase):
 
     def keel(self, *args):
         # Run from the scratch directory, standing in for a fleet directory.
-        return subprocess.run([str(KEEL), *args], env=self.environment,
-                              cwd=self.scratch, capture_output=True, text=True)
+        return subprocess.run([str(self.keel_bin), *args], env=self.environment,
+                              cwd=self.scratch, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True)
+
+    def run_pty(self, *args, input_bytes=b"", cwd=None):
+        """Run keel with stdin on a pseudo-terminal and feed it input_bytes."""
+        master, slave = pty.openpty()
+        process = subprocess.Popen(
+            [str(self.keel_bin), *args],
+            cwd=self.scratch if cwd is None else cwd,
+            env=self.environment,
+            stdin=slave,
+            stdout=slave,
+            stderr=slave,
+            close_fds=True,
+        )
+        os.close(slave)
+        if input_bytes:
+            try:
+                os.write(master, input_bytes)
+            except OSError:
+                pass
+        output = b""
+        while True:
+            try:
+                chunk = os.read(master, 4096)
+            except OSError:
+                break
+            if not chunk:
+                break
+            output += chunk
+        os.close(master)
+        returncode = process.wait()
+        return returncode, output.decode(errors="replace")
 
     def calls(self, command):
         log = self.scratch / "calls.jsonl"
@@ -216,9 +260,37 @@ class TofuCommandTests(KeelTestCase):
                 self.assertEqual(self.only_call("tofu")["args"],
                                  ["-chdir=.", command, "-input=false"])
 
+    def test_init_with_tf_files_only_runs_tofu_init(self):
+        result = self.keel("init")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("tofu")["args"], ["-chdir=.", "init"])
+        self.assertFalse((self.scratch / "terraform.tfvars").exists())
+        self.assertFalse((self.scratch / "keys").exists())
+        self.assertFalse((self.scratch / ".gitignore").exists())
+
+    def test_init_scaffolding_flags_with_tf_files_are_usage_errors(self):
+        for flag, value in (
+            ("--name", "personal"),
+            ("--region", "us-west-2"),
+            ("--instance-type", "t3.small"),
+            ("--key-name", "alex"),
+            ("--root-key", "r.pub"),
+            ("--agent-key", "a.pub"),
+            ("--ref", "abc123"),
+        ):
+            with self.subTest(flag=flag):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel("init", flag, value)
+
+                self.assert_fails(result, "scaffolding flags")
+                self.assertEqual(self.calls("tofu"), [])
+
     def test_fleet_option_points_commands_at_another_directory(self):
         fleet = self.scratch / "fleets/personal"
         fleet.mkdir(parents=True)
+        (fleet / "main.tf").write_text("# existing fleet\n")
         (fleet / "tfplan").write_text("saved plan")
 
         for command in ("init", "plan", "apply", "destroy", "output"):
@@ -303,6 +375,286 @@ class TofuCommandTests(KeelTestCase):
         result = self.keel("plan", "--user", "root")
 
         self.assert_fails(result, "keel plan doesn't take --user")
+
+
+class InitScaffoldTests(KeelTestCase):
+    ROOT_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIroot root@example"
+    AGENT_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIagent agent@example"
+
+    def setUp(self):
+        super().setUp()
+        (self.scratch / "main.tf").unlink()
+        self.checkout = self.scratch / "checkout"
+        (self.checkout / "keel/bin").mkdir(parents=True)
+        shutil.copy2(KEEL, self.checkout / "keel/bin/keel")
+        shutil.copytree(TEMPLATE_FLEET, self.checkout / "keel/templates/aws-fleet")
+        self.git("init", "-q")
+        self.commit_all("template")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.ref = self.git("rev-parse", "HEAD").strip()
+        self.keel_bin = self.checkout / "keel/bin/keel"
+        (self.scratch / "r.pub").write_text(self.ROOT_KEY + "\n")
+        (self.scratch / "a.pub").write_text(self.AGENT_KEY + "\n")
+
+    def git(self, *args):
+        result = subprocess.run(
+            ["git", *args], cwd=self.checkout, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def commit_all(self, message):
+        self.git("add", ".")
+        self.git(
+            "-c", "user.name=Keel Tests",
+            "-c", "user.email=keel@example.invalid",
+            "commit", "-qm", message,
+        )
+
+    def init_args(self, *extra, include_ref=True):
+        args = [
+            "init",
+            "--name", "personal",
+            "--root-key", str(self.scratch / "r.pub"),
+            "--agent-key", str(self.scratch / "a.pub"),
+            "--key-name", "alex",
+        ]
+        if include_ref:
+            args += ["--ref", self.ref]
+        return (*args, *extra)
+
+    def assert_no_scaffold(self):
+        for name in (
+            "main.tf", "variables.tf", "outputs.tf", "versions.tf",
+            "terraform.tfvars", ".gitignore", "keys",
+        ):
+            self.assertFalse((self.scratch / name).exists(), name)
+
+    def commit_unreferenced(self):
+        versions = self.checkout / "keel/templates/aws-fleet/versions.tf"
+        versions.write_text(versions.read_text() + "\n# unpushed\n")
+        self.commit_all("unpushed")
+        return self.git("rev-parse", "HEAD").strip()
+
+    def test_flags_only_writes_the_fleet_and_runs_tofu_init(self):
+        result = self.keel(*self.init_args())
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        main = (self.scratch / "main.tf").read_text()
+        self.assertIn(f"aws-network?ref={self.ref}", main)
+        self.assertIn(f"aws-node?ref={self.ref}", main)
+        self.assertNotIn("@KEEL_REF@", main)
+        for name in ("variables.tf", "outputs.tf", "versions.tf"):
+            self.assertEqual(
+                (self.scratch / name).read_text(),
+                (self.checkout / "keel/templates/aws-fleet" / name).read_text(),
+            )
+        self.assertEqual(
+            (self.scratch / "terraform.tfvars").read_text(),
+            'fleet_name    = "personal"\n'
+            'aws_region    = "us-east-2"\n'
+            'instance_type = "t3.medium"\n',
+        )
+        self.assertEqual(
+            (self.scratch / "keys/root/alex.pub").read_text(),
+            self.ROOT_KEY + "\n",
+        )
+        self.assertEqual(
+            (self.scratch / "keys/agent/alex.pub").read_text(),
+            self.AGENT_KEY + "\n",
+        )
+        self.assertEqual(
+            (self.scratch / ".gitignore").read_text(),
+            ".terraform/\ntfplan\n",
+        )
+        self.assertEqual(self.only_call("tofu")["args"], ["-chdir=.", "init"])
+
+    def test_region_and_instance_type_flags_reach_tfvars(self):
+        result = self.keel(
+            *self.init_args(
+                "--region", "us-west-2", "--instance-type", "t3.small"
+            )
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        tfvars = (self.scratch / "terraform.tfvars").read_text()
+        self.assertIn('aws_region    = "us-west-2"', tfvars)
+        self.assertIn('instance_type = "t3.small"', tfvars)
+
+    def test_ref_defaults_to_the_checkout_head(self):
+        result = self.keel(*self.init_args(include_ref=False))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"?ref={self.ref}", (self.scratch / "main.tf").read_text())
+
+    def test_key_name_defaults_to_the_lowercased_login_name(self):
+        self.environment["USER"] = "Alex"
+
+        result = self.keel(
+            "init", "--name", "personal",
+            "--root-key", str(self.scratch / "r.pub"),
+            "--agent-key", str(self.scratch / "a.pub"),
+            "--ref", self.ref,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.scratch / "keys/root/alex.pub").is_file())
+        self.assertTrue((self.scratch / "keys/agent/alex.pub").is_file())
+
+    def test_fleet_option_creates_a_missing_directory(self):
+        fleet = self.scratch / "new" / "fleet"
+
+        result = self.keel(
+            "init", "--fleet", str(fleet),
+            "--root-key", str(self.scratch / "r.pub"),
+            "--agent-key", str(self.scratch / "a.pub"),
+            "--key-name", "alex", "--ref", self.ref,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((fleet / "main.tf").is_file())
+        tfvars = (fleet / "terraform.tfvars").read_text()
+        self.assertIn('fleet_name    = "fleet"', tfvars)
+        self.assertEqual(
+            self.only_call("tofu")["args"], [f"-chdir={fleet}", "init"]
+        )
+
+    def test_missing_root_key_without_a_terminal_names_the_flag(self):
+        result = self.keel(
+            "init", "--name", "personal",
+            "--agent-key", str(self.scratch / "a.pub"),
+            "--key-name", "alex", "--ref", self.ref,
+        )
+
+        self.assert_fails(result, "--root-key")
+        self.assert_no_scaffold()
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_missing_agent_key_without_a_terminal_names_the_flag(self):
+        result = self.keel(
+            "init", "--name", "personal",
+            "--root-key", str(self.scratch / "r.pub"),
+            "--key-name", "alex", "--ref", self.ref,
+        )
+
+        self.assert_fails(result, "--agent-key")
+        self.assert_no_scaffold()
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_unpushed_ref_is_refused_before_writing(self):
+        unpushed = self.commit_unreferenced()
+
+        result = self.keel(
+            "init", "--name", "personal",
+            "--root-key", str(self.scratch / "r.pub"),
+            "--agent-key", str(self.scratch / "a.pub"),
+            "--key-name", "alex", "--ref", unpushed,
+        )
+
+        self.assert_fails(result, "push")
+        self.assert_no_scaffold()
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_existing_tfvars_is_refused_before_writing(self):
+        tfvars = self.scratch / "terraform.tfvars"
+        tfvars.write_text('fleet_name = "old"\n')
+
+        result = self.keel(*self.init_args())
+
+        self.assert_fails(result, "refusing to overwrite")
+        self.assertEqual(tfvars.read_text(), 'fleet_name = "old"\n')
+        for name in (
+            "main.tf", "variables.tf", "outputs.tf", "versions.tf",
+            ".gitignore", "keys",
+        ):
+            self.assertFalse((self.scratch / name).exists(), name)
+
+    def test_existing_key_file_is_refused_before_writing(self):
+        key = self.scratch / "keys/root/alex.pub"
+        key.parent.mkdir(parents=True)
+        key.write_text("old key\n")
+
+        result = self.keel(*self.init_args())
+
+        self.assert_fails(result, "refusing to overwrite")
+        self.assertEqual(key.read_text(), "old key\n")
+        self.assertFalse((self.scratch / "main.tf").exists())
+        self.assertFalse((self.scratch / "keys/agent/alex.pub").exists())
+
+    def test_existing_gitignore_gets_only_the_missing_lines(self):
+        gitignore = self.scratch / ".gitignore"
+        gitignore.write_text(".terraform/\ncustom\n")
+
+        result = self.keel(*self.init_args())
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(gitignore.read_text(), ".terraform/\ncustom\ntfplan\n")
+
+    def test_existing_gitignore_without_a_trailing_newline_is_kept_intact(self):
+        gitignore = self.scratch / ".gitignore"
+        gitignore.write_text("tfplan")
+
+        result = self.keel(*self.init_args())
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(gitignore.read_text(), "tfplan\n.terraform/\n")
+
+    def test_bad_fleet_names_are_rejected(self):
+        for name in ("Personal", "1abc"):
+            with self.subTest(name=name):
+                result = self.keel(
+                    "init", "--name", name,
+                    "--root-key", str(self.scratch / "r.pub"),
+                    "--agent-key", str(self.scratch / "a.pub"),
+                    "--key-name", "alex", "--ref", self.ref,
+                )
+
+                self.assert_fails(result, "invalid fleet name")
+                self.assert_no_scaffold()
+
+    def test_bad_key_names_are_rejected(self):
+        for name in ("Alex", "bad_key"):
+            with self.subTest(name=name):
+                result = self.keel(
+                    "init", "--name", "personal",
+                    "--root-key", str(self.scratch / "r.pub"),
+                    "--agent-key", str(self.scratch / "a.pub"),
+                    "--key-name", name, "--ref", self.ref,
+                )
+
+                self.assert_fails(result, "invalid key name")
+                self.assert_no_scaffold()
+
+    def test_prompted_defaults_and_numbered_keys(self):
+        (self.scratch / "ssh-add.txt").write_text(
+            f"{self.AGENT_KEY}\n{self.ROOT_KEY}\n"
+        )
+        fleet = self.scratch / "personal"
+        fleet.mkdir()
+
+        returncode, output = self.run_pty(
+            "init", "--ref", self.ref,
+            input_bytes=b"\n\n\n\n2\n1\n",
+            cwd=fleet,
+        )
+
+        self.assertEqual(returncode, 0, output)
+        self.assertEqual(len(self.calls("ssh-add")), 1)
+        key_name = subprocess.check_output(
+            ["id", "-un"], text=True
+        ).strip().lower()
+        self.assertEqual(
+            (fleet / f"keys/root/{key_name}.pub").read_text(),
+            self.ROOT_KEY + "\n",
+        )
+        self.assertEqual(
+            (fleet / f"keys/agent/{key_name}.pub").read_text(),
+            self.AGENT_KEY + "\n",
+        )
+        tfvars = (fleet / "terraform.tfvars").read_text()
+        self.assertIn('fleet_name    = "personal"', tfvars)
+        self.assertIn('aws_region    = "us-east-2"', tfvars)
+        self.assertIn('instance_type = "t3.medium"', tfvars)
 
 
 class BootstrapSshTests(KeelTestCase):
@@ -599,24 +951,24 @@ class SshTests(KeelTestCase):
         self.assertEqual(self.calls("tofu"), [])
 
 
-class ExampleFleetTests(unittest.TestCase):
-    """The example fleet's nodes output must stay in the shape keel ssh reads."""
+class FleetTemplateTests(unittest.TestCase):
+    """The fleet template's nodes output must stay in the shape keel ssh reads."""
 
     def nodes_block(self):
-        outputs = (EXAMPLE_FLEET / "outputs.tf").read_text()
+        outputs = (TEMPLATE_FLEET / "outputs.tf").read_text()
         start = 'output "nodes" {\n'
         self.assertIn(start, outputs)
         return outputs.split(start, 1)[1].split("\n}\n", 1)[0]
 
     def exported_node_fields(self):
         # tofu fmt aligns the "=" signs, so match each field wherever padded.
-        pattern = r"(?m)^\s+(\w+)\s+= module\.builder_1\.\1$"
+        pattern = r"(?m)^\s+(\w+)\s+= module\.node_1\.\1$"
         return set(re.findall(pattern, self.nodes_block()))
 
     def test_nodes_export_carries_every_field_per_node(self):
         nodes = self.nodes_block()
 
-        self.assertIn('"builder-1" = {', nodes)
+        self.assertIn('"${var.fleet_name}-1" = {', nodes)
         self.assertEqual(self.exported_node_fields(), set(NODE_FIELDS))
 
     def test_keel_ssh_reads_only_exported_fields(self):
@@ -625,6 +977,15 @@ class ExampleFleetTests(unittest.TestCase):
 
         self.assertTrue(read_fields, "keel ssh stopped reading named node fields")
         self.assertLessEqual(read_fields, self.exported_node_fields())
+
+    def test_module_sources_use_the_ref_placeholder(self):
+        main = (TEMPLATE_FLEET / "main.tf").read_text()
+
+        self.assertIn(
+            "//keel/tofu/modules/aws-network?ref=@KEEL_REF@", main
+        )
+        self.assertIn("//keel/tofu/modules/aws-node?ref=@KEEL_REF@", main)
+        self.assertEqual(main.count("?ref=@KEEL_REF@"), 2)
 
 
 if __name__ == "__main__":
