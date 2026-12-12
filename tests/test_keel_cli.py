@@ -1,4 +1,5 @@
-"""keel's subcommands against stub tofu, curl, ssh, and jq, so no Nix or network is needed.
+"""keel's subcommands against stub tofu, curl, ssh, jq, age, age-plugin-yubikey,
+and bws, so no Nix or network is needed.
 
 The ssh lookups need a real jq to read the nodes JSON, and the init tests
 check key files with a real ssh-keygen; those tests skip when the tool is
@@ -46,6 +47,9 @@ STUBS = {
             print(nodes.read_text())
         """),
     "jq": RECORD_CALL + 'print("jq-0.0-stub")\n',
+    "age": RECORD_CALL + 'print("age-0.0-stub")\n',
+    "age-plugin-yubikey": RECORD_CALL + 'print("age-plugin-yubikey-0.0-stub")\n',
+    "bws": RECORD_CALL + 'print("bws-0.0-stub")\n',
     "curl": RECORD_CALL + textwrap.dedent("""\
         response = scratch / "ip.txt"
         if not response.exists():
@@ -92,6 +96,9 @@ class KeelTestCase(unittest.TestCase):
         bin_dir.mkdir()
         self.write_stub(self.tools / "bin/tofu", "tofu")
         self.write_stub(self.tools / "bin/jq", "jq")
+        self.write_stub(self.tools / "bin/age", "age")
+        self.write_stub(self.tools / "bin/age-plugin-yubikey", "age-plugin-yubikey")
+        self.write_stub(self.tools / "bin/bws", "bws")
         self.write_stub(bin_dir / "curl", "curl")
         self.write_stub(bin_dir / "ssh", "ssh")
         self.write_stub(bin_dir / "ssh-add", "ssh-add")
@@ -226,18 +233,31 @@ class ToolsTests(KeelTestCase):
         self.assert_fails(result, f"tools missing at {self.tools}")
         self.assertIn(f"nix build {ROOT}#keel-tools --out-link {self.tools}", result.stderr)
 
-    def test_a_missing_jq_alone_counts_as_missing_tools(self):
-        (self.tools / "bin/jq").unlink()
+    def test_a_missing_binary_alone_counts_as_missing_tools(self):
+        for name in ("tofu", "jq", "age", "age-plugin-yubikey", "bws"):
+            with self.subTest(binary=name):
+                (self.tools / f"bin/{name}").unlink()
 
-        result = self.keel("version")
+                result = self.keel("version")
 
-        self.assert_fails(result, "tools missing")
+                self.assert_fails(result, "tools missing")
+                self.assertIn(
+                    f"nix build {ROOT}#keel-tools --out-link {self.tools}",
+                    result.stderr,
+                )
+                self.write_stub(self.tools / f"bin/{name}", name)
 
-    def test_version_prints_the_pinned_tofu_and_jq(self):
+    def test_version_prints_every_pinned_tools_version(self):
         result = self.keel("version")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["OpenTofu v0.0.0-stub", "jq-0.0-stub"])
+        self.assertEqual(result.stdout.splitlines(), [
+            "OpenTofu v0.0.0-stub",
+            "jq-0.0-stub",
+            "age-0.0-stub",
+            "age-plugin-yubikey-0.0-stub",
+            "bws-0.0-stub",
+        ])
 
 
 class TofuCommandTests(KeelTestCase):

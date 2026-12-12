@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# keel: create, reach, and destroy Keel nodes with the OpenTofu and jq pinned in
-# the agentfiles flake. Fleet commands work on the current directory unless
-# --fleet names another OpenTofu root in the private fleet repository.
+# keel: create, reach, and destroy Keel nodes with the OpenTofu, jq, age,
+# age-plugin-yubikey, and bws pinned in the agentfiles flake. Fleet commands
+# work on the current directory unless --fleet names another OpenTofu root in
+# the private fleet repository.
 set -euo pipefail
 
 # macOS still ships Bash 3.2, which treats "${array[@]}" on an empty array as
@@ -15,6 +16,9 @@ fi
 TOOLS="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
 TOFU="$TOOLS/bin/tofu"
 JQ="$TOOLS/bin/jq"
+AGE="$TOOLS/bin/age"
+AGE_PLUGIN_YUBIKEY="$TOOLS/bin/age-plugin-yubikey"
+BWS="$TOOLS/bin/bws"
 IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
 
 # Filled in by parse_args.
@@ -64,7 +68,7 @@ Commands:
   ssh [--fleet <dir>] <node> [--user <user>] [-- <ssh args>]
                                       SSH to a node's public IP as its
                                       execution user, or as --user.
-  version                             Print the pinned tofu and jq versions.
+  version                             Print the pinned tool versions.
   help, --help, -h                    Show this help.
 
 Fleet option for fleet commands:
@@ -132,7 +136,10 @@ agentfiles_root() {
 }
 
 require_tools() {
-	if [[ -x "$TOFU" && -x "$JQ" ]]; then
+	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" ]]; then
+		# age finds the age-plugin-yubikey binary by searching PATH, so the
+		# pinned plugin has to come first once the tools are verified.
+		export PATH="$TOOLS/bin:$PATH"
 		return
 	fi
 	printf 'keel: tools missing at %s; build them with:\n' "$TOOLS" >&2
@@ -737,6 +744,9 @@ print_versions() {
 	fi
 	"$TOFU" version
 	"$JQ" --version
+	"$AGE" --version
+	"$AGE_PLUGIN_YUBIKEY" --version
+	"$BWS" --version
 }
 
 main() {
