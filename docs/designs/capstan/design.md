@@ -125,8 +125,9 @@ stay on the feature branch through final review. In the last commit before
 the PR, Hamster moves open gaps and build decisions into the design and
 decision log, deletes the tickets, and fixes links. If the design calls for
 deleting its whole directory, Hamster carries those gaps and decisions into
-the named lasting contract or, if there is none, the PR body. The PR body
-holds the ticket Results
+the named lasting contract or, if there is none, the PR body. Hamster keeps
+ticket results in the local close-out record and summarizes validation and
+relevant gaps in the PR body
 ([D-032](decisions.md#d-032--tickets-are-retired-before-the-pull-request)).
 
 A plan is shaped to find out early whether the thing works. A design says who

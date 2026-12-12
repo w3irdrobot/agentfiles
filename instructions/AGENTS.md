@@ -58,6 +58,18 @@
   and the signature against vendor-published values and keys. Look for them before
   settling for less, and say plainly which checks were available and which ran.
 
+## Pull requests
+
+- Follow the repo's PR template and contribution rules. By default, use a few
+  bullets for what changed and why, plus a short note on what you verified and
+  any gaps that matter to the reviewer. Leave out commit-by-commit summaries,
+  logs, and internal workflow details unless the reviewer needs them.
+- When opening a GitHub PR on my behalf, add `w3irdrobot` as an assignee if
+  the repo permits it. With GitHub CLI, open the PR first, then run
+  `gh pr edit <pr-url> --add-assignee w3irdrobot` and confirm with
+  `gh pr view <pr-url> --json assignees`. Leave the PR open if assignment
+  fails and say so when you share the link.
+
 ## Testing and review
 
 - Most tests should be quick unit tests. Integration tests may use mocks or
