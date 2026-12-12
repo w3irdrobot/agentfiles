@@ -71,7 +71,7 @@ NODES = {
     "no-user": {"public_ip": "198.51.100.11"},
 }
 
-COMMANDS = ("init", "plan", "apply", "destroy", "output", "ssh", "version")
+COMMANDS = ("init", "onboard", "plan", "apply", "destroy", "output", "ssh", "version")
 
 TEMPLATE_FLEET = ROOT / "keel/templates/aws-fleet"
 # The per-node fields keel ssh reads now and Ansible inventory will read later.
@@ -413,6 +413,7 @@ class InitScaffoldTests(KeelTestCase):
         self.checkout = self.scratch / "checkout"
         (self.checkout / "keel/bin").mkdir(parents=True)
         shutil.copy2(KEEL, self.checkout / "keel/bin/keel")
+        shutil.copytree(ROOT / "keel/lib", self.checkout / "keel/lib")
         shutil.copytree(TEMPLATE_FLEET, self.checkout / "keel/templates/aws-fleet")
         self.git("init", "-q")
         self.commit_all("template")

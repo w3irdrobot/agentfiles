@@ -1,0 +1,535 @@
+"""keel onboard against stub age, age-plugin-yubikey, and bws, so no YubiKey,
+Bitwarden account, Nix, or network is needed.
+
+The stub age "encrypts" by base64-encoding the token next to the recipient,
+and decrypts only with the identity stub that belongs to that recipient, so a
+token saved with the wrong identity fails the same way it would for real.
+"""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import pty
+import select
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+KEEL = ROOT / "keel/bin/keel"
+REAL_JQ = shutil.which("jq")
+
+TOKEN = "0.stub-machine-account.token-value:c2VjcmV0"
+PASSPHRASE = "correct horse battery staple"
+PASSPHRASE_KEY = "tofu_state_passphrase"
+TOKEN_PROMPT = "access token for personal: "
+CHOICE_PROMPT = "YubiKey identity: "
+DIALOG_TIMEOUT_SECONDS = 10
+
+# Each stub appends its arguments to calls.jsonl. bws also records a hash of
+# the token it found in BWS_ACCESS_TOKEN, and whether that token appears in
+# any file under the scratch directory, which holds HOME and TMPDIR.
+RECORD_CALL = """\
+import base64, hashlib, json, os, sys
+from pathlib import Path
+scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
+def record(**extra):
+    call = {"command": Path(sys.argv[0]).name, "args": sys.argv[1:], **extra}
+    with open(scratch / "calls.jsonl", "a") as log:
+        log.write(json.dumps(call) + "\\n")
+"""
+STUBS = {
+    "tofu": RECORD_CALL + "record()\n",
+    "jq": RECORD_CALL + "record()\n",
+    "age-plugin-yubikey": RECORD_CALL + textwrap.dedent("""\
+        record()
+        listing = scratch / "yubikeys.txt"
+        if sys.argv[1:] == ["--identity"] and listing.exists():
+            sys.stdout.write(listing.read_text())
+        """),
+    "age": RECORD_CALL + textwrap.dedent("""\
+        record()
+        args = sys.argv[1:]
+        if args[0] == "--encrypt":
+            recipient = args[args.index("-r") + 1]
+            output = Path(args[args.index("-o") + 1])
+            token = sys.stdin.buffer.read()
+            output.write_text(recipient + "\\n" + base64.b64encode(token).decode())
+        elif args[0] == "--decrypt":
+            if (scratch / "age-decrypt-fails").exists():
+                sys.exit("age: error: no identity matched any of the recipients")
+            identity = Path(args[args.index("-i") + 1]).read_text()
+            recipient, encoded = Path(args[-1]).read_text().splitlines()
+            tag = recipient.removeprefix("age1yubikey1")
+            if f"AGE-PLUGIN-YUBIKEY-1{tag.upper()}" not in identity:
+                sys.exit("age: error: no identity matched any of the recipients")
+            sys.stdout.buffer.write(base64.b64decode(encoded))
+        """),
+    "bws": RECORD_CALL + textwrap.dedent("""\
+        token = os.environ.get("BWS_ACCESS_TOKEN", "")
+        on_disk = any(
+            path.is_file() and token.encode() in path.read_bytes()
+            for path in scratch.rglob("*")
+        )
+        record(token_sha256=hashlib.sha256(token.encode()).hexdigest(),
+               token_on_disk=on_disk)
+        if (scratch / "bws-fails").exists():
+            sys.exit("Error: Access token is invalid")
+        sys.stdout.write((scratch / "bws-secrets.json").read_text())
+        """),
+}
+
+
+def yubikey_identity(serial, slot, name, tag):
+    """One identity block as age-plugin-yubikey --identity prints it."""
+    return textwrap.dedent(f"""\
+        #       Serial: {serial}, Slot: {slot}
+        #         Name: {name}
+        #      Created: Sat, 12 Dec 2026 12:00:00 +0000
+        #   PIN policy: Once   (A PIN is required once per session, if set)
+        # Touch policy: Always (A physical touch is required for every decryption)
+        #    Recipient: age1yubikey1{tag}
+        AGE-PLUGIN-YUBIKEY-1{tag.upper()}
+        """)
+
+
+KEEL_KEY = yubikey_identity(15000001, 1, "keel", "qkeelone")
+BACKUP_KEY = yubikey_identity(15000002, 1, "keel-backup", "qbackuptwo")
+
+
+def secret(key, value):
+    return {"id": f"id-{key}", "key": key, "value": value, "note": ""}
+
+
+@unittest.skipUnless(REAL_JQ, "keel onboard checks bws output with a real jq")
+class OnboardTestCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.scratch = Path(temp.name)
+        self.tools = self.scratch / "tools"
+        (self.tools / "bin").mkdir(parents=True)
+        for name in ("tofu", "age", "age-plugin-yubikey", "bws"):
+            self.write_stub(name)
+        # The passphrase check is jq logic worth running for real.
+        (self.tools / "bin/jq").symlink_to(REAL_JQ)
+
+        self.tmp = self.scratch / "tmp"
+        self.tmp.mkdir()
+        self.state = self.scratch / ".local/state/keel"
+        self.fleet = self.scratch / "fleets/personal"
+        self.fleet.mkdir(parents=True)
+        (self.fleet / "terraform.tfvars").write_text(
+            'fleet_name    = "personal"\naws_region    = "us-east-2"\n'
+        )
+        self.connect_yubikeys(KEEL_KEY)
+        self.set_bws_secrets(secret(PASSPHRASE_KEY, PASSPHRASE))
+
+        self.environment = {
+            "HOME": str(self.scratch),
+            "PATH": f"/usr/bin{os.pathsep}/bin",
+            "TMPDIR": str(self.tmp),
+            "KEEL_TOOLS": str(self.tools),
+            "KEEL_TEST_SCRATCH": str(self.scratch),
+        }
+
+    def write_stub(self, name):
+        path = self.tools / "bin" / name
+        path.write_text(f"#!{sys.executable}\n" + STUBS[name])
+        path.chmod(0o755)
+
+    def connect_yubikeys(self, *identities):
+        (self.scratch / "yubikeys.txt").write_text("\n".join(identities))
+
+    def set_bws_secrets(self, *secrets):
+        (self.scratch / "bws-secrets.json").write_text(json.dumps(list(secrets)))
+
+    def onboard(self, *args, token=TOKEN):
+        """Run keel onboard --token-stdin in the fleet, piping in token."""
+        return subprocess.run(
+            [str(KEEL), "onboard", "--token-stdin", *args],
+            env=self.environment, cwd=self.fleet, input=token + "\n",
+            capture_output=True, text=True,
+        )
+
+    def onboard_on_terminal(self, *args, replies):
+        """Run keel onboard on a pseudo-terminal, answering each prompt in
+        replies, a list of (prompt, answer), only once the prompt shows up.
+        Returns the exit code and everything the terminal displayed."""
+        master, slave = pty.openpty()
+        process = subprocess.Popen(
+            [str(KEEL), "onboard", *args], cwd=self.fleet, env=self.environment,
+            stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+        )
+        os.close(slave)
+        transcript = b""
+        pending = list(replies)
+        deadline = time.monotonic() + DIALOG_TIMEOUT_SECONDS
+        while time.monotonic() < deadline:
+            ready, _, _ = select.select([master], [], [], 0.1)
+            if ready:
+                try:
+                    chunk = os.read(master, 4096)
+                except OSError:
+                    break
+                if not chunk:
+                    break
+                transcript += chunk
+            if pending and pending[0][0].encode() in transcript:
+                _, answer = pending.pop(0)
+                os.write(master, answer.encode() + b"\n")
+        os.close(master)
+        returncode = process.wait(timeout=DIALOG_TIMEOUT_SECONDS)
+        self.assertEqual(pending, [], transcript.decode(errors="replace"))
+        return returncode, transcript.decode(errors="replace")
+
+    def calls(self, command):
+        log = self.scratch / "calls.jsonl"
+        if not log.exists():
+            return []
+        calls = [json.loads(line) for line in log.read_text().splitlines()]
+        return [call for call in calls if call["command"] == command]
+
+    def encrypted_recipient(self):
+        (encrypt,) = [call for call in self.calls("age") if call["args"][0] == "--encrypt"]
+        return encrypt["args"][encrypt["args"].index("-r") + 1]
+
+    def state_files(self):
+        if not self.state.exists():
+            return []
+        return sorted(str(path.relative_to(self.state)) for path in self.state.rglob("*"))
+
+    def assert_onboarded(self, fleet_name, identity):
+        token_file = self.state / f"tokens/{fleet_name}.age"
+        identity_file = self.state / f"identities/{fleet_name}.txt"
+        self.assertEqual(self.state_files(), [
+            "identities", f"identities/{fleet_name}.txt",
+            "tokens", f"tokens/{fleet_name}.age",
+        ])
+        self.assertEqual(identity_file.read_text(), identity)
+        self.assertNotIn(TOKEN, token_file.read_text())
+
+    def assert_fails(self, result, message):
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(message, result.stderr)
+
+    def assert_nothing_saved(self):
+        self.assertEqual(self.state_files(), [])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+
+class SuccessTests(OnboardTestCase):
+    def test_saves_the_encrypted_token_and_identity(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_onboarded("personal", KEEL_KEY)
+        self.assertIn("Onboarded fleet personal", result.stdout)
+
+    def test_saved_files_are_private(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for directory in ("tokens", "identities"):
+            mode = stat.S_IMODE((self.state / directory).stat().st_mode)
+            self.assertEqual(mode, 0o700, directory)
+        for file in ("tokens/personal.age", "identities/personal.txt"):
+            mode = stat.S_IMODE((self.state / file).stat().st_mode)
+            self.assertEqual(mode, 0o600, file)
+
+    def test_saved_token_decrypts_with_saved_identity(self):
+        result = self.onboard()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+        decrypted = subprocess.run(
+            [str(self.tools / "bin/age"), "--decrypt",
+             "-i", str(self.state / "identities/personal.txt"),
+             str(self.state / "tokens/personal.age")],
+            env=self.environment, capture_output=True, text=True,
+        )
+
+        self.assertEqual(decrypted.returncode, 0, decrypted.stderr)
+        self.assertEqual(decrypted.stdout, TOKEN)
+
+    def test_bws_gets_the_token_in_its_environment_only(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (bws,) = self.calls("bws")
+        self.assertEqual(bws["args"], ["secret", "list", "-o", "json"])
+        self.assertEqual(bws["token_sha256"], hashlib.sha256(TOKEN.encode()).hexdigest())
+        for call in self.calls("age") + self.calls("age-plugin-yubikey"):
+            self.assertNotIn(TOKEN, " ".join(call["args"]))
+
+    def test_plaintext_token_never_touches_the_disk(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (bws,) = self.calls("bws")
+        self.assertFalse(bws["token_on_disk"])
+        self.assertEqual(list(self.tmp.iterdir()), [])
+
+    def test_keel_state_dir_moves_the_saved_files(self):
+        self.state = self.scratch / "elsewhere"
+        self.environment["KEEL_STATE_DIR"] = str(self.state)
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_onboarded("personal", KEEL_KEY)
+
+    def test_fleet_option_onboards_another_directory(self):
+        other = self.scratch / "fleets/work"
+        other.mkdir()
+
+        result = self.onboard("--fleet", str(other))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_onboarded("work", KEEL_KEY)
+
+    def test_debug_trace_leaks_neither_token_nor_passphrase(self):
+        self.environment["DEBUG"] = "1"
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("+ ", result.stderr, "DEBUG=1 should trace keel")
+        for value in (TOKEN, PASSPHRASE):
+            self.assertNotIn(value, result.stdout + result.stderr)
+
+
+class FleetNameTests(OnboardTestCase):
+    def test_fleet_name_comes_from_terraform_tfvars(self):
+        (self.fleet / "terraform.tfvars").write_text('fleet_name = "home-lab"\n')
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_onboarded("home-lab", KEEL_KEY)
+
+    def test_fleet_name_falls_back_to_the_directory_name(self):
+        (self.fleet / "terraform.tfvars").unlink()
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_onboarded("personal", KEEL_KEY)
+
+    def test_unquoted_fleet_name_is_refused(self):
+        (self.fleet / "terraform.tfvars").write_text("fleet_name = var.name\n")
+
+        result = self.onboard()
+
+        self.assert_fails(result, "can't read fleet_name")
+        self.assert_nothing_saved()
+
+    def test_invalid_fleet_name_is_refused(self):
+        (self.fleet / "terraform.tfvars").write_text('fleet_name = "../Personal"\n')
+
+        result = self.onboard()
+
+        self.assert_fails(result, "invalid fleet name")
+        self.assert_nothing_saved()
+
+    def test_missing_fleet_directory_is_refused(self):
+        result = self.onboard("--fleet", str(self.scratch / "missing"))
+
+        self.assert_fails(result, "no fleet directory")
+        self.assert_nothing_saved()
+
+
+class YubiKeyTests(OnboardTestCase):
+    def test_a_single_identity_is_picked_automatically(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.encrypted_recipient(), "age1yubikey1qkeelone")
+        self.assertIn("using YubiKey identity keel", result.stderr)
+
+    def test_recipient_option_picks_among_several(self):
+        self.connect_yubikeys(KEEL_KEY, BACKUP_KEY)
+
+        result = self.onboard("--recipient", "age1yubikey1qbackuptwo")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.encrypted_recipient(), "age1yubikey1qbackuptwo")
+        self.assert_onboarded("personal", BACKUP_KEY)
+
+    def test_unknown_recipient_is_refused(self):
+        result = self.onboard("--recipient", "age1yubikey1qmissing")
+
+        self.assert_fails(result, "no connected YubiKey has the recipient")
+        self.assert_nothing_saved()
+
+    def test_several_identities_without_a_terminal_need_recipient(self):
+        self.connect_yubikeys(KEEL_KEY, BACKUP_KEY)
+
+        result = self.onboard()
+
+        self.assert_fails(result, "--recipient")
+        self.assert_nothing_saved()
+
+    def test_several_identities_are_offered_on_a_terminal(self):
+        self.connect_yubikeys(KEEL_KEY, BACKUP_KEY)
+
+        returncode, transcript = self.onboard_on_terminal(replies=[
+            (CHOICE_PROMPT, "2"),
+            (TOKEN_PROMPT, TOKEN),
+        ])
+
+        self.assertEqual(returncode, 0, transcript)
+        self.assertIn("1) keel (Serial: 15000001, Slot: 1)", transcript)
+        self.assertIn("2) keel-backup (Serial: 15000002, Slot: 1)", transcript)
+        self.assertEqual(self.encrypted_recipient(), "age1yubikey1qbackuptwo")
+        self.assert_onboarded("personal", BACKUP_KEY)
+
+    def test_no_identity_explains_how_to_make_one(self):
+        self.connect_yubikeys()
+
+        result = self.onboard()
+
+        self.assert_fails(result, "age-plugin-yubikey --generate --name keel")
+        self.assert_nothing_saved()
+
+
+class TokenInputTests(OnboardTestCase):
+    def test_terminal_prompt_does_not_echo_the_token(self):
+        returncode, transcript = self.onboard_on_terminal(
+            replies=[(TOKEN_PROMPT, TOKEN)]
+        )
+
+        self.assertEqual(returncode, 0, transcript)
+        self.assertNotIn(TOKEN, transcript)
+        self.assert_onboarded("personal", KEEL_KEY)
+
+    def test_token_stdin_drops_a_trailing_carriage_return(self):
+        result = self.onboard(token=TOKEN + "\r")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (bws,) = self.calls("bws")
+        self.assertEqual(bws["token_sha256"], hashlib.sha256(TOKEN.encode()).hexdigest())
+
+    def test_empty_token_is_refused(self):
+        result = self.onboard(token="")
+
+        self.assert_fails(result, "the access token is empty")
+        self.assert_nothing_saved()
+
+    def test_no_terminal_without_token_stdin_is_refused(self):
+        result = subprocess.run(
+            [str(KEEL), "onboard"], env=self.environment, cwd=self.fleet,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True,
+        )
+
+        self.assert_fails(result, "--token-stdin")
+        self.assert_nothing_saved()
+
+    def test_onboard_has_no_option_that_takes_the_token(self):
+        for option in ("--token", "--access-token", "-t"):
+            with self.subTest(option=option):
+                result = self.onboard(option, TOKEN)
+
+                self.assert_fails(result, f"unknown option for keel onboard: {option}")
+                self.assert_nothing_saved()
+
+
+class VerificationFailureTests(OnboardTestCase):
+    def test_failed_checks_save_nothing(self):
+        cases = (
+            ("decrypt fails", "age-decrypt-fails", (), "couldn't decrypt"),
+            ("bws fails", "bws-fails", (), "bws secret list failed"),
+            ("no passphrase", None, (secret("other", PASSPHRASE),),
+             "no secret named tofu_state_passphrase"),
+            ("duplicate passphrase", None,
+             (secret(PASSPHRASE_KEY, PASSPHRASE), secret(PASSPHRASE_KEY, PASSPHRASE)),
+             "2 secrets named tofu_state_passphrase"),
+            ("short passphrase", None, (secret(PASSPHRASE_KEY, "x" * 15),),
+             "shorter than 16 characters"),
+        )
+        for name, flag_file, secrets, message in cases:
+            with self.subTest(name):
+                if flag_file:
+                    (self.scratch / flag_file).touch()
+                if secrets:
+                    self.set_bws_secrets(*secrets)
+
+                result = self.onboard()
+
+                self.assert_fails(result, message)
+                self.assert_nothing_saved()
+                if flag_file:
+                    (self.scratch / flag_file).unlink()
+                self.set_bws_secrets(secret(PASSPHRASE_KEY, PASSPHRASE))
+
+    def test_a_passphrase_of_exactly_16_characters_passes(self):
+        self.set_bws_secrets(secret(PASSPHRASE_KEY, "x" * 16))
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_failed_check_leaves_an_existing_onboarding_alone(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        saved = {name: (self.state / name).read_bytes()
+                 for name in ("tokens/personal.age", "identities/personal.txt")}
+        self.connect_yubikeys(BACKUP_KEY)
+        (self.scratch / "bws-fails").touch()
+
+        result = self.onboard("--force")
+
+        self.assert_fails(result, "bws secret list failed")
+        for name, content in saved.items():
+            self.assertEqual((self.state / name).read_bytes(), content, name)
+
+
+class OverwriteTests(OnboardTestCase):
+    def test_existing_token_is_kept_without_force(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        token_before = (self.state / "tokens/personal.age").read_bytes()
+        (self.scratch / "calls.jsonl").unlink()
+
+        result = self.onboard()
+
+        self.assert_fails(result, "pass --force")
+        self.assertEqual((self.state / "tokens/personal.age").read_bytes(), token_before)
+        self.assertEqual(self.calls("bws"), [])
+
+    def test_force_replaces_the_token_and_identity(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        self.connect_yubikeys(BACKUP_KEY)
+
+        result = self.onboard("--force")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_onboarded("personal", BACKUP_KEY)
+        token = (self.state / "tokens/personal.age").read_text()
+        self.assertTrue(token.startswith("age1yubikey1qbackuptwo\n"))
+
+
+class OptionTests(OnboardTestCase):
+    def test_onboard_options_belong_to_onboard_only(self):
+        for option in ("--recipient", "--token-stdin", "--force"):
+            with self.subTest(option=option):
+                result = subprocess.run(
+                    [str(KEEL), "plan", option, "age1yubikey1qkeelone"],
+                    env=self.environment, cwd=self.fleet,
+                    capture_output=True, text=True,
+                )
+
+                self.assert_fails(result, f"keel plan doesn't take {option}")
+
+    def test_arguments_after_double_dash_are_refused(self):
+        result = self.onboard("--", "extra")
+
+        self.assert_fails(result, "takes no arguments after --")
+        self.assert_nothing_saved()
+
+
+if __name__ == "__main__":
+    unittest.main()

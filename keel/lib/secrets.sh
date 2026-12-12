@@ -1,0 +1,292 @@
+# shellcheck shell=bash
+# Workstation secrets for keel, sourced by keel/bin/keel: each fleet's
+# Bitwarden Secrets Manager access token, encrypted to a YubiKey with age, and
+# the age-plugin-yubikey identity stub that decrypts it.
+#
+# A token or passphrase must never reach the disk, a command line, or the
+# DEBUG=1 xtrace. Secrets go to child processes over pipes or in their
+# environment, and code that holds one runs with xtrace off. Here-strings are
+# avoided for secrets because Bash may back them with a temporary file.
+
+# keel/bin/keel defines the tool paths, die, and the onboard options that
+# parse_args fills in.
+# shellcheck disable=SC2154
+
+STATE_DIR="${KEEL_STATE_DIR:-$HOME/.local/state/keel}"
+STATE_PASSPHRASE_KEY="tofu_state_passphrase"
+MIN_STATE_PASSPHRASE_LENGTH=16
+
+# Filled in by load_yubikey_identities, one entry per identity on a connected
+# YubiKey: the comment block and AGE-PLUGIN-YUBIKEY line as the plugin printed
+# them, the recipient from that block, and a label for prompts.
+yubikey_identities=()
+yubikey_recipients=()
+yubikey_labels=()
+
+# Filled in by choose_yubikey_identity.
+selected_identity=""
+selected_recipient=""
+
+# Filled in by read_bws_token.
+bws_token=""
+
+# The private directory onboarding encrypts and checks the token in.
+onboard_work_dir=""
+
+fleet_token_file() {
+	printf '%s/tokens/%s.age' "$STATE_DIR" "$1"
+}
+
+fleet_identity_file() {
+	printf '%s/identities/%s.txt' "$STATE_DIR" "$1"
+}
+
+# A fleet's name picks its token and identity files. keel init writes it to
+# terraform.tfvars; a fleet without one there is named after its directory.
+resolve_fleet_name() {
+	local dir="$1"
+	local tfvars="$dir/terraform.tfvars"
+	local assignment='^[[:space:]]*fleet_name[[:space:]]*='
+	local quoted_value='^[[:space:]]*fleet_name[[:space:]]*=[[:space:]]*"([^"]*)"[[:space:]]*$'
+	local name="" line
+
+	if [[ ! -d "$dir" ]]; then
+		die "no fleet directory at $dir"
+	fi
+	if [[ -f "$tfvars" ]]; then
+		while IFS= read -r line || [[ -n "$line" ]]; do
+			if [[ ! "$line" =~ $assignment ]]; then
+				continue
+			fi
+			# Falling back to the directory name here could pick another
+			# fleet's token, so an unreadable assignment is an error.
+			if [[ ! "$line" =~ $quoted_value ]]; then
+				die "can't read fleet_name from $tfvars; set it to a quoted name"
+			fi
+			name="${BASH_REMATCH[1]}"
+			break
+		done <"$tfvars"
+	fi
+	if [[ -z "$name" ]]; then
+		name="$(default_fleet_name "$dir")"
+	fi
+
+	if ! valid_fleet_name "$name"; then
+		die "invalid fleet name '$name'; use lowercase letters, digits, and '-', starting with a letter"
+	fi
+	printf '%s' "$name"
+}
+
+# age-plugin-yubikey --identity prints each identity as a block of comments,
+# one of them "#    Recipient: age1yubikey1...", ending in its
+# AGE-PLUGIN-YUBIKEY-... line. The identity line is a stub naming the YubiKey
+# slot, not key material.
+load_yubikey_identities() {
+	local listing line
+	local block="" recipient="" serial="" name=""
+	local recipient_line='^#[[:space:]]*Recipient:[[:space:]]*(age1yubikey1[0-9a-z]+)'
+	local serial_line='^#[[:space:]]*(Serial:.*)$'
+	local name_line='^#[[:space:]]*Name:[[:space:]]*(.*)$'
+
+	if ! listing="$("$AGE_PLUGIN_YUBIKEY" --identity)"; then
+		die "age-plugin-yubikey --identity failed; is the YubiKey plugged in?"
+	fi
+
+	while IFS= read -r line; do
+		if [[ -z "$line" ]]; then
+			continue
+		fi
+		block+="$line"$'\n'
+		if [[ "$line" =~ $recipient_line ]]; then
+			recipient="${BASH_REMATCH[1]}"
+		elif [[ "$line" =~ $serial_line ]]; then
+			serial="${BASH_REMATCH[1]}"
+		elif [[ "$line" =~ $name_line ]]; then
+			name="${BASH_REMATCH[1]}"
+		elif [[ "$line" == AGE-PLUGIN-YUBIKEY-* ]]; then
+			if [[ -z "$recipient" ]]; then
+				die "age-plugin-yubikey printed an identity without a recipient"
+			fi
+			yubikey_identities+=("$block")
+			yubikey_recipients+=("$recipient")
+			yubikey_labels+=("$name ($serial)")
+			block=""
+			recipient=""
+			serial=""
+			name=""
+		fi
+	done <<<"$listing"
+}
+
+select_yubikey_identity() {
+	local index="$1"
+	selected_identity="${yubikey_identities[$index]}"
+	selected_recipient="${yubikey_recipients[$index]}"
+}
+
+choose_yubikey_identity() {
+	local count="${#yubikey_identities[@]}" index choice
+
+	if ((count == 0)); then
+		die "no age identity on a connected YubiKey; create one with: $AGE_PLUGIN_YUBIKEY --generate --name keel"
+	fi
+
+	if [[ -n "$onboard_recipient" ]]; then
+		for ((index = 0; index < count; index++)); do
+			if [[ "${yubikey_recipients[$index]}" == "$onboard_recipient" ]]; then
+				select_yubikey_identity "$index"
+				return
+			fi
+		done
+		die "no connected YubiKey has the recipient $onboard_recipient"
+	fi
+
+	if ((count == 1)); then
+		select_yubikey_identity 0
+		printf 'keel: using YubiKey identity %s\n' "${yubikey_labels[0]}" >&2
+		return
+	fi
+
+	if [[ ! -t 0 ]]; then
+		die "$count YubiKey identities are connected; pick one with --recipient <age1yubikey1...>"
+	fi
+	printf 'YubiKey identities from age-plugin-yubikey --identity:\n' >&2
+	for ((index = 0; index < count; index++)); do
+		printf '  %d) %s %s\n' "$((index + 1))" "${yubikey_labels[$index]}" \
+			"${yubikey_recipients[$index]}" >&2
+	done
+	while true; do
+		if ! read -r -p "YubiKey identity: " choice; then
+			die "couldn't read the YubiKey identity choice"
+		fi
+		if [[ "$choice" =~ ^[0-9]+$ ]] && ((10#$choice >= 1 && 10#$choice <= count)); then
+			select_yubikey_identity "$((10#$choice - 1))"
+			return
+		fi
+		printf 'keel: choose a number from 1 to %d\n' "$count" >&2
+	done
+}
+
+# Every function that holds a token or passphrase calls this first. xtrace
+# stays off for the rest of the run, so DEBUG=1 never expands a secret.
+hide_secrets_from_xtrace() {
+	{ set +x; } 2>/dev/null
+}
+
+# Reads the token into bws_token. There is deliberately no option that takes
+# the token itself, since a command line shows up in ps and shell history.
+read_bws_token() {
+	local fleet_name="$1"
+	hide_secrets_from_xtrace
+
+	if [[ "$onboard_token_stdin" == true ]]; then
+		IFS= read -r bws_token || true
+	elif [[ -t 0 ]]; then
+		IFS= read -rs -p "Bitwarden Secrets Manager access token for $fleet_name: " bws_token || true
+		printf '\n' >&2
+	else
+		die "no terminal to read the access token from; pipe it in with --token-stdin"
+	fi
+
+	bws_token="${bws_token%$'\r'}"
+	if [[ -z "$bws_token" ]]; then
+		die "the access token is empty"
+	fi
+}
+
+# Prints why bws secret list's JSON doesn't hold a usable state passphrase, or
+# nothing when it does. The passphrase itself never leaves jq.
+state_passphrase_problem() {
+	local secrets_json="$1"
+	hide_secrets_from_xtrace
+
+	# $key and $min are jq variables, bound with --arg and --argjson.
+	# shellcheck disable=SC2016
+	printf '%s' "$secrets_json" | "$JQ" -r \
+		--arg key "$STATE_PASSPHRASE_KEY" \
+		--argjson min "$MIN_STATE_PASSPHRASE_LENGTH" '
+		[.[] | select(.key == $key)]
+		| if length == 0 then "bws lists no secret named \($key)"
+		  elif length > 1 then "bws lists \(length) secrets named \($key); keep one"
+		  elif (.[0].value | if type == "string" then length else 0 end) < $min
+		  then "\($key) is shorter than \($min) characters"
+		  else empty
+		  end'
+}
+
+remove_onboard_work_dir() {
+	if [[ -n "$onboard_work_dir" ]]; then
+		rm -rf -- "$onboard_work_dir"
+	fi
+}
+
+# Encrypts bws_token to the selected YubiKey in a private directory, then
+# proves the YubiKey decrypts it and that Bitwarden hands back a usable state
+# passphrase for it. Leaves token.age and identity.txt in the directory.
+encrypt_and_verify_token() {
+	local work="$1"
+	local decrypted secrets_json problem
+	hide_secrets_from_xtrace
+
+	(umask 077 && printf '%s' "$selected_identity" >"$work/identity.txt")
+
+	if ! printf '%s' "$bws_token" | "$AGE" --encrypt -r "$selected_recipient" -o "$work/token.age"; then
+		die "age couldn't encrypt the token to $selected_recipient"
+	fi
+
+	printf 'keel: touch the YubiKey to check that it decrypts the token\n' >&2
+	if ! decrypted="$("$AGE" --decrypt -i "$work/identity.txt" "$work/token.age")"; then
+		die "the YubiKey couldn't decrypt the token; nothing was saved"
+	fi
+
+	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json)"; then
+		die "bws secret list failed with this token; nothing was saved"
+	fi
+	if ! problem="$(state_passphrase_problem "$secrets_json")"; then
+		die "couldn't read the secrets bws listed; nothing was saved"
+	fi
+	if [[ -n "$problem" ]]; then
+		die "$problem; nothing was saved"
+	fi
+}
+
+# Copies a file next to its target, then renames it into place, so the target
+# is never half written. The directory is made private first.
+install_private_file() {
+	local source="$1" target="$2"
+	local dir staged
+	dir="$(dirname "$target")"
+
+	(umask 077 && mkdir -p "$dir")
+	chmod 700 "$dir"
+	# mktemp creates the staged file with mode 0600, and cp keeps that mode.
+	staged="$(mktemp "$dir/.keel-XXXXXX")"
+	cp "$source" "$staged"
+	mv -f "$staged" "$target"
+}
+
+onboard_fleet() {
+	local fleet_dir="$1"
+	local fleet_name token_file identity_file
+	fleet_name="$(resolve_fleet_name "$fleet_dir")"
+	token_file="$(fleet_token_file "$fleet_name")"
+	identity_file="$(fleet_identity_file "$fleet_name")"
+
+	if [[ -e "$token_file" && "$onboard_force" != true ]]; then
+		die "fleet $fleet_name is already onboarded at $token_file; pass --force to replace it"
+	fi
+
+	load_yubikey_identities
+	choose_yubikey_identity
+	read_bws_token "$fleet_name"
+
+	# mktemp -d makes the directory with mode 0700.
+	onboard_work_dir="$(mktemp -d)"
+	trap remove_onboard_work_dir EXIT
+	encrypt_and_verify_token "$onboard_work_dir"
+
+	# The token file marks a fleet as onboarded, so it goes in last.
+	install_private_file "$onboard_work_dir/identity.txt" "$identity_file"
+	install_private_file "$onboard_work_dir/token.age" "$token_file"
+	printf 'Onboarded fleet %s: %s\n' "$fleet_name" "$token_file"
+}

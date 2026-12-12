@@ -39,6 +39,11 @@ init_root_key_file=""
 init_agent_key_file=""
 init_ref=""
 
+# Filled in by parse_args for onboard.
+onboard_recipient=""
+onboard_token_stdin=false
+onboard_force=false
+
 # Filled in while scaffolding a new fleet.
 init_root_key=""
 init_agent_key=""
@@ -57,6 +62,11 @@ Commands:
                                       new fleet from the pinned template, then
                                       run tofu init. With .tf files, only run
                                       tofu init.
+  onboard [--fleet <dir>] [--recipient <recipient>] [--token-stdin] [--force]
+                                      Save this workstation's Bitwarden Secrets
+                                      Manager access token for the fleet,
+                                      encrypted to a YubiKey, after checking
+                                      it can read tofu_state_passphrase.
   plan [--fleet <dir>] [ssh option] [-- <tofu args>]
                                       Run tofu plan and save it to tfplan.
   apply [--fleet <dir>] [-- <tofu args>]
@@ -87,6 +97,12 @@ Init options for a new fleet:
                        resolved commit, which must be on a remote-tracking
                        branch.
 
+Onboard options:
+  --recipient <r>    YubiKey age recipient (age1yubikey1...) to encrypt to,
+                     when more than one is connected.
+  --token-stdin      Read the access token from stdin instead of prompting.
+  --force            Replace the fleet's saved token.
+
 SSH options for plan (pick at most one; port 22 stays closed without):
   --bootstrap-ssh    Open port 22 to this machine's current public IPv4 address.
   --ssh-cidr <cidr>  Open port 22 to <cidr>.
@@ -96,12 +112,16 @@ Destroy option:
 
 Environment:
   KEEL_TOOLS   Pinned tools (default: ~/.local/state/keel/tools)
+  KEEL_STATE_DIR
+               Saved tokens and YubiKey identities
+               (default: ~/.local/state/keel)
   KEEL_IP_URL  Public IP lookup for --bootstrap-ssh
                (default: https://checkip.amazonaws.com)
   DEBUG=1      Trace every command keel runs.
 
 Examples:
   keel init
+  keel onboard
   keel plan --bootstrap-ssh
   keel apply
   keel ssh personal-1
@@ -228,6 +248,20 @@ parse_args() {
 			require_value "$@"
 			init_ref="$2"
 			shift
+			;;
+		--recipient)
+			require_option_for "$command" "$1" onboard
+			require_value "$@"
+			onboard_recipient="$2"
+			shift
+			;;
+		--token-stdin)
+			require_option_for "$command" "$1" onboard
+			onboard_token_stdin=true
+			;;
+		--force)
+			require_option_for "$command" "$1" onboard
+			onboard_force=true
 			;;
 		-*)
 			usage_error "unknown option for keel $command: $1"
@@ -749,6 +783,15 @@ print_versions() {
 	"$BWS" --version
 }
 
+run_onboard() {
+	parse_args onboard "$@"
+	shift "$parsed_count"
+	if (($# > 0)); then
+		usage_error "keel onboard takes no arguments after --"
+	fi
+	onboard_fleet "$fleet"
+}
+
 main() {
 	if (($# == 0)); then
 		usage >&2
@@ -762,7 +805,7 @@ main() {
 		usage
 		return
 		;;
-	init | plan | apply | destroy | output | ssh | version) ;;
+	init | onboard | plan | apply | destroy | output | ssh | version) ;;
 	*)
 		usage_error "unknown command: $command"
 		;;
@@ -778,8 +821,12 @@ main() {
 	version) print_versions "$@" ;;
 	ssh) ssh_to_node "$@" ;;
 	init) init_fleet "$@" ;;
+	onboard) run_onboard "$@" ;;
 	*) run_tofu "$command" "$@" ;;
 	esac
 }
+
+# shellcheck source=keel/lib/secrets.sh
+source "$(agentfiles_root)/keel/lib/secrets.sh"
 
 main "$@"
