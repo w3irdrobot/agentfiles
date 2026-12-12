@@ -197,8 +197,8 @@ read_bws_token() {
 # Prints why bws secret list's JSON doesn't hold a usable state passphrase, or
 # nothing when it does. The passphrase itself never leaves jq.
 state_passphrase_problem() {
-	local secrets_json="$1"
 	hide_secrets_from_xtrace
+	local secrets_json="$1"
 
 	# $key and $min are jq variables, bound with --arg and --argjson.
 	# shellcheck disable=SC2016
@@ -212,6 +212,100 @@ state_passphrase_problem() {
 		  then "\($key) is shorter than \($min) characters"
 		  else empty
 		  end'
+}
+
+fleet_is_onboarded() {
+	local fleet_name="$1"
+	[[ -f "$(fleet_token_file "$fleet_name")" && -f "$(fleet_identity_file "$fleet_name")" ]]
+}
+
+require_onboarded_fleet() {
+	local fleet_name="$1"
+	if ! fleet_is_onboarded "$fleet_name"; then
+		die "fleet $fleet_name needs onboarding; run keel onboard for this fleet"
+	fi
+}
+
+fleet_has_state() {
+	local state="$1/terraform.tfstate"
+	[[ -e "$state" || -L "$state" ]]
+}
+
+check_not_plaintext_state() {
+	local dir="$1" state="$1/terraform.tfstate"
+	if ! fleet_has_state "$dir"; then
+		return
+	fi
+	if [[ ! -f "$state" ]] || ! "$JQ" -es '
+		length == 1 and (.[0] | type == "object" and (.encrypted_data | type == "string"))
+	' "$state" >/dev/null 2>&1; then
+		die "$state is not encrypted OpenTofu state; plaintext state migration is unsupported"
+	fi
+}
+
+# Print the passphrase as a JSON string so command substitution preserves
+# trailing newlines in its value.
+fetch_state_passphrase() {
+	hide_secrets_from_xtrace
+	local fleet_name="$1"
+	local token_file identity_file decrypted secrets_json problem
+	token_file="$(fleet_token_file "$fleet_name")"
+	identity_file="$(fleet_identity_file "$fleet_name")"
+
+	printf 'keel: touch the YubiKey to decrypt the token for %s\n' "$fleet_name" >&2
+	if ! decrypted="$("$AGE" --decrypt -i "$identity_file" "$token_file")"; then
+		die "the YubiKey couldn't decrypt the token for $fleet_name"
+	fi
+	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json 2>/dev/null)"; then
+		die "bws secret list failed for $fleet_name"
+	fi
+	if ! problem="$(state_passphrase_problem "$secrets_json" 2>/dev/null)"; then
+		die "couldn't read the secrets bws listed for $fleet_name"
+	fi
+	if [[ -n "$problem" ]]; then
+		die "$problem"
+	fi
+
+	# shellcheck disable=SC2016
+	if ! printf '%s' "$secrets_json" | "$JQ" -ec --arg key "$STATE_PASSPHRASE_KEY" \
+		'.[] | select(.key == $key) | .value' 2>/dev/null; then
+		die "couldn't read the state passphrase for $fleet_name"
+	fi
+}
+
+build_tf_encryption() {
+	hide_secrets_from_xtrace
+	local passphrase_json="$1"
+
+	# OpenTofu interprets JSON strings here as HCL templates.
+	# shellcheck disable=SC2016
+	printf '%s' "$passphrase_json" | "$JQ" -nc '
+		(input | gsub("\\$\\{"; "$${") | gsub("%\\{"; "%%{")) as $passphrase
+		| {
+			key_provider: {pbkdf2: {keel: {passphrase: $passphrase}}},
+			method: {aes_gcm: {keel: {keys: "key_provider.pbkdf2.keel"}}},
+			state: {method: "method.aes_gcm.keel", enforced: true},
+			plan: {method: "method.aes_gcm.keel", enforced: true}
+		}' 2>/dev/null
+}
+
+load_tf_encryption() {
+	hide_secrets_from_xtrace
+	local dir="$1" fleet_name="${2:-}"
+	local passphrase_json
+
+	if [[ -z "$fleet_name" ]]; then
+		fleet_name="$(resolve_fleet_name "$dir")"
+	fi
+	require_onboarded_fleet "$fleet_name"
+	check_not_plaintext_state "$dir"
+	unset BWS_ACCESS_TOKEN
+
+	passphrase_json="$(fetch_state_passphrase "$fleet_name")"
+	if ! TF_ENCRYPTION="$(build_tf_encryption "$passphrase_json")"; then
+		die "couldn't build OpenTofu encryption config for $fleet_name"
+	fi
+	export TF_ENCRYPTION
 }
 
 remove_onboard_work_dir() {

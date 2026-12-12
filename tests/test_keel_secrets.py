@@ -1,9 +1,9 @@
-"""keel onboard against stub age, age-plugin-yubikey, and bws, so no YubiKey,
-Bitwarden account, Nix, or network is needed.
+"""Exercise fleet secrets with stub age, age-plugin-yubikey, and bws.
 
 The stub age "encrypts" by base64-encoding the token next to the recipient,
 and decrypts only with the identity stub that belongs to that recipient, so a
 token saved with the wrong identity fails the same way it would for real.
+The OpenTofu round trip uses only a built-in resource and needs no network.
 """
 
 import hashlib
@@ -23,7 +23,19 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
-REAL_JQ = shutil.which("jq")
+
+
+def real_tool(name):
+    tools = os.environ.get("KEEL_TOOLS")
+    if tools:
+        binary = Path(tools) / "bin" / name
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return binary.resolve()
+    return shutil.which(name)
+
+
+REAL_JQ = real_tool("jq")
+REAL_TOFU = real_tool("tofu")
 
 TOKEN = "0.stub-machine-account.token-value:c2VjcmV0"
 PASSPHRASE = "correct horse battery staple"
@@ -44,9 +56,23 @@ def record(**extra):
     with open(scratch / "calls.jsonl", "a") as log:
         log.write(json.dumps(call) + "\\n")
 """
+RECORD_RUNTIME = RECORD_CALL + """\
+encryption = os.environ.get("TF_ENCRYPTION")
+config = json.loads(encryption) if encryption else None
+passphrase_sha256 = None
+if config is not None:
+    key = config["key_provider"]["pbkdf2"]["keel"]
+    passphrase_sha256 = hashlib.sha256(key.pop("passphrase").encode()).hexdigest()
+record(config=config, passphrase_sha256=passphrase_sha256,
+       has_encryption="TF_ENCRYPTION" in os.environ,
+       has_bws_token="BWS_ACCESS_TOKEN" in os.environ)
+"""
 STUBS = {
-    "tofu": RECORD_CALL + "record()\n",
-    "jq": RECORD_CALL + "record()\n",
+    "tofu": RECORD_RUNTIME + textwrap.dedent("""\
+        if sys.argv[2:] == ["output", "-json", "nodes"]:
+            print(json.dumps({"personal-1": {"public_ip": "192.0.2.5", "exec_user": "agent"}}))
+        """),
+    "ssh": RECORD_RUNTIME,
     "age-plugin-yubikey": RECORD_CALL + textwrap.dedent("""\
         record()
         listing = scratch / "yubikeys.txt"
@@ -115,7 +141,7 @@ class OnboardTestCase(unittest.TestCase):
         self.scratch = Path(temp.name)
         self.tools = self.scratch / "tools"
         (self.tools / "bin").mkdir(parents=True)
-        for name in ("tofu", "age", "age-plugin-yubikey", "bws"):
+        for name in ("tofu", "age", "age-plugin-yubikey", "bws", "ssh"):
             self.write_stub(name)
         # The passphrase check is jq logic worth running for real.
         (self.tools / "bin/jq").symlink_to(REAL_JQ)
@@ -156,6 +182,12 @@ class OnboardTestCase(unittest.TestCase):
             [str(KEEL), "onboard", "--token-stdin", *args],
             env=self.environment, cwd=self.fleet, input=token + "\n",
             capture_output=True, text=True,
+        )
+
+    def keel(self, *args):
+        return subprocess.run(
+            [str(KEEL), *args], env=self.environment, cwd=self.fleet,
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
 
     def onboard_on_terminal(self, *args, replies):
@@ -529,6 +561,171 @@ class OptionTests(OnboardTestCase):
 
         self.assert_fails(result, "takes no arguments after --")
         self.assert_nothing_saved()
+
+
+class FleetEncryptionTests(OnboardTestCase):
+    def onboard_for_run(self):
+        onboard = self.onboard()
+        self.assertEqual(onboard.returncode, 0, onboard.stderr)
+        (self.scratch / "calls.jsonl").unlink()
+
+    def test_state_commands_require_both_onboarding_files(self):
+        cases = (("plan",), ("apply",), ("destroy",), ("output",), ("ssh", "personal-1"))
+        for args in cases:
+            with self.subTest(args=args):
+                self.assert_fails(self.keel(*args), "run keel onboard")
+
+        self.onboard_for_run()
+        (self.state / "identities/personal.txt").unlink()
+        self.assert_fails(self.keel("plan"), "run keel onboard")
+        self.assertEqual(self.calls("age"), [])
+        self.assertEqual(self.calls("tofu"), [])
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_init_requires_onboarding_when_state_exists_without_tf_files(self):
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+
+        self.assert_fails(self.keel("init"), "run keel onboard")
+        self.assertEqual(self.calls("tofu"), [])
+        self.assertFalse((self.fleet / "main.tf").exists())
+
+    def test_init_without_state_or_onboarding_runs_without_encryption(self):
+        (self.fleet / "main.tf").touch()
+        self.environment["BWS_ACCESS_TOKEN"] = "ambient fixture"
+        self.environment["TF_ENCRYPTION"] = "ambient fixture"
+
+        result = self.keel("init")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (tofu,) = self.calls("tofu")
+        self.assertFalse(tofu["has_encryption"])
+        self.assertFalse(tofu["has_bws_token"])
+        self.assertEqual(self.calls("age"), [])
+
+    def test_plaintext_state_is_refused_before_decrypting_the_token(self):
+        self.onboard_for_run()
+        (self.fleet / "main.tf").touch()
+        (self.fleet / "terraform.tfstate").write_text('{"version":4,"resources":[]}')
+
+        for args in (("plan",), ("init",), ("ssh", "personal-1")):
+            with self.subTest(args=args):
+                self.assert_fails(self.keel(*args), "plaintext state migration is unsupported")
+
+        self.assertEqual(self.calls("age"), [])
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_runtime_refuses_a_passphrase_that_changed_after_onboarding(self):
+        self.onboard_for_run()
+        self.set_bws_secrets(secret(PASSPHRASE_KEY, "too short"))
+
+        self.assert_fails(self.keel("plan"), "shorter than 16 characters")
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_state_commands_pass_enforced_encryption_only_to_tofu(self):
+        self.onboard_for_run()
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+        (self.fleet / "tfplan").touch()
+        self.environment["BWS_ACCESS_TOKEN"] = "ambient fixture"
+
+        cases = (
+            ("init",), ("plan",), ("apply",), ("destroy",),
+            ("output",), ("ssh", "personal-1"),
+        )
+        for args in cases:
+            with self.subTest(args=args):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel(*args)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                (tofu,) = self.calls("tofu")
+                self.assert_encryption(tofu)
+                if args[0] == "ssh":
+                    (ssh,) = self.calls("ssh")
+                    self.assertFalse(ssh["has_encryption"])
+                    self.assertFalse(ssh["has_bws_token"])
+
+    def assert_encryption(self, tofu):
+        self.assertTrue(tofu["has_encryption"])
+        self.assertFalse(tofu["has_bws_token"])
+        self.assertEqual(
+            tofu["config"],
+            {
+                "key_provider": {"pbkdf2": {"keel": {}}},
+                "method": {"aes_gcm": {"keel": {"keys": "key_provider.pbkdf2.keel"}}},
+                "state": {"method": "method.aes_gcm.keel", "enforced": True},
+                "plan": {"method": "method.aes_gcm.keel", "enforced": True},
+            },
+        )
+        self.assertEqual(
+            tofu["passphrase_sha256"], hashlib.sha256(PASSPHRASE.encode()).hexdigest()
+        )
+
+    def test_debug_trace_never_prints_runtime_secrets(self):
+        self.onboard_for_run()
+        (self.fleet / "tfplan").touch()
+        self.environment["DEBUG"] = "1"
+
+        for args in (("plan",), ("apply",), ("ssh", "personal-1")):
+            with self.subTest(args=args):
+                result = self.keel(*args)
+
+                self.assertEqual(result.returncode, 0)
+                self.assertIn("+ ", result.stderr)
+                transcript = result.stdout + result.stderr
+                for label, value in (
+                    ("token", TOKEN), ("passphrase", PASSPHRASE),
+                    ("encryption config", '"key_provider"'),
+                ):
+                    self.assertFalse(value in transcript, f"debug leaked the {label}")
+
+
+@unittest.skipUnless(REAL_TOFU, "encrypted round trip needs a real OpenTofu")
+class OpenTofuEncryptionTests(OnboardTestCase):
+    def test_open_tofu_round_trip_encrypts_state_and_saved_plan(self):
+        tofu = self.tools / "bin/tofu"
+        tofu.unlink()
+        tofu.symlink_to(REAL_TOFU)
+        (self.fleet / "terraform.tfvars").unlink()
+        (self.fleet / "main.tf").write_text(textwrap.dedent("""\
+            resource "terraform_data" "local" {
+              input = "round-trip"
+            }
+
+            output "value" {
+              value = terraform_data.local.output
+            }
+            """))
+        self.set_bws_secrets(secret(PASSPHRASE_KEY, r'fixture " \ ${interp} %{dir}'))
+
+        initialized = self.keel("init", "--", "-input=false")
+        self.assertEqual(initialized.returncode, 0, initialized.stderr)
+        onboarded = self.onboard()
+        self.assertEqual(onboarded.returncode, 0, onboarded.stderr)
+
+        for command in ("plan", "apply"):
+            result = self.keel(command, "--", "-input=false")
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        output = self.keel("output", "--", "-json", "value")
+        self.assertEqual(output.returncode, 0, output.stderr)
+        self.assertEqual(json.loads(output.stdout), "round-trip")
+
+        for filename, bare_args in (
+            ("terraform.tfstate", ["output", "-json", "value"]),
+            ("tfplan", ["show", "-json", "tfplan"]),
+        ):
+            with self.subTest(filename=filename):
+                envelope = json.loads((self.fleet / filename).read_bytes())
+                self.assertIsInstance(envelope["encrypted_data"], str)
+                self.assertTrue(envelope["encrypted_data"])
+
+                bare = subprocess.run(
+                    [str(REAL_TOFU), *bare_args], env=self.environment, cwd=self.fleet,
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
+                )
+                self.assertNotEqual(bare.returncode, 0)
+                self.assertIn("encrypted", bare.stderr.lower())
 
 
 if __name__ == "__main__":

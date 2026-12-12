@@ -13,6 +13,9 @@ if [[ "${DEBUG:-0}" == "1" ]]; then
 	set -x
 fi
 
+# Fleet credentials come from onboarding, never from Keel's caller.
+unset BWS_ACCESS_TOKEN TF_ENCRYPTION
+
 TOOLS="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
 TOFU="$TOOLS/bin/tofu"
 JQ="$TOOLS/bin/jq"
@@ -586,7 +589,7 @@ write_gitignore() {
 	if [[ -e "$gitignore" && ! -f "$gitignore" ]]; then
 		die "refusing to use $gitignore: not a regular file"
 	fi
-	for line in .terraform/ tfplan; do
+	for line in .terraform/ tfplan terraform.tfstate.backup; do
 		if [[ -f "$gitignore" ]] && grep -Fqx -- "$line" "$gitignore"; then
 			continue
 		fi
@@ -619,20 +622,28 @@ init_fleet() {
 	parse_args init "$@"
 	shift "$parsed_count"
 
-	if fleet_has_tf_files "$fleet"; then
+	local fleet_name checkout scaffolded=false
+	if fleet_has_tf_files "$fleet" || fleet_has_state "$fleet"; then
 		if init_scaffolding_requested; then
-			usage_error "keel init scaffolding flags need a directory without .tf files"
+			usage_error "keel init scaffolding flags need a directory without .tf files or state"
 		fi
-		exec "$TOFU" "-chdir=$fleet" init "$@"
+		fleet_name="$(resolve_fleet_name "$fleet")"
+	else
+		checkout="$(agentfiles_root)"
+		collect_init_values
+		init_ref="$(resolve_init_ref "$checkout")"
+		require_pushed_ref "$checkout" "$init_ref"
+		ensure_scaffold_targets
+		write_scaffold "$checkout/keel/templates/aws-fleet"
+		fleet_name="$init_name"
+		scaffolded=true
 	fi
 
-	local checkout
-	checkout="$(agentfiles_root)"
-	collect_init_values
-	init_ref="$(resolve_init_ref "$checkout")"
-	require_pushed_ref "$checkout" "$init_ref"
-	ensure_scaffold_targets
-	write_scaffold "$checkout/keel/templates/aws-fleet"
+	if fleet_has_state "$fleet" || fleet_is_onboarded "$fleet_name"; then
+		load_tf_encryption "$fleet" "$fleet_name"
+	elif [[ "$scaffolded" == true ]]; then
+		printf 'keel: run keel onboard before keel plan\n' >&2
+	fi
 
 	exec "$TOFU" "-chdir=$fleet" init "$@"
 }
@@ -645,10 +656,15 @@ require_saved_plan() {
 }
 
 run_tofu() {
-	local command="$1"
+	local command="$1" fleet_name=""
 	shift
 	parse_args "$command" "$@"
 	shift "$parsed_count"
+	if [[ "$bootstrap_ssh" == true ]]; then
+		# Refuse an un-onboarded fleet before looking up the public IP.
+		fleet_name="$(resolve_fleet_name "$fleet")"
+		require_onboarded_fleet "$fleet_name"
+	fi
 	export_bootstrap_cidr
 
 	case "$command" in
@@ -656,7 +672,6 @@ run_tofu() {
 		set -- -out=tfplan "$@"
 		;;
 	apply)
-		require_saved_plan
 		set -- "$@" tfplan
 		;;
 	destroy)
@@ -666,6 +681,10 @@ run_tofu() {
 		;;
 	esac
 
+	load_tf_encryption "$fleet" "$fleet_name"
+	if [[ "$command" == apply ]]; then
+		require_saved_plan
+	fi
 	exec "$TOFU" "-chdir=$fleet" "$command" "$@"
 }
 
@@ -721,9 +740,11 @@ ssh_to_node() {
 	shift "$parsed_count"
 
 	local nodes has_node public_ip user
+	load_tf_encryption "$fleet"
 	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
 		die "couldn't read the nodes output from $fleet"
 	fi
+	unset TF_ENCRYPTION
 	# $node is a jq variable, bound with --arg.
 	# shellcheck disable=SC2016
 	has_node="$("$JQ" --arg node "$node" 'has($node)' <<<"$nodes")"
