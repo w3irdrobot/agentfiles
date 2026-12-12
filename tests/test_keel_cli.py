@@ -1,4 +1,5 @@
-"""keel's subcommands against stub tofu, curl, ssh, and jq, so no Nix or network is needed.
+"""keel's subcommands against stub tofu, curl, ssh, jq, age, age-plugin-yubikey,
+and bws, so no Nix or network is needed.
 
 The ssh lookups need a real jq to read the nodes JSON, and the init tests
 check key files with a real ssh-keygen; those tests skip when the tool is
@@ -31,7 +32,8 @@ import json, os, sys
 from pathlib import Path
 scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
 call = {"command": Path(sys.argv[0]).name, "args": sys.argv[1:],
-        "bootstrap_ssh_cidr": os.environ.get("TF_VAR_bootstrap_ssh_cidr")}
+        "bootstrap_ssh_cidr": os.environ.get("TF_VAR_bootstrap_ssh_cidr"),
+        "has_encryption": "TF_ENCRYPTION" in os.environ}
 with open(scratch / "calls.jsonl", "a") as log:
     log.write(json.dumps(call) + "\\n")
 """
@@ -45,7 +47,31 @@ STUBS = {
                 sys.exit("No outputs found")
             print(nodes.read_text())
         """),
-    "jq": RECORD_CALL + 'print("jq-0.0-stub")\n',
+    # The secrets tests exercise jq's actual validation and encryption config.
+    "jq": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("jq-0.0-stub")
+        else:
+            sys.stdin.read()
+            if sys.argv[1] == "-ec":
+                print(json.dumps("fixture state passphrase"))
+            elif sys.argv[1] == "-nc":
+                print("{}")
+        """),
+    "age": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("age-0.0-stub")
+        elif sys.argv[1] == "--decrypt":
+            print("fixture token")
+        """),
+    "age-plugin-yubikey": RECORD_CALL + 'print("age-plugin-yubikey-0.0-stub")\n',
+    "bws": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("bws-0.0-stub")
+        else:
+            print(json.dumps([{"key": "tofu_state_passphrase",
+                               "value": "fixture state passphrase"}]))
+        """),
     "curl": RECORD_CALL + textwrap.dedent("""\
         response = scratch / "ip.txt"
         if not response.exists():
@@ -67,7 +93,7 @@ NODES = {
     "no-user": {"public_ip": "198.51.100.11"},
 }
 
-COMMANDS = ("init", "plan", "apply", "destroy", "output", "ssh", "version")
+COMMANDS = ("init", "onboard", "plan", "apply", "destroy", "output", "ssh", "version")
 
 TEMPLATE_FLEET = ROOT / "keel/templates/aws-fleet"
 # The per-node fields keel ssh reads now and Ansible inventory will read later.
@@ -85,13 +111,17 @@ class KeelTestCase(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.scratch = Path(temp.name)
+        self.scratch = Path(temp.name) / "personal"
+        self.scratch.mkdir()
         self.tools = self.scratch / "tools"
         bin_dir = self.scratch / "bin"
         (self.tools / "bin").mkdir(parents=True)
         bin_dir.mkdir()
         self.write_stub(self.tools / "bin/tofu", "tofu")
         self.write_stub(self.tools / "bin/jq", "jq")
+        self.write_stub(self.tools / "bin/age", "age")
+        self.write_stub(self.tools / "bin/age-plugin-yubikey", "age-plugin-yubikey")
+        self.write_stub(self.tools / "bin/bws", "bws")
         self.write_stub(bin_dir / "curl", "curl")
         self.write_stub(bin_dir / "ssh", "ssh")
         self.write_stub(bin_dir / "ssh-add", "ssh-add")
@@ -106,6 +136,14 @@ class KeelTestCase(unittest.TestCase):
             "KEEL_IP_URL": IP_URL,
             "KEEL_TEST_SCRATCH": str(self.scratch),
         }
+        self.state = self.scratch / ".local/state/keel"
+        self.onboard_stub_fleet("personal")
+
+    def onboard_stub_fleet(self, name):
+        for file in (self.state / f"tokens/{name}.age",
+                     self.state / f"identities/{name}.txt"):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture")
 
     def write_stub(self, path, name):
         path.write_text(f"#!{sys.executable}\n" + STUBS[name])
@@ -226,18 +264,31 @@ class ToolsTests(KeelTestCase):
         self.assert_fails(result, f"tools missing at {self.tools}")
         self.assertIn(f"nix build {ROOT}#keel-tools --out-link {self.tools}", result.stderr)
 
-    def test_a_missing_jq_alone_counts_as_missing_tools(self):
-        (self.tools / "bin/jq").unlink()
+    def test_a_missing_binary_alone_counts_as_missing_tools(self):
+        for name in ("tofu", "jq", "age", "age-plugin-yubikey", "bws"):
+            with self.subTest(binary=name):
+                (self.tools / f"bin/{name}").unlink()
 
-        result = self.keel("version")
+                result = self.keel("version")
 
-        self.assert_fails(result, "tools missing")
+                self.assert_fails(result, "tools missing")
+                self.assertIn(
+                    f"nix build {ROOT}#keel-tools --out-link {self.tools}",
+                    result.stderr,
+                )
+                self.write_stub(self.tools / f"bin/{name}", name)
 
-    def test_version_prints_the_pinned_tofu_and_jq(self):
+    def test_version_prints_every_pinned_tools_version(self):
         result = self.keel("version")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.splitlines(), ["OpenTofu v0.0.0-stub", "jq-0.0-stub"])
+        self.assertEqual(result.stdout.splitlines(), [
+            "OpenTofu v0.0.0-stub",
+            "jq-0.0-stub",
+            "age-0.0-stub",
+            "age-plugin-yubikey-0.0-stub",
+            "bws-0.0-stub",
+        ])
 
 
 class TofuCommandTests(KeelTestCase):
@@ -386,6 +437,7 @@ class InitScaffoldTests(KeelTestCase):
     def setUp(self):
         super().setUp()
         (self.scratch / "main.tf").unlink()
+        shutil.rmtree(self.state)
         self.generate_keypair("r", "root@example")
         self.generate_keypair("a", "agent@example")
         self.root_key = (self.scratch / "r.pub").read_text().strip()
@@ -393,6 +445,7 @@ class InitScaffoldTests(KeelTestCase):
         self.checkout = self.scratch / "checkout"
         (self.checkout / "keel/bin").mkdir(parents=True)
         shutil.copy2(KEEL, self.checkout / "keel/bin/keel")
+        shutil.copytree(ROOT / "keel/lib", self.checkout / "keel/lib")
         shutil.copytree(TEMPLATE_FLEET, self.checkout / "keel/templates/aws-fleet")
         self.git("init", "-q")
         self.commit_all("template")
@@ -486,9 +539,20 @@ class InitScaffoldTests(KeelTestCase):
         )
         self.assertEqual(
             (self.scratch / ".gitignore").read_text(),
-            ".terraform/\ntfplan\n",
+            ".terraform/\ntfplan\nterraform.tfstate.backup\n",
         )
         self.assertEqual(self.only_call("tofu")["args"], ["-chdir=.", "init"])
+        self.assertFalse(self.only_call("tofu")["has_encryption"])
+        self.assertIn("run keel onboard before keel plan", result.stderr)
+
+    def test_scaffolding_loads_encryption_for_an_already_onboarded_fleet(self):
+        self.onboard_stub_fleet("personal")
+
+        result = self.keel(*self.init_args())
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.only_call("tofu")["has_encryption"])
+        self.assertNotIn("run keel onboard before keel plan", result.stderr)
 
     def test_region_and_instance_type_flags_reach_tfvars(self):
         result = self.keel(
@@ -701,7 +765,9 @@ class InitScaffoldTests(KeelTestCase):
         result = self.keel(*self.init_args())
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(gitignore.read_text(), ".terraform/\ncustom\ntfplan\n")
+        self.assertEqual(
+            gitignore.read_text(), ".terraform/\ncustom\ntfplan\nterraform.tfstate.backup\n"
+        )
 
     def test_existing_gitignore_without_a_trailing_newline_is_kept_intact(self):
         gitignore = self.scratch / ".gitignore"
@@ -710,7 +776,7 @@ class InitScaffoldTests(KeelTestCase):
         result = self.keel(*self.init_args())
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(gitignore.read_text(), "tfplan\n.terraform/\n")
+        self.assertEqual(gitignore.read_text(), "tfplan\n.terraform/\nterraform.tfstate.backup\n")
 
     def test_bad_fleet_names_are_rejected(self):
         for name in ("Personal", "1abc"):
@@ -771,6 +837,15 @@ class InitScaffoldTests(KeelTestCase):
 
 
 class BootstrapSshTests(KeelTestCase):
+    def test_unonboarded_plan_fails_before_looking_up_the_public_ip(self):
+        shutil.rmtree(self.state)
+
+        result = self.keel("plan", "--bootstrap-ssh")
+
+        self.assert_fails(result, "run keel onboard")
+        self.assertEqual(self.calls("curl"), [])
+        self.assertEqual(self.calls("tofu"), [])
+
     def test_bootstrap_ssh_opens_port_22_to_this_machines_ip(self):
         (self.scratch / "ip.txt").write_text(" 203.0.113.7\r\n")
 
@@ -970,6 +1045,7 @@ class SshTests(KeelTestCase):
         fleet = self.scratch / "my fleet"
         self.write_key("my fleet/keys/agent/second key.pub")
         self.write_key("my fleet/keys/agent/first key.pub")
+        (fleet / "terraform.tfvars").write_text('fleet_name = "personal"\n')
 
         result = self.keel("ssh", "builder-1", "--fleet", f"{fleet}/")
 
@@ -1002,6 +1078,8 @@ class SshTests(KeelTestCase):
         )
 
     def test_fleet_option_points_ssh_at_another_directory(self):
+        (self.scratch / "fleets/personal").mkdir(parents=True)
+
         result = self.keel("ssh", "builder-1", "--fleet", "fleets/personal")
 
         self.assertEqual(result.returncode, 0, result.stderr)

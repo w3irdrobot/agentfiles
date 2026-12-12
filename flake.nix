@@ -11,7 +11,15 @@
         "aarch64-linux"
         "aarch64-darwin"
       ];
-      forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f nixpkgs.legacyPackages.${system});
+      forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f (pkgsFor system));
+
+      # bws carries Bitwarden's unfree license; allow just it through.
+      pkgsFor =
+        system:
+        import nixpkgs {
+          inherit system;
+          config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "bws";
+        };
 
       # Use upstream's patched release until nixpkgs ships the fix for CVE-2026-145650.
       capstanPnpm =
@@ -76,6 +84,9 @@
           paths = [
             pkgs.opentofu
             pkgs.jq
+            pkgs.age
+            pkgs.age-plugin-yubikey
+            pkgs.bws
           ];
         };
     in

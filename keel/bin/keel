@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# keel: create, reach, and destroy Keel nodes with the OpenTofu and jq pinned in
-# the agentfiles flake. Fleet commands work on the current directory unless
-# --fleet names another OpenTofu root in the private fleet repository.
+# keel: create, reach, and destroy Keel nodes with the OpenTofu, jq, age,
+# age-plugin-yubikey, and bws pinned in the agentfiles flake. Fleet commands
+# work on the current directory unless --fleet names another OpenTofu root in
+# the private fleet repository.
 set -euo pipefail
 
 # macOS still ships Bash 3.2, which treats "${array[@]}" on an empty array as
@@ -12,9 +13,15 @@ if [[ "${DEBUG:-0}" == "1" ]]; then
 	set -x
 fi
 
+# Fleet credentials come from onboarding, never from Keel's caller.
+unset BWS_ACCESS_TOKEN TF_ENCRYPTION
+
 TOOLS="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
 TOFU="$TOOLS/bin/tofu"
 JQ="$TOOLS/bin/jq"
+AGE="$TOOLS/bin/age"
+AGE_PLUGIN_YUBIKEY="$TOOLS/bin/age-plugin-yubikey"
+BWS="$TOOLS/bin/bws"
 IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
 
 # Filled in by parse_args.
@@ -35,6 +42,11 @@ init_root_key_file=""
 init_agent_key_file=""
 init_ref=""
 
+# Filled in by parse_args for onboard.
+onboard_recipient=""
+onboard_token_stdin=false
+onboard_force=false
+
 # Filled in while scaffolding a new fleet.
 init_root_key=""
 init_agent_key=""
@@ -53,6 +65,11 @@ Commands:
                                       new fleet from the pinned template, then
                                       run tofu init. With .tf files, only run
                                       tofu init.
+  onboard [--fleet <dir>] [--recipient <recipient>] [--token-stdin] [--force]
+                                      Save this workstation's Bitwarden Secrets
+                                      Manager access token for the fleet,
+                                      encrypted to a YubiKey, after checking
+                                      it can read tofu_state_passphrase.
   plan [--fleet <dir>] [ssh option] [-- <tofu args>]
                                       Run tofu plan and save it to tfplan.
   apply [--fleet <dir>] [-- <tofu args>]
@@ -64,7 +81,7 @@ Commands:
   ssh [--fleet <dir>] <node> [--user <user>] [-- <ssh args>]
                                       SSH to a node's public IP as its
                                       execution user, or as --user.
-  version                             Print the pinned tofu and jq versions.
+  version                             Print the pinned tool versions.
   help, --help, -h                    Show this help.
 
 Fleet option for fleet commands:
@@ -83,6 +100,12 @@ Init options for a new fleet:
                        resolved commit, which must be on a remote-tracking
                        branch.
 
+Onboard options:
+  --recipient <r>    YubiKey age recipient (age1yubikey1...) to encrypt to,
+                     when more than one is connected.
+  --token-stdin      Read the access token from stdin instead of prompting.
+  --force            Replace the fleet's saved token.
+
 SSH options for plan (pick at most one; port 22 stays closed without):
   --bootstrap-ssh    Open port 22 to this machine's current public IPv4 address.
   --ssh-cidr <cidr>  Open port 22 to <cidr>.
@@ -92,12 +115,16 @@ Destroy option:
 
 Environment:
   KEEL_TOOLS   Pinned tools (default: ~/.local/state/keel/tools)
+  KEEL_STATE_DIR
+               Saved tokens and YubiKey identities
+               (default: ~/.local/state/keel)
   KEEL_IP_URL  Public IP lookup for --bootstrap-ssh
                (default: https://checkip.amazonaws.com)
   DEBUG=1      Trace every command keel runs.
 
 Examples:
   keel init
+  keel onboard
   keel plan --bootstrap-ssh
   keel apply
   keel ssh personal-1
@@ -132,7 +159,10 @@ agentfiles_root() {
 }
 
 require_tools() {
-	if [[ -x "$TOFU" && -x "$JQ" ]]; then
+	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" ]]; then
+		# age finds the age-plugin-yubikey binary by searching PATH, so the
+		# pinned plugin has to come first once the tools are verified.
+		export PATH="$TOOLS/bin:$PATH"
 		return
 	fi
 	printf 'keel: tools missing at %s; build them with:\n' "$TOOLS" >&2
@@ -221,6 +251,20 @@ parse_args() {
 			require_value "$@"
 			init_ref="$2"
 			shift
+			;;
+		--recipient)
+			require_option_for "$command" "$1" onboard
+			require_value "$@"
+			onboard_recipient="$2"
+			shift
+			;;
+		--token-stdin)
+			require_option_for "$command" "$1" onboard
+			onboard_token_stdin=true
+			;;
+		--force)
+			require_option_for "$command" "$1" onboard
+			onboard_force=true
 			;;
 		-*)
 			usage_error "unknown option for keel $command: $1"
@@ -545,7 +589,7 @@ write_gitignore() {
 	if [[ -e "$gitignore" && ! -f "$gitignore" ]]; then
 		die "refusing to use $gitignore: not a regular file"
 	fi
-	for line in .terraform/ tfplan; do
+	for line in .terraform/ tfplan terraform.tfstate.backup; do
 		if [[ -f "$gitignore" ]] && grep -Fqx -- "$line" "$gitignore"; then
 			continue
 		fi
@@ -578,20 +622,28 @@ init_fleet() {
 	parse_args init "$@"
 	shift "$parsed_count"
 
-	if fleet_has_tf_files "$fleet"; then
+	local fleet_name checkout scaffolded=false
+	if fleet_has_tf_files "$fleet" || fleet_has_state "$fleet"; then
 		if init_scaffolding_requested; then
-			usage_error "keel init scaffolding flags need a directory without .tf files"
+			usage_error "keel init scaffolding flags need a directory without .tf files or state"
 		fi
-		exec "$TOFU" "-chdir=$fleet" init "$@"
+		fleet_name="$(resolve_fleet_name "$fleet")"
+	else
+		checkout="$(agentfiles_root)"
+		collect_init_values
+		init_ref="$(resolve_init_ref "$checkout")"
+		require_pushed_ref "$checkout" "$init_ref"
+		ensure_scaffold_targets
+		write_scaffold "$checkout/keel/templates/aws-fleet"
+		fleet_name="$init_name"
+		scaffolded=true
 	fi
 
-	local checkout
-	checkout="$(agentfiles_root)"
-	collect_init_values
-	init_ref="$(resolve_init_ref "$checkout")"
-	require_pushed_ref "$checkout" "$init_ref"
-	ensure_scaffold_targets
-	write_scaffold "$checkout/keel/templates/aws-fleet"
+	if fleet_has_state "$fleet" || fleet_is_onboarded "$fleet_name"; then
+		load_tf_encryption "$fleet" "$fleet_name"
+	elif [[ "$scaffolded" == true ]]; then
+		printf 'keel: run keel onboard before keel plan\n' >&2
+	fi
 
 	exec "$TOFU" "-chdir=$fleet" init "$@"
 }
@@ -604,10 +656,15 @@ require_saved_plan() {
 }
 
 run_tofu() {
-	local command="$1"
+	local command="$1" fleet_name=""
 	shift
 	parse_args "$command" "$@"
 	shift "$parsed_count"
+	if [[ "$bootstrap_ssh" == true ]]; then
+		# Refuse an un-onboarded fleet before looking up the public IP.
+		fleet_name="$(resolve_fleet_name "$fleet")"
+		require_onboarded_fleet "$fleet_name"
+	fi
 	export_bootstrap_cidr
 
 	case "$command" in
@@ -615,7 +672,6 @@ run_tofu() {
 		set -- -out=tfplan "$@"
 		;;
 	apply)
-		require_saved_plan
 		set -- "$@" tfplan
 		;;
 	destroy)
@@ -625,6 +681,10 @@ run_tofu() {
 		;;
 	esac
 
+	load_tf_encryption "$fleet" "$fleet_name"
+	if [[ "$command" == apply ]]; then
+		require_saved_plan
+	fi
 	exec "$TOFU" "-chdir=$fleet" "$command" "$@"
 }
 
@@ -680,9 +740,11 @@ ssh_to_node() {
 	shift "$parsed_count"
 
 	local nodes has_node public_ip user
+	load_tf_encryption "$fleet"
 	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
 		die "couldn't read the nodes output from $fleet"
 	fi
+	unset TF_ENCRYPTION
 	# $node is a jq variable, bound with --arg.
 	# shellcheck disable=SC2016
 	has_node="$("$JQ" --arg node "$node" 'has($node)' <<<"$nodes")"
@@ -737,6 +799,18 @@ print_versions() {
 	fi
 	"$TOFU" version
 	"$JQ" --version
+	"$AGE" --version
+	"$AGE_PLUGIN_YUBIKEY" --version
+	"$BWS" --version
+}
+
+run_onboard() {
+	parse_args onboard "$@"
+	shift "$parsed_count"
+	if (($# > 0)); then
+		usage_error "keel onboard takes no arguments after --"
+	fi
+	onboard_fleet "$fleet"
 }
 
 main() {
@@ -752,7 +826,7 @@ main() {
 		usage
 		return
 		;;
-	init | plan | apply | destroy | output | ssh | version) ;;
+	init | onboard | plan | apply | destroy | output | ssh | version) ;;
 	*)
 		usage_error "unknown command: $command"
 		;;
@@ -768,8 +842,12 @@ main() {
 	version) print_versions "$@" ;;
 	ssh) ssh_to_node "$@" ;;
 	init) init_fleet "$@" ;;
+	onboard) run_onboard "$@" ;;
 	*) run_tofu "$command" "$@" ;;
 	esac
 }
+
+# shellcheck source=keel/lib/secrets.sh
+source "$(agentfiles_root)/keel/lib/secrets.sh"
 
 main "$@"
