@@ -326,3 +326,130 @@ variable would complicate the CLI for a case that doesn't arise in that flow.
 
 **Tradeoff:** If I export `TF_VAR_bootstrap_ssh_cidr` by hand, a later
 `keel apply` without flags keeps port 22 open to that CIDR.
+
+## D-023 — Commands work on the current directory
+
+Accepted: 2026-12-11
+
+**Choice:** Every `keel` subcommand works on the current directory as the
+fleet. `--fleet <dir>` points it at another one. The positional fleet argument
+from `keel-aws` goes away: `keel ssh personal-1`, not
+`keel ssh fleets/personal personal-1`.
+
+**Why:** I work from inside a fleet directory, and typing its path on every
+command added nothing.
+
+**Tradeoff:** Running `keel` from the wrong directory acts on the wrong fleet,
+or fails because there's no fleet there.
+
+## D-024 — `keel init` writes new fleets, pinned to a pushed commit
+
+Accepted: 2026-12-11
+
+**Choice:** In a directory with no `.tf` files, `keel init` writes a fleet from
+`keel/templates/aws-fleet/`, asking for anything I don't pass as a flag. Module
+sources are `git::https://github.com/w3irdrobot/agentfiles.git//...?ref=<commit>`,
+with the commit taken from my agentfiles checkout's `HEAD` (or `--ref`). It
+refuses a commit no remote-tracking branch contains. Each module line keeps its
+own commit. The template replaces `keel/examples/aws-fleet/`.
+
+**Why:** Copying an example and rewriting its paths was steps I won't
+remember, and the obvious rewrite put my home directory into a committed file.
+A Git source names the exact module code with nothing machine-specific in it.
+Agentfiles stays at that GitHub URL for now. Separate commits per module let me
+test one module change without moving the other.
+
+**Tradeoff:** The checkout must be pushed before `keel init`, and trying an
+unpushed module change means editing a `source` line by hand.
+
+**Amended 2026-12-12 (keel-ux build):** `--ref` takes any Git revision, and
+`keel init` resolves it to the full commit hash before checking and writing it.
+The first final review found `--ref HEAD` written as-is, which OpenTofu
+resolved against the remote's default branch instead of the commit Keel
+checked.
+
+## D-025 — Login keys are public-key files in the fleet
+
+Accepted: 2026-12-11
+
+**Choice:** A fleet holds `keys/root/*.pub` and `keys/agent/*.pub`. Every
+`.pub` in a folder is authorized for that login, read in sorted order. Files
+are named `<person>.pub` (lowercase letters, digits, `-`). `keel init` writes my
+own keys there from my SSH agent. `keel ssh` offers the keys from the folder
+matching the login with `-o IdentitiesOnly=yes` and one `-i` per file.
+
+**Why:** My private keys live in a Bitwarden SSH agent. `keel ssh` used to run
+a bare `ssh user@ip`, so my SSH config never applied, and the first login was
+rejected until I named the key by hand. Pointing `-i` at a public key makes the
+agent sign with that key. Separate folders keep root and agent keys apart, and
+files per person leave room for teammates' keys without another format.
+
+**Tradeoff:** Anyone who can commit to the fleet repository can add a login.
+That's the same trust D-020 already places in fleet files.
+
+## D-026 — One fleet name drives node names and tags
+
+Accepted: 2026-12-11
+
+**Choice:** A fleet has one `fleet_name`. Its network is named after it, and
+its first node is `<fleet_name>-1`: the AWS `Name` tag, the key in the `nodes`
+output, and what I pass to `keel ssh`. Every resource carries `keel:fleet` and `keel:managed-by = keel` from the
+provider's `default_tags`, and node resources add `keel:node`,
+`keel:os = fedora`, and an optional `keel:purpose`.
+
+**Why:** The example hardcoded `keel-example` and `builder-1`, so every fleet
+looked the same in AWS. A random suffix on names was considered and dropped:
+AWS identifies resources by its own IDs and doesn't require unique `Name` tags,
+and the only named resource that must be unique, the Kache IAM role, already
+gets an AWS-generated name. Tags group resources when nodes with different
+purposes arrive later.
+
+**Tradeoff:** Two fleets given the same name in one account look alike in the
+console until I check their `keel:fleet` tags or IDs.
+
+## D-027 — Apply runs only a saved plan
+
+Accepted: 2026-12-11
+
+**Choice:** `keel plan` always runs `tofu plan -out=tfplan`. `keel apply` runs
+`tofu apply tfplan` and refuses when there is no `tfplan`. `tfplan` is
+gitignored. `--bootstrap-ssh` and `--ssh-cidr` move to `plan`. `keel destroy`
+stays a direct `tofu destroy`, prompting unless `--yes` (`-y`) passes
+`-auto-approve`.
+
+**Why:** What I review in `plan` should be exactly what `apply` does. OpenTofu
+already rejects a stale saved plan, so Keel doesn't need its own check.
+Destroying is a single deliberate step, and `--yes` makes it scriptable.
+
+**Tradeoff:** Applying a saved plan doesn't prompt, so `keel plan` is the only
+review step.
+
+## D-028 — The execution user is `agent`, and root has its own keys
+
+Accepted: 2026-12-11
+
+**Choice:** The `aws-node` module's execution user defaults to `agent`, still
+with no sudo, and takes separate key lists: `root_ssh_public_keys` and
+`exec_ssh_public_keys`. This replaces the default `w3irdrobot` and the single
+`ssh_public_keys` list.
+
+**Why:** A generic name fits a node that others may use later, and separate
+lists let the admin key differ from the keys agents' users log in with. This
+keeps D-020's shape: one unprivileged execution user, plus `root` for
+administration.
+
+**Tradeoff:** Fleets created by `keel-aws` don't carry over. I destroy the one
+trial fleet and run `keel init` again.
+
+## D-029 — `keel-ux` builds without a live-trial gate
+
+Accepted: 2026-12-11
+
+**Choice:** `keel-ux` has no ticket waiting on a live trial. I run the new flow
+against AWS once after it merges.
+
+**Why:** The AWS path is proven, and this feature changes the CLI and naming
+rather than what gets created.
+
+**Tradeoff:** Anything wrong in the renamed resources, the tags, or the
+key-file wiring shows up only on that first run after merge.
