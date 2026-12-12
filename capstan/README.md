@@ -15,6 +15,10 @@ together.
 ## Planning
 
 - `capstan-plan` — validate a ticket plan and list the tickets available to start.
+- `capstan-ticket` — read tickets, docs, and statuses, and write them in the
+  repository's configured ticket backend (see [Ticket backends](#ticket-backends)).
+  Ticket IDs are letters, digits, and dashes, such as `001` or `ENG-142`
+  ([Capstan tickets](tickets.md)).
 - `capstan-handoff` — start Hamster in this Paseo workspace, untracked by the
   caller; `--repo` names the target checkout when the session isn't in it.
 
@@ -41,6 +45,119 @@ together.
 
 `capstan-sync` is `link.py` under another name; the rest are shims in
 `capstan/bin/` linked into `~/.local/bin`.
+
+## Ticket backends
+
+Capstan reads a repository's tickets, design, and decisions from the backend
+named in `~/.config/capstan/backends.yaml`. With no entry for the repository,
+it uses `repo-files` — the in-repo `docs/designs/<feature>/` layout. An entry
+routes the repo elsewhere:
+
+```yaml
+repos:
+  github.com/w3irdrobot/*:        # exact keys win; the longest glob otherwise
+    backend: anytype
+    space: Personal
+  github.com/maple-org/some-repo:
+    backend: anytype
+    space: Maple
+    project: some-slug            # optional; select an existing project by name
+```
+
+Routing matches host, owner, and repository case-insensitively. Without
+`project`, Capstan finds the project by its `repo_key` property, and
+`capstan-ticket init-project` creates one named after the repository's last
+path segment. `project:` looks the project up by name instead, and names a
+new project when `init-project` creates it.
+
+`--tickets` / `--docs` / a positional directory force `repo-files` regardless of
+the config. The `anytype` backend keeps features, decisions, and tickets as
+objects in an [Anytype](https://anytype.io) Space, over the local HTTP API v2
+(v1 refuses Space-scoped keys, so Capstan uses v2). It needs the official
+`anytype-cli` (v0.5.4 verified) running on the node — `anytype service` serves
+it on `127.0.0.1:31012` — and a node-local `~/.config/capstan/anytype.yaml`
+(mode 600; Capstan reads it, `anytype-cli` does not):
+
+```yaml
+url: http://127.0.0.1:31012
+api_version: "2025-11-08"
+spaces:
+  Personal:
+    api_key: "..."
+  Maple:
+    api_key: "..."
+```
+
+Each worker node runs its own `anytype-cli` bot account, invited only to the
+Spaces that node serves, so a Maple worker never sees `Personal`. Join a Space
+with an invite link — `anytype space join <invite-link>`, where the link looks
+like `anytype://invite/?cid=<cid>&key=<key>` (see `anytype space join --help`) —
+then create the node's key per Space:
+
+```sh
+anytype auth apikey create my-node --space "Maple" --read-only
+```
+
+A dedicated worker node gets `--read-only`; a shared PM and worker node (such
+as one running Hamster) needs `--read-write`. A worker host's Paseo daemon must
+have `~/.local/bin` on its `PATH` so `paseo run` finds `capstan-ticket`;
+without it, the dispatch pre-flight fails closed.
+
+A Space is bootstrapped once with `capstan-ticket init-space --space Maple`,
+which idempotently creates the four Capstan types (`capstan_project`,
+`capstan_feature`, `capstan_decisions`, `capstan_ticket`) and their properties;
+it leaves those types and properties in the Space. Then
+`capstan-ticket init-project --repo <checkout>` creates the repository's
+`capstan_project`. The `anytype` backend never retires files: at close-out
+Hamster records the gaps and decisions in the Space and runs
+`capstan-ticket close --feature <feature>` instead of a retirement commit.
+
+Capstan maps its document blocks one to one onto Anytype's native blocks
+([D-013](../docs/designs/ticket-backends/decisions.md#d-013--native-anytype-v2-blocks-with-fail-closed-reads)).
+Reading a page that holds anything else, such as an image, callout, or toggle
+added in the app, fails and names the object, block ID, and block type rather
+than dropping the block. Remove it to unblock the read. Two quirks of the API:
+a table write needs a `columns` list, and `anytype-cli` v0.5.4 stores H4 as H3,
+which is why headings stop at level 3
+([D-016](../docs/designs/ticket-backends/decisions.md#d-016--cap-headings-at-level-3)).
+A feature's body shows its title twice in the app: the object name and the
+`# ` heading.
+
+Anytype also re-serializes inline Markdown on read: `<feature>` comes back as
+`\<feature>` and `__init__` as `**init**`. The result renders the same and is
+stable on later cycles. Empty paragraphs and trimmed table cells are normalized
+on read
+([D-017](../docs/designs/ticket-backends/decisions.md#d-017--normalize-anytypes-own-serialization-on-read)).
+
+## Ticket documents
+
+Every backend stores tickets, designs, and decisions in one structured model:
+a list of blocks. A block is a heading (levels 1–3), paragraph, list (bullet,
+ordered, or task, with nested blocks under an item), fenced code block with an
+optional language, quote, or table
+([D-012](../docs/designs/ticket-backends/decisions.md#d-012--structured-internal-document-model-across-all-backends)).
+
+`capstan-ticket show <id>` and `capstan-ticket doc <design|decisions>` print
+Markdown rendered from the model; add `--json` for the model itself. The
+writes, `feature-create`, `ticket-create`, `ticket-update`, `doc-set`, and
+`doc-append`, take `--format markdown|json` (default `markdown`) for the body.
+`doc-append <design|decisions> --file <file>` adds blocks to the end of the
+design or the feature's decisions without reading or rewriting what's there;
+running it twice appends twice.
+
+Markdown input must stay inside the subset the renderer writes, so a body
+reads back with the same block structure. The parser refuses, with a line
+number:
+
+- a body whose first non-empty line is `---`, including after a UTF-8 BOM
+  (ticket fields go in flags)
+- `####` and deeper, and setext headings
+- HTML blocks, horizontal rules, and reference link definitions
+- indented code blocks and `~~~` fences (use backtick fences)
+- headings and tables inside list items
+
+Inline markup within a line passes through as text, and a paragraph's
+wrapped lines join into one line.
 
 ## Workspace hooks
 

@@ -1,0 +1,34 @@
+{
+ "data": [
+  {
+   "id": "ticket-001",
+   "name": "First ticket",
+   "properties": {
+    "blockers": "",
+    "depends_on": null,
+    "feature": [
+     "feature-smoke"
+    ],
+    "os": [
+     "any"
+    ],
+    "preserve_commits": false,
+    "project": [
+     "project-smoke"
+    ],
+    "status": [
+     "done"
+    ],
+    "ticket_id": "001",
+    "workload": [
+     "heavy"
+    ]
+   },
+   "type": "capstan_ticket"
+  }
+ ],
+ "has_more": false,
+ "limit": 100,
+ "offset": 0,
+ "total": 1
+}

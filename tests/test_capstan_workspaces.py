@@ -209,6 +209,17 @@ class HookConfigTests(unittest.TestCase):
             workspaces.hook_from_config(hooks, REPO_KEY)
 
 
+class RunOnTests(unittest.TestCase):
+    def test_run_on_passes_a_timeout_to_paseo(self):
+        with mock.patch.object(workspaces.fleet, "paseo",
+                               return_value={"exitCode": 0, "output": "ok"}) as paseo:
+            output = workspaces.run_on(host(), "/tmp", "true", timeout=2.5)
+
+        self.assertEqual(output, "ok")
+        paseo.assert_called_once_with(
+            "run", "--cwd", "/tmp", "--script", "true", timeout=2.5)
+
+
 class HookReplyTests(unittest.TestCase):
     def test_reads_the_folder_and_the_checkout_inside_it(self):
         reply = '{"directory": "/work/f-001/", "checkout": "/work/f-001/repo"}\n'

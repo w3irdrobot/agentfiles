@@ -1,0 +1,60 @@
+{
+ "$schema": "https://schemas.anytype.io/anyblock/2.0/object.schema.json",
+ "id": "obj-read-normalization",
+ "type": "capstan_feature",
+ "blocks": [
+  {
+   "id": "block-1",
+   "type": "heading_1",
+   "text": "Scratch 010 design"
+  },
+  {
+   "id": "block-2",
+   "type": "paragraph",
+   "text": "Headings start with `#` "
+  },
+  {
+   "id": "block-3",
+   "type": "table",
+   "columns": [
+    {
+     "id": "col-1",
+     "header": "a"
+    },
+    {
+     "id": "col-2",
+     "header": "b"
+    },
+    {
+     "id": "col-3",
+     "header": "c"
+    }
+   ],
+   "rows": [
+    {
+     "id": "row-1",
+     "is_header": true,
+     "cells": [
+      "a",
+      "b",
+      "c"
+     ]
+    },
+    {
+     "id": "row-2",
+     "cells": [
+      "x",
+      "y"
+     ]
+    },
+    {
+     "id": "row-3"
+    }
+   ]
+  },
+  {
+   "id": "block-4",
+   "type": "paragraph"
+  }
+ ]
+}

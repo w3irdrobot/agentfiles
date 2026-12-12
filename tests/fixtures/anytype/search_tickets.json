@@ -1,0 +1,62 @@
+{
+ "data": [
+  {
+   "id": "ticket-002",
+   "name": "Renamed ticket",
+   "properties": {
+    "blockers": "Wait for review",
+    "depends_on": [
+     "ticket-001"
+    ],
+    "feature": [
+     "feature-smoke"
+    ],
+    "os": [
+     "linux"
+    ],
+    "preserve_commits": true,
+    "project": [
+     "project-smoke"
+    ],
+    "status": [
+     "in progress"
+    ],
+    "ticket_id": "002",
+    "workload": [
+     "light"
+    ]
+   },
+   "type": "capstan_ticket"
+  },
+  {
+   "id": "ticket-001",
+   "name": "First ticket",
+   "properties": {
+    "blockers": "",
+    "depends_on": null,
+    "feature": [
+     "feature-smoke"
+    ],
+    "os": [
+     "any"
+    ],
+    "preserve_commits": false,
+    "project": [
+     "project-smoke"
+    ],
+    "status": [
+     "done"
+    ],
+    "ticket_id": "001",
+    "workload": [
+     "heavy"
+    ]
+   },
+   "type": "capstan_ticket"
+  }
+ ],
+ "has_more": false,
+ "limit": 100,
+ "offset": 0,
+ "total": 2
+}

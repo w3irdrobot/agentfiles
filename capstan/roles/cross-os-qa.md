@@ -20,7 +20,8 @@ at `origin/feat/<feature>`.
 - Build from clean and run the checks CI runs that this machine can: build,
   linters, and the quick tests. Run the end-to-end suite only when Hamster's
   notes ask for it; it runs once per feature, not once per QA round. Then check the feature's
-  acceptance criteria across its tickets, especially anything OS-specific.
+  acceptance criteria across its tickets (your `## This job` names where to read
+  them), especially anything OS-specific.
 - For each failure, give: the exact command to reproduce it, the error, a
   suspected root cause, and whether it looks specific to this OS or shared.
 - Don't fix anything, commit, or push. A Fixer may be started in this same

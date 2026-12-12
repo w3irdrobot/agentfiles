@@ -1,0 +1,171 @@
+{
+ "$schema": "https://schemas.anytype.io/anyblock/2.0/object.schema.json",
+ "blocks": [
+  {
+   "id": "block-1",
+   "text": "Rich Feature Design",
+   "type": "heading_1"
+  },
+  {
+   "id": "block-2",
+   "text": "Lead paragraph with **bold**, *italic*, `inline_code`, ~~strike~~, and [a link](https://example.com).",
+   "type": "paragraph"
+  },
+  {
+   "id": "block-3",
+   "text": "Architecture",
+   "type": "heading_2"
+  },
+  {
+   "id": "block-4",
+   "text": "Details",
+   "type": "heading_3"
+  },
+  {
+   "id": "block-5",
+   "text": "Top bullet one",
+   "type": "bulleted_list_item"
+  },
+  {
+   "id": "block-6",
+   "indent": 1,
+   "text": "Nested bullet",
+   "type": "bulleted_list_item"
+  },
+  {
+   "id": "block-7",
+   "indent": 2,
+   "text": "Deep ordered one",
+   "type": "numbered_list_item"
+  },
+  {
+   "id": "block-8",
+   "indent": 2,
+   "text": "Deep ordered two",
+   "type": "numbered_list_item"
+  },
+  {
+   "id": "block-9",
+   "indent": 1,
+   "text": "Child paragraph under bullet one.",
+   "type": "paragraph"
+  },
+  {
+   "id": "block-10",
+   "indent": 1,
+   "language": "python",
+   "text": "def greet(name):\n    return f\"hi {name}\"",
+   "type": "code"
+  },
+  {
+   "id": "block-11",
+   "indent": 1,
+   "text": "Child quote under bullet one.",
+   "type": "quote"
+  },
+  {
+   "id": "block-12",
+   "text": "Top bullet two",
+   "type": "bulleted_list_item"
+  },
+  {
+   "id": "block-13",
+   "text": "Ordered item one",
+   "type": "numbered_list_item"
+  },
+  {
+   "id": "block-14",
+   "text": "Ordered item two",
+   "type": "numbered_list_item"
+  },
+  {
+   "id": "block-15",
+   "text": "Unchecked task",
+   "type": "checkbox"
+  },
+  {
+   "checked": true,
+   "id": "block-16",
+   "text": "Checked task",
+   "type": "checkbox"
+  },
+  {
+   "id": "block-17",
+   "language": "bash",
+   "text": "echo \"hello\"\necho 'world'",
+   "type": "code"
+  },
+  {
+   "id": "block-18",
+   "text": "bare code line 1\nbare code line 2",
+   "type": "code"
+  },
+  {
+   "id": "block-19",
+   "text": "Top-level quote with **emphasis**.",
+   "type": "quote"
+  },
+  {
+   "columns": [
+    {
+     "header": "Column A",
+     "id": "col-1"
+    },
+    {
+     "header": "Column B",
+     "id": "col-2"
+    },
+    {
+     "header": "Column C",
+     "id": "col-3"
+    }
+   ],
+   "id": "block-20",
+   "rows": [
+    {
+     "cells": [
+      "Column A",
+      "Column B",
+      "Column C"
+     ],
+     "id": "row-1",
+     "is_header": true
+    },
+    {
+     "cells": [
+      "value 1",
+      null,
+      "**bold**"
+     ],
+     "id": "row-2"
+    },
+    {
+     "cells": [
+      "`code`",
+      "foo_bar",
+      "last"
+     ],
+     "id": "row-3"
+    }
+   ],
+   "type": "table"
+  }
+ ],
+ "formatVersion": "2.0",
+ "id": "feature-rich",
+ "properties": {
+  "created_date": "2026-12-11T00:00:00Z",
+  "last_modified_date": "2026-12-11T00:00:00Z",
+  "name": "Rich Feature Design",
+  "origin": "api",
+  "project": [
+   "project-smoke"
+  ],
+  "resolved_layout": "basic",
+  "slug": "rich-fixture",
+  "status": [
+   "active"
+  ]
+ },
+ "type": "capstan_feature"
+}

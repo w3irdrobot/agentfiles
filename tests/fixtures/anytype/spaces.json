@@ -1,0 +1,13 @@
+{
+ "data": [
+  {
+   "id": "space-test",
+   "name": "Capstan Test"
+  }
+ ],
+ "has_more": false,
+ "has_not_granted_spaces": true,
+ "limit": 25,
+ "offset": 0,
+ "total": 1
+}
