@@ -362,6 +362,12 @@ test one module change without moving the other.
 **Tradeoff:** The checkout must be pushed before `keel init`, and trying an
 unpushed module change means editing a `source` line by hand.
 
+**Amended 2026-12-12 (keel-ux build):** `--ref` takes any Git revision, and
+`keel init` resolves it to the full commit hash before checking and writing it.
+The first final review found `--ref HEAD` written as-is, which OpenTofu
+resolved against the remote's default branch instead of the commit Keel
+checked.
+
 ## D-025 — Login keys are public-key files in the fleet
 
 Accepted: 2026-12-11

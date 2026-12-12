@@ -8,8 +8,8 @@ improvise commands on each run.
 
 Status: accepted direction, rebuilding in small features proven live starting
 with AWS. `keel-aws` is built and ran live on 2026-12-11. `keel-ux`, which
-reworks the CLI around what that run showed, is planned. Decisions are recorded
-in the [decision log](decisions.md).
+reworks the CLI around what that run showed, is built and waits on its first
+live run. Decisions are recorded in the [decision log](decisions.md).
 
 ## The problem
 
@@ -165,7 +165,7 @@ before starting the next
    `aws-network` and `aws-node` OpenTofu modules, and an example AWS fleet root.
    Ran live on 2026-12-11: the node came up and the execution user could SSH
    in with an explicitly chosen key.
-2. **`keel-ux` (this plan):** What the live run showed was missing. `keel init`
+2. **`keel-ux` (built):** What the live run showed was missing. `keel init`
    writes a new fleet; commands default to the current directory; fleets are
    named, with per-node names, tags, and separate root and agent key folders;
    `apply` runs only a saved plan; `destroy --yes`. No new AWS capability.
@@ -261,10 +261,14 @@ template in `keel/templates/aws-fleet/` in my agentfiles checkout
   naming any flag it still needs, instead of waiting for input.
 - The module sources in `main.tf` point at
   `git::https://github.com/w3irdrobot/agentfiles.git//keel/tofu/modules/<module>?ref=<commit>`,
-  with `<commit>` the agentfiles checkout's `HEAD` (or `--ref <commit>`). Each
-  module line carries its own commit so I can move one without the other while
-  testing. `keel init` refuses a `HEAD` that no remote-tracking branch contains,
-  since OpenTofu could never download it.
+  with `<commit>` the full hash of the agentfiles checkout's `HEAD`, or of
+  whatever `--ref <ref>` names, so a fleet never pins a moving name like a
+  branch. Each module line carries its own commit so I can move one without the
+  other while testing. `keel init` refuses a commit that no remote-tracking
+  branch contains, since OpenTofu could never download it.
+- `--root-key` and `--agent-key` must each name a file holding one OpenSSH
+  public key. `keel init` refuses a private key or anything else before reading
+  the file, so a wrong file's contents never reach the `DEBUG` trace.
 - It writes `terraform.tfvars`, `keys/root/<key-name>.pub`,
   `keys/agent/<key-name>.pub`, and a `.gitignore` for `.terraform/` and
   `tfplan` (adding those lines to an existing `.gitignore` instead of replacing
@@ -381,14 +385,15 @@ prompt.
 
 ## Open questions
 
-None block `keel-ux`. These remain for later features:
+None block the next feature. These remain:
 
 - **Rest of the `keel-aws` live check:** The 2026-12-11 run confirmed the AMI
   lookup found a bootable Fedora image and that the execution user logs in with
   its key. Still unconfirmed on a real instance: `root` key login, that the
   execution user really has no sudo, and the data volume's device name. Check
-  these when running the `keel-ux` flow, before the Ansible `base` feature. The
-  AMI lookup matches `Fedora-Cloud-Base-AmazonEC2.*` with `most_recent = true`,
+  these on the first live `keel-ux` run, along with the renamed resources,
+  the tags, and the key-file wiring (D-029), before the Ansible `base`
+  feature. The AMI lookup matches `Fedora-Cloud-Base-AmazonEC2.*` with `most_recent = true`,
   so it could pick a Beta image from the same account; `ami_id` pins one.
 - **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
   fleet contract test match HCL with regular expressions. Harmless refactors can break them.
