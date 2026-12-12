@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 
@@ -344,6 +345,19 @@ def plan_summary(plan, ready):
     }
 
 
+def ticket_label(ticket):
+    """The ticket's title led by its ID, unless the title already starts with it.
+
+    A `repo-files` title comes from the `# 001 — ...` heading and carries the
+    ID; an external backend's title is the bare `--title`.
+    """
+    if not ticket.title:
+        return ticket.id
+    if re.match(rf"{re.escape(ticket.id)}(?![A-Za-z0-9])", ticket.title):
+        return ticket.title
+    return f"{ticket.id} — {ticket.title}"
+
+
 def plan(argv):
     parser = argparse.ArgumentParser(
         prog="capstan-plan", description="Validate a ticket plan and list available tickets.")
@@ -377,7 +391,7 @@ def plan(argv):
     elif ready:
         print("Available:")
         for ticket in ready:
-            print(f"  {ticket.title or ticket.id} ({ticket.os}, {ticket.workload})")
+            print(f"  {ticket_label(ticket)} ({ticket.os}, {ticket.workload})")
     else:
         print("Nothing available.")
     return 1 if ticket_plan.errors else 0
@@ -595,17 +609,27 @@ def ticket_command(argv):
             else:
                 design = document.Document([document.HeadingBlock(1, args.title)])
             backend.feature_create(key, feature, args.title, design)
+            print(f"Created feature {feature}.")
         case "ticket-create" | "ticket-update":
             fields = ticket_changes(args)
             body = ticket_body(args.body_file, args.format) if args.body_file else None
             if args.action == "ticket-create":
                 backend.ticket_create(key, feature, ticket_record(args, fields, body))
+                print(f"Created ticket {args.id} in {feature}.")
             else:
                 backend.ticket_update(key, feature, args.id, fields, body)
+                changed = [*fields, *(["body"] if body is not None else [])]
+                print(f"Updated ticket {args.id} in {feature}: "
+                      f"{', '.join(changed) or 'no changes'}.")
         case "doc-set":
             backend.doc_set(key, feature, args.kind, ticket_body(args.file, args.format))
+            print(f"Replaced the {args.kind} for {feature}.")
         case "doc-append":
-            backend.doc_append(key, feature, args.kind, ticket_body(args.file, args.format))
+            doc = ticket_body(args.file, args.format)
+            backend.doc_append(key, feature, args.kind, doc)
+            count = len(doc.blocks)
+            print(f"Appended {count} block{'' if count == 1 else 's'} "
+                  f"to the {args.kind} for {feature}.")
     return 0
 
 

@@ -67,8 +67,8 @@ class RepoFilesTicketCliTests(TicketCliFixture):
         self.ticket("doc-set", "decisions", "--file", feature_body)
 
         output, _ = self.ticket("doc", "decisions")
-        self.assertEqual(output, "## Project decisions (docs/decisions.md)\n\nProject rule.\n\n"
-                                 "## Feature decisions (docs/designs/f/decisions.md)\n\n"
+        self.assertEqual(output, "# Project decisions (docs/decisions.md)\n\nProject rule.\n\n"
+                                 "# Feature decisions (docs/designs/f/decisions.md)\n\n"
                                  "Feature rule.\n")
 
         feature_only, _ = self.ticket("doc", "decisions", "--feature-only")
@@ -251,6 +251,45 @@ class RepoFilesTicketCliTests(TicketCliFixture):
         self.assertEqual(ticket["os"], "macos")
         self.assertFalse(ticket["preserve_commits"])
 
+    def test_show_prints_one_title_when_the_body_has_its_own(self):
+        self.ticket("ticket-create", "--id", "001", "--title", "Build", "--body-file", "-",
+                    stdin="# 001 — Build\n\n## Outcome\n\nIt builds.\n")
+
+        output, _ = self.ticket("show", "001")
+
+        self.assertTrue(output.endswith("---\n\n# 001 — Build\n\n## Outcome\n\nIt builds.\n"),
+                        output)
+        self.assertEqual(self.ticket("list")[0], "001\tplanned\t001 — Build\n")
+
+    def test_plan_keeps_titles_that_already_lead_with_the_id(self):
+        self.ticket("ticket-create", "--id", "001", "--title", "001 — Build")
+        self.ticket("ticket-create", "--id", "002", "--title", "Ship")
+
+        output, _ = self.run_cli("capstan-plan", "--repo", str(self.repo), "--feature", "f")
+
+        self.assertEqual(output, "Available:\n"
+                                 "  001 — Build (any, heavy)\n"
+                                 "  002 — Ship (any, heavy)\n")
+
+    def test_write_commands_print_one_line_naming_what_they_wrote(self):
+        writes = (
+            (("feature-create", "--title", "Build"), "", "Created feature f.\n"),
+            (("ticket-create", "--id", "001", "--title", "Build"), "",
+             "Created ticket 001 in f.\n"),
+            (("ticket-update", "--id", "001", "--status", "blocked", "--blocker", "Wait",
+              "--body-file", "-"), "Details.\n",
+             "Updated ticket 001 in f: status, blockers, body.\n"),
+            (("ticket-update", "--id", "001"), "", "Updated ticket 001 in f: no changes.\n"),
+            (("doc-set", "decisions"), "Rule.\n", "Replaced the decisions for f.\n"),
+            (("doc-append", "decisions", "--file", "-"), "## More\n\nRule.\n",
+             "Appended 2 blocks to the decisions for f.\n"),
+            (("doc-append", "design", "--file", "-"), "Rule.\n",
+             "Appended 1 block to the design for f.\n"),
+        )
+        for args, stdin, expected in writes:
+            with self.subTest(command=args):
+                self.assertEqual(self.ticket(*args, stdin=stdin), (expected, ""))
+
     def test_show_check_suppresses_a_readable_ticket(self):
         self.ticket("ticket-create", "--id", "001", "--title", "Build")
 
@@ -344,6 +383,26 @@ class ExternalTicketCliTests(TicketCliFixture):
         self.assertEqual(self.backend.read_plan.call_args_list,
                          [mock.call(self.KEY, "f"), mock.call(self.KEY, "f")])
 
+    def test_plan_leads_each_available_ticket_with_its_id(self):
+        def ticket(ticket_id, title):
+            metadata = {"id": ticket_id, "status": "planned", "depends_on": [], "blockers": []}
+            return (None, title, metadata)
+
+        self.backend.read_plan.return_value = ([
+            ticket("ENG-1", "Build"),
+            ticket("ENG-2", "ENG-2 — Ship"),
+            ticket("ENG-3", "ENG-30 docs"),
+            ticket("ENG-4", ""),
+        ], [])
+
+        output, _ = self.run_cli("capstan-plan", "--repo", str(self.repo), "--feature", "f")
+
+        self.assertEqual(output, "Available:\n"
+                                 "  ENG-1 — Build (any, heavy)\n"
+                                 "  ENG-2 — Ship (any, heavy)\n"
+                                 "  ENG-3 — ENG-30 docs (any, heavy)\n"
+                                 "  ENG-4 (any, heavy)\n")
+
     def test_external_reads_render_the_backend_records(self):
         record = document.TicketRecord(
             id="ENG-142", title="Build", status="planned", depends_on=[], blockers=[],
@@ -355,7 +414,7 @@ class ExternalTicketCliTests(TicketCliFixture):
 
         self.assertEqual(self.ticket("show", "ENG-142")[0], document.render_ticket(record))
         self.assertEqual(self.ticket("doc", "decisions")[0],
-                         "## Feature decisions\n\nFeature rule.\n")
+                         "# Feature decisions\n\nFeature rule.\n")
         output, _ = self.run_cli("capstan-ticket", "projects", "--repo", str(self.repo))
         self.assertEqual(output, f"{self.KEY}\n")
         self.backend.read_ticket.assert_called_once_with(self.KEY, "f", "ENG-142")

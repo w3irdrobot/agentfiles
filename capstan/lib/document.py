@@ -691,10 +691,18 @@ def render_markdown(doc: Document) -> str:
     return text + "\n"
 
 
+def _opens_with_title(blocks):
+    return bool(blocks) and isinstance(blocks[0], HeadingBlock) and blocks[0].level == 1
+
+
 def render_ticket(record: TicketRecord) -> str:
-    body = render_markdown(record.body)
+    """The ticket file, titled by the record when the body lacks a `# ` heading."""
+    title, blocks = record.title, record.body.blocks
+    if _opens_with_title(blocks):
+        title, blocks = blocks[0].text, blocks[1:]
+    body = render_markdown(Document(blocks))
     try:
-        return ticket_files.render_ticket(record.metadata(), record.title, body)
+        return ticket_files.render_ticket(record.metadata(), title, body)
     except ticket_files.TicketFileError as error:
         raise DocumentError(str(error)) from None
 
@@ -702,9 +710,24 @@ def render_ticket(record: TicketRecord) -> str:
 def render_design(record: DesignRecord) -> str:
     """The design document, titled by the record when the body lacks a `# ` heading."""
     blocks = record.body.blocks
-    if not blocks or not isinstance(blocks[0], HeadingBlock) or blocks[0].level != 1:
+    if not _opens_with_title(blocks):
         blocks = [HeadingBlock(1, record.title), *blocks]
     return render_markdown(Document(blocks))
+
+
+def _under_section(blocks):
+    """A doc's blocks with headings one level down, to sit under a `# ` section.
+
+    A doc without a `# ` heading already fits as it is. Headings stop at
+    level 3 (D-016), so a level-3 heading stays level 3.
+    """
+    if not any(isinstance(block, HeadingBlock) and block.level == 1 for block in blocks):
+        return blocks
+    return [
+        HeadingBlock(min(block.level + 1, _MAX_HEADING_LEVEL), block.text)
+        if isinstance(block, HeadingBlock) else block
+        for block in blocks
+    ]
 
 
 def render_decisions(record: DecisionsRecord, feature_only=False) -> str:
@@ -721,5 +744,5 @@ def render_decisions(record: DecisionsRecord, feature_only=False) -> str:
         if doc is not None:
             if source:
                 title += f" ({source})"
-            blocks.extend([HeadingBlock(2, title), *doc.blocks])
+            blocks.extend([HeadingBlock(1, title), *_under_section(doc.blocks)])
     return render_markdown(Document(blocks))
