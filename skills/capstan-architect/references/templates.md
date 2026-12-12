@@ -114,7 +114,10 @@ Hamster reads the estimate from the `Expected size` line, so keep that label.
   instead of squashing them into one.
 
 With an external ticket backend there is no frontmatter: `--body-file` takes
-the body only (from `# <id> — <outcome>` down). `feature-create`,
+the body only, from `## Outcome` down. Leave the `# <id> — <outcome>` heading
+out too: `--title` names the ticket, and Anytype already shows that name as
+the page heading. On `ticket-update`, a body that opens with a `# ` heading
+renames the ticket. `feature-create`,
 `ticket-create`, `ticket-update`, `doc-set`, and `doc-append` all refuse a
 body whose first non-empty line is `---`, including after a UTF-8 BOM, so
 leave frontmatter out; settings go in flags. `ticket-create` takes each field

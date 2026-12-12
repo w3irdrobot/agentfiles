@@ -1430,6 +1430,81 @@ class RoutingTests(unittest.TestCase):
                          (SPACE_NAME, "custom"))
 
 
+class StubbedSpaceCliTests(AnytypeTestCase):
+    """`capstan-ticket` and `capstan-plan` output against the stubbed Space."""
+
+    def setUp(self):
+        super().setUp()
+        self.bootstrap()
+        for target, name, value in ((cli, "repo_root", Path("/repo")),
+                                    (cli, "checkout_key", REPO_KEY),
+                                    (cli.backends, "resolve_backend", self.backend)):
+            patch = mock.patch.object(target, name, return_value=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def run_cli(self, command, *args, stdin=""):
+        argv = ["cli.py", command, *args]
+        with (mock.patch.object(sys, "argv", argv),
+              mock.patch.object(sys, "stdin", io.StringIO(stdin)),
+              redirect_stdout(io.StringIO()) as output,
+              redirect_stderr(io.StringIO()) as errors):
+            result = cli.main()
+        self.assertEqual(result, 0, errors.getvalue())
+        return output.getvalue()
+
+    def ticket(self, action, *args, stdin=""):
+        return self.run_cli("capstan-ticket", action, *args, "--feature", "smoke", stdin=stdin)
+
+    def test_show_prints_one_title_with_or_without_a_body_heading(self):
+        self.ticket("feature-create", "--title", "Smoke")
+        self.ticket("ticket-create", "--id", "001", "--title", "Build", "--body-file", "-",
+                    stdin="# 001 — Build\n\n## Outcome\n\nIt builds.\n")
+        self.ticket("ticket-create", "--id", "002", "--title", "Ship", "--body-file", "-",
+                    stdin="## Outcome\n\nIt ships.\n")
+
+        self.assertTrue(self.ticket("show", "001").endswith(
+            "---\n\n# 001 — Build\n\n## Outcome\n\nIt builds.\n"))
+        self.assertTrue(self.ticket("show", "002").endswith(
+            "---\n\n# Ship\n\n## Outcome\n\nIt ships.\n"))
+
+    def test_plan_leads_each_available_ticket_with_its_id(self):
+        self.ticket("feature-create", "--title", "Smoke")
+        self.ticket("ticket-create", "--id", "001", "--title", "Build")
+        self.ticket("ticket-create", "--id", "002", "--title", "002 — Ship")
+
+        output = self.run_cli("capstan-plan", "--repo", "/repo", "--feature", "smoke")
+
+        self.assertEqual(output, "Available:\n"
+                                 "  001 — Build (any, heavy)\n"
+                                 "  002 — Ship (any, heavy)\n")
+
+    def test_doc_decisions_nests_a_titled_feature_doc_under_its_section(self):
+        self.ticket("feature-create", "--title", "Smoke")
+        self.ticket("doc-set", "decisions", stdin="# Smoke decisions\n\n## D-001 — Keep it\n")
+
+        self.assertEqual(self.ticket("doc", "decisions"),
+                         f"# Feature decisions (Anytype Space '{SPACE_NAME}')\n\n"
+                         "## Smoke decisions\n\n### D-001 — Keep it\n")
+        self.assertEqual(self.ticket("doc", "decisions", "--feature-only"),
+                         "# Smoke decisions\n\n## D-001 — Keep it\n")
+
+    def test_write_commands_print_one_line_naming_what_they_wrote(self):
+        writes = (
+            (("feature-create", "--title", "Smoke"), "", "Created feature smoke.\n"),
+            (("ticket-create", "--id", "001", "--title", "Build"), "",
+             "Created ticket 001 in smoke.\n"),
+            (("ticket-update", "--id", "001", "--blocker", "Wait"), "",
+             "Updated ticket 001 in smoke: blockers.\n"),
+            (("doc-set", "design"), "# Smoke\n\nDesign.\n", "Replaced the design for smoke.\n"),
+            (("doc-append", "decisions", "--file", "-"), "## D-001 — Keep it\n\nWhy.\n",
+             "Appended 2 blocks to the decisions for smoke.\n"),
+        )
+        for args, stdin, expected in writes:
+            with self.subTest(command=args[0]):
+                self.assertEqual(self.ticket(*args, stdin=stdin), expected)
+
+
 class CliTests(unittest.TestCase):
     def run_cli(self, *args):
         argv = ["cli.py", "capstan-ticket", *args]

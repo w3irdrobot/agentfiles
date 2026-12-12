@@ -121,7 +121,8 @@ a table write needs a `columns` list, and `anytype-cli` v0.5.4 stores H4 as H3,
 which is why headings stop at level 3
 ([D-016](../docs/designs/ticket-backends/decisions.md#d-016--cap-headings-at-level-3)).
 A feature's body shows its title twice in the app: the object name and the
-`# ` heading.
+`# ` heading. Ticket bodies leave that heading out, since `--title` names the
+ticket and the app shows the name as the page heading.
 
 Anytype also re-serializes inline Markdown on read: `<feature>` comes back as
 `\<feature>` and `__init__` as `**init**`. The result renders the same and is
@@ -138,9 +139,14 @@ optional language, quote, or table
 ([D-012](../docs/designs/ticket-backends/decisions.md#d-012--structured-internal-document-model-across-all-backends)).
 
 `capstan-ticket show <id>` and `capstan-ticket doc <design|decisions>` print
-Markdown rendered from the model; add `--json` for the model itself. The
-writes, `feature-create`, `ticket-create`, `ticket-update`, `doc-set`, and
-`doc-append`, take `--format markdown|json` (default `markdown`) for the body.
+Markdown rendered from the model; add `--json` for the model itself. `show`
+and `doc design` start with the stored title as a `# ` heading unless the body
+opens with its own. `doc decisions` puts each doc under a `# Project decisions`
+or `# Feature decisions` heading, moving the doc's headings down a level when
+it has a `# ` heading of its own; `--feature-only` prints the feature's doc as
+stored. The writes, `feature-create`, `ticket-create`, `ticket-update`,
+`doc-set`, and `doc-append`, take `--format markdown|json` (default
+`markdown`) for the body and print one line naming what they wrote.
 `doc-append <design|decisions> --file <file>` adds blocks to the end of the
 design or the feature's decisions without reading or rewriting what's there;
 running it twice appends twice.

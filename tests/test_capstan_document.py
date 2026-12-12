@@ -349,6 +349,28 @@ class SerializationTests(unittest.TestCase):
         with self.assertRaisesRegex(DocumentError, "preserve_commits"):
             TicketRecord.from_dict({**data, "preserve_commits": 0})
 
+    def test_ticket_body_with_its_own_title_renders_one_title(self):
+        body = Document([HeadingBlock(1, "001 — Ship parser"), HeadingBlock(2, "Outcome")])
+        record = TicketRecord(
+            id="001", title="Ship parser", status="planned", depends_on=[], blockers=[],
+            os="any", workload="heavy", preserve_commits=False, body=body,
+        )
+        self.assertEqual(render_ticket(record), dedent("""\
+            ---
+            id: '001'
+            status: planned
+            depends_on: []
+            blockers: []
+            os: any
+            workload: heavy
+            preserve_commits: false
+            ---
+
+            # 001 — Ship parser
+
+            ## Outcome
+        """))
+
     def test_design_record_keeps_status_and_renders_title_once(self):
         body = Document([HeadingBlock(1, "Document model"), ParagraphBlock("Overview")])
         record = DesignRecord("ticket-backends", "Document model", None, body)
@@ -370,17 +392,39 @@ class SerializationTests(unittest.TestCase):
         data = json.loads(json.dumps(record.to_dict()))
         self.assertEqual(DecisionsRecord.from_dict(data), record)
         self.assertEqual(render_decisions(record), dedent("""\
-            ## Project decisions (docs/decisions.md)
+            # Project decisions (docs/decisions.md)
 
             Project choice.
 
-            ## Feature decisions
+            # Feature decisions
 
-            # Local decisions
+            ## Local decisions
         """))
         self.assertEqual(render_decisions(record, feature_only=True), "# Local decisions\n")
         with self.assertRaisesRegex(DocumentError, "project_source"):
             DecisionsRecord.from_dict({**data, "project_source": 9})
+
+    def test_decisions_headings_move_down_only_for_docs_with_their_own_title(self):
+        titled = parse_markdown("# Keel decisions\n\n## D-001 — Choice\n\n### Detail\n")
+        untitled = parse_markdown("## D-001 — Rule\n\nWhy.\n")
+        record = DecisionsRecord("keel", untitled, "docs/decisions.md", titled, "keel.md")
+        self.assertEqual(render_decisions(record), dedent("""\
+            # Project decisions (docs/decisions.md)
+
+            ## D-001 — Rule
+
+            Why.
+
+            # Feature decisions (keel.md)
+
+            ## Keel decisions
+
+            ### D-001 — Choice
+
+            ### Detail
+        """))
+        self.assertEqual(render_decisions(record, feature_only=True),
+                         render_markdown(titled))
 
     def test_missing_decisions_render_as_empty(self):
         record = DecisionsRecord("ticket-backends")
