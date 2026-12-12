@@ -67,7 +67,7 @@ Commands:
   version                             Print the pinned tofu and jq versions.
   help, --help, -h                    Show this help.
 
-Fleet option for every command:
+Fleet option for fleet commands:
   --fleet <dir>      Work on <dir> instead of the current directory.
 
 Init options for a new fleet:
@@ -99,7 +99,8 @@ Examples:
   keel init
   keel plan --bootstrap-ssh
   keel apply
-  keel ssh builder-1 --user root
+  keel ssh personal-1
+  keel ssh personal-1 --user root
   keel destroy --yes
   keel plan --fleet ~/projects/fleets/personal --bootstrap-ssh
 EOF

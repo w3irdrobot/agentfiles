@@ -10,7 +10,8 @@ skills/                  # One directory per skill, each with a SKILL.md
 git/ignore               # Global gitignore for secrets and local clutter
 link.py                  # Links the above into each tool's home; also capstan-sync
 capstan/                 # Capstan, the multi-node agent harness (docs/designs/capstan)
-flake.nix                # Capstan's pinned tools: Python, Node, pnpm
+keel/                    # Keel, the CLI and OpenTofu modules for coding nodes (keel/README.md)
+flake.nix                # Pinned tools for Capstan and Keel
 SETUP.md                 # Workflow for an agent deploying this to a node
 examples/node.md         # Template for per-machine guidance
 scripts/, docs/, tests/  # Worker-node tooling (node-cleanup, cargo-metrics)
@@ -102,14 +103,16 @@ needs the one-time setup above first.
 ## Keel
 
 [Keel](docs/designs/keel/design.md) creates and reaches agent nodes with one
-`keel` command over OpenTofu; it starts with AWS and a live trial in
-[keel/README.md](keel/README.md). Link it alongside the other tools and build
-its pinned OpenTofu and jq:
+`keel` command over OpenTofu. Build its pinned OpenTofu and jq and link it
+alongside the other tools:
 
 ```bash
-./link.py --tools codex,claude --keel
 nix build .#keel-tools --out-link ~/.local/state/keel/tools
+./link.py --tools codex,claude --keel
 ```
+
+See [keel/README.md](keel/README.md) for the `keel init`, `plan`, `apply`,
+`ssh`, and `destroy` walkthrough.
 
 ## Updating a worker
 
