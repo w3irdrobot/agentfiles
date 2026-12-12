@@ -621,14 +621,14 @@ decision log, delete `tickets/`, and fix links into it. If the feature's design
 calls for removing the entire design directory, remove it and fix links into
 it. Record the gaps and decisions in the lasting contract named by the
 design, or in the PR body if it names none. Ticket statuses stay uncommitted
-during the build. Put ticket Results and check evidence in the PR body.
+during the build. Save ticket results and check evidence in the local close-out
+record. Summarize validation and gaps that matter to the reviewer in the PR body.
 
 **Why:** The feature PR leaves the default branch free of finished build
-tickets and carries the evidence for my review in one place.
+tickets and gives reviewers a short account of what changed and what passed.
 
-**Tradeoff:** Readers use the PR and feature branch history for the build
-record. Hamster saves the draft and review evidence in local state before
-deleting the tickets so it can resume close-out.
+**Tradeoff:** Hamster saves the draft and detailed review evidence in local
+state before deleting the tickets so it can resume close-out.
 
 ## D-033 — A design says who it trusts, and reviews hold to it
 
@@ -704,7 +704,7 @@ the whole feature, tests included. Hamster records
 `git diff --shortstat origin/<default>...origin/feat/<feature>` after every
 merge. When the branch passes twice the estimate, it lets running workers
 finish, starts nothing new, and asks me whether to carry on, trim, or stop.
-The final size goes in the PR body.
+Hamster saves the final size against the estimate in the local close-out record.
 
 **Why:** No role owned the total. Hamster is told not to read diffs, Deslop
 can't cut scope, QA only adds, and the Architect leaves at handoff, so Keel

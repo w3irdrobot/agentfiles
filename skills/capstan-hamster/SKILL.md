@@ -276,14 +276,14 @@ those are your working-copy files, so keep them until close-out.
    resolved, where an explicit `--docs` forces `repo-files`. Absent that, fall
    back to `~/.config/capstan/backends.yaml` (no entry: `repo-files`). Before
    deleting anything, save the reviewed tip, the review evidence, and the
-   close-out plan
-   in `<state>/hamster.md` (the paths to retire for `repo-files`; the
-   `capstan-ticket` updates for an external backend). Save the PR body draft in
-   `<state>/pr-body.md` with the ticket Results from the saved reports: hosts,
-   models, QA rounds, what was checked, the branch's final size against the
-   plan's estimate, and any remaining gaps. Either way, move every open gap
-   into the design's open questions and add decisions made during the build to
-   the decision log, and put the gaps and decisions in the lasting contract the
+   close-out plan in `<state>/hamster.md` (the paths to retire for `repo-files`;
+   the `capstan-ticket` updates for an external backend). Keep the ticket
+   results, hosts, models, QA rounds, and final size against the estimate in
+   that record. Save a short PR draft in `<state>/pr-body.md` using the shared
+   pull request instructions. Summarize the final QA and review outcomes and
+   any remaining gaps that matter to the reviewer. For both backends, move
+   open gaps into the design's open questions and record build decisions in
+   the decision log. Put the gaps and decisions in the lasting contract the
    design names, or update the saved PR body if it names none. Then:
    - `repo-files`: in one commit on `feat/<feature>`, apply those doc edits,
      delete `tickets/` (including the locally edited files), and fix links to
@@ -301,15 +301,16 @@ those are your working-copy files, so keep them until close-out.
      would duplicate the blocks. Then run `capstan-ticket close
      --feature <feature>` to mark the Feature closed.
 3. Show the user the review evidence and PR body draft and ask to open the PR.
-   Open it only on their yes.
+   Open it only on their yes, then follow the shared PR assignment instructions.
 4. After the PR merges, or the user closes it unmerged, run
    `capstan-cleanup <feature>` and bring the user anything it kept. If the
    user drops the feature before it has a PR, delete the heartbeat and run
    `capstan-cleanup <feature> --abandon` instead.
 
 On resume, use the saved close-out record and check for an existing PR. If
-it merged or closed, go straight to cleanup. If it is open, wait for the
-merge. For `repo-files`, if there is no PR and retirement was committed,
+it merged or closed, go straight to cleanup. If it is open, finish any
+assignment step interrupted while opening it, then wait for the merge. For
+`repo-files`, if there is no PR and retirement was committed,
 verify the retirement commit against the recorded reviewed parent and deleted
 paths, then push or use the already-pushed commit. If the hash was never
 recorded, verify that the commit immediately after the reviewed tip is the

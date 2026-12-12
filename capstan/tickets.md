@@ -11,7 +11,8 @@ with `capstan-ticket doc-append` and closes the feature with
 design and decision log. If the feature's design calls for deleting the whole
 design directory (`repo-files` only), Hamster deletes it and records the gaps
 and decisions in the named lasting contract, or in the PR body if the design
-names none. Ticket Results go in the PR body
+names none. Hamster saves ticket results in the local close-out record and
+summarizes validation and relevant gaps in the PR body
 ([D-032](../docs/designs/capstan/decisions.md#d-032--tickets-are-retired-before-the-pull-request)).
 
 With `repo-files`, a ticket is one Markdown file named `<id>-<slug>.md` in a
