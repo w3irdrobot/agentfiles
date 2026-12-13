@@ -30,6 +30,7 @@ IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
 fleet=""
 node=""
 ssh_user=""
+use_bootstrap=false
 bootstrap_ssh=false
 ssh_cidr=""
 assume_yes=false
@@ -84,9 +85,11 @@ Commands:
                                       Run tofu destroy.
   output [--fleet <dir>] [-- <tofu args>]
                                       Run tofu output.
-  ssh [--fleet <dir>] <node> [--user <user>] [-- <ssh args>]
-                                      SSH to a node's public IP as its
-                                      execution user, or as --user.
+  ssh [--fleet <dir>] <node> [--user <user>] [--bootstrap] [-- <ssh args>]
+                                      SSH to a node over Tailscale when online,
+                                      falling back to public_ip (or pass
+                                      --bootstrap to force public_ip), as its
+                                      execution user or --user.
   version                             Print the pinned tool versions.
   help, --help, -h                    Show this help.
 
@@ -214,6 +217,10 @@ parse_args() {
 			require_value "$@"
 			ssh_user="$2"
 			shift
+			;;
+		--bootstrap)
+			require_option_for "$command" "$1" ssh
+			use_bootstrap=true
 			;;
 		--name)
 			require_option_for "$command" "$1" init
@@ -811,7 +818,7 @@ ssh_to_node() {
 	parse_args ssh "$@"
 	shift "$parsed_count"
 
-	local nodes has_node public_ip user
+	local nodes has_node user
 	load_tf_encryption "$fleet"
 	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
 		die "couldn't read the nodes output from $fleet"
@@ -824,10 +831,7 @@ ssh_to_node() {
 		die "no node named $node in $fleet"
 	fi
 
-	public_ip="$(node_field "$nodes" public_ip)"
-	if [[ -z "$public_ip" ]]; then
-		die "node $node in $fleet has no public_ip"
-	fi
+	resolve_node_address "$nodes" "$node" "$use_bootstrap"
 
 	user="$ssh_user"
 	if [[ -z "$user" ]]; then
@@ -846,9 +850,9 @@ ssh_to_node() {
 	done < <(ssh_key_options "$user")
 
 	if ((count == 0)); then
-		exec ssh "$user@$public_ip" "$@"
+		exec ssh "$user@$resolved_node_address" "$@"
 	fi
-	exec ssh "${ssh_options[@]}" "$user@$public_ip" "$@"
+	exec ssh "${ssh_options[@]}" "$user@$resolved_node_address" "$@"
 }
 
 # Every subcommand answers -h and --help with the shared usage, before it needs
@@ -922,5 +926,7 @@ main() {
 
 # shellcheck source=keel/lib/secrets.sh
 source "$(agentfiles_root)/keel/lib/secrets.sh"
+# shellcheck source=keel/lib/tailscale.sh
+source "$(agentfiles_root)/keel/lib/tailscale.sh"
 
 main "$@"
