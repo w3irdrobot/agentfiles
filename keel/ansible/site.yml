@@ -1,0 +1,9 @@
+---
+- name: Configure Keel node
+  hosts: all
+  become: true
+  roles:
+    - role: base
+      tags: [base]
+    - role: tailscale
+      tags: [tailscale]

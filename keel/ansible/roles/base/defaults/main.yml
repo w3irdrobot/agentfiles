@@ -1,0 +1,21 @@
+---
+# Variables passed by `keel configure` in the generated inventory.
+# keel_node_name: hostname to set on the node (for example "personal-1").
+# keel_exec_user: unprivileged user that owns the agent mount points.
+
+# AWS EBS volume ID (vol-...) of the data volume. When set, the base role
+# matches it against the Nitro NVMe serial (dashes stripped) instead of
+# guessing a device name. Export it from outputs.tf as data_volume_id.
+keel_data_volume_id: ""
+
+# Fallback block device used only when keel_data_volume_id is empty and the
+# device exists (for example /dev/nvme1n1 on non-Nitro systems).
+keel_data_device_name: ""
+
+# agent-node subvolumes mounted under the Btrfs top-level filesystem.
+keel_subvolumes:
+  - { name: "@projects", path: "/home/{{ keel_exec_user }}/projects" }
+  - { name: "@cache", path: "/home/{{ keel_exec_user }}/.cache" }
+  - { name: "@cargo", path: "/home/{{ keel_exec_user }}/.cargo" }
+  - { name: "@containers", path: "/home/{{ keel_exec_user }}/.local/share/containers" }
+  - { name: "@nix", path: "/nix" }

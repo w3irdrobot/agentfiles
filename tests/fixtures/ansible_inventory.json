@@ -1,0 +1,14 @@
+{
+  "all": {
+    "hosts": {
+      "personal-1": {
+        "ansible_host": "192.0.2.10",
+        "ansible_user": "root",
+        "keel_node_name": "personal-1",
+        "keel_exec_user": "agent",
+        "keel_data_device_name": "",
+        "keel_data_volume_id": "vol-0123456789abcdef0"
+      }
+    }
+  }
+}

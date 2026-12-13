@@ -1,0 +1,232 @@
+---
+# Resolve the data volume, format it as Btrfs if it is blank, and mount the
+# agent-node subvolume layout. The disk backing / is never eligible, and a
+# device that already holds partitions or a non-Btrfs filesystem is refused.
+
+- name: Install btrfs-progs
+  ansible.builtin.dnf:
+    name: btrfs-progs
+    state: present
+
+- name: Find the root filesystem source
+  ansible.builtin.command: findmnt -n -o SOURCE /
+  register: keel_root_source
+  changed_when: false
+  check_mode: false
+
+# Walk up the parent chain (partition -> disk, or dm device -> disk) so the
+# comparison below works for whole disks, partitions, and LVM.
+- name: Resolve the disk backing the root filesystem
+  ansible.builtin.shell: |
+    set -euo pipefail
+    src="{{ keel_root_source.stdout | trim }}"
+    # btrfs roots report as /dev/...[/subvolume]; the brackets break lsblk.
+    src="${src%%\[*}"
+    name="$(lsblk -no PKNAME "$src" | head -n1 | tr -d '[:space:]')"
+    if [ -z "$name" ]; then
+      name="$(basename "$(readlink -f "$src")")"
+    fi
+    while :; do
+      parent="$(lsblk -no PKNAME "/dev/$name" | head -n1 | tr -d '[:space:]')"
+      [ -z "$parent" ] && break
+      name="$parent"
+    done
+    printf '%s' "$name"
+  register: keel_root_disk
+  changed_when: false
+  check_mode: false
+
+# AWS Nitro exposes EBS volumes as NVMe devices whose serial is the volume ID
+# with the dashes stripped, visible in /sys/block/*/device/serial and in the
+# /dev/disk/by-id symlink. A keel_data_volume_id that matches nothing is an
+# error, not a cue to fall back to a guessed device.
+- name: Resolve the data device
+  ansible.builtin.shell: |
+    set -euo pipefail
+    serial="{{ keel_data_volume_id | replace('-', '') }}"
+    candidate=""
+    if [ -n "$serial" ]; then
+      by_id="/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_${serial}"
+      if [ -e "$by_id" ]; then
+        candidate="$(readlink -f "$by_id")"
+      else
+        for serial_file in /sys/block/*/device/serial; do
+          [ -e "$serial_file" ] || continue
+          if [ "$(tr -d '[:space:]' < "$serial_file")" = "$serial" ]; then
+            candidate="/dev/$(basename "$(dirname "$(dirname "$serial_file")")")"
+            break
+          fi
+        done
+      fi
+    elif [ -n "{{ keel_data_device_name }}" ] && [ -b "{{ keel_data_device_name }}" ]; then
+      candidate="$(readlink -f "{{ keel_data_device_name }}")"
+    fi
+    printf '%s' "$candidate"
+  register: keel_data_device
+  changed_when: false
+  check_mode: false
+
+- name: Fail when the data device cannot be resolved
+  ansible.builtin.fail:
+    msg: >-
+      Could not resolve the Btrfs data volume. On AWS Nitro instances, export
+      data_volume_id from outputs.tf so the volume can be matched by its NVMe
+      serial; otherwise set keel_data_device_name to a block device that exists.
+  when: keel_data_device.stdout | length == 0
+
+- name: Resolve the top-level disk behind the data device
+  ansible.builtin.shell: |
+    set -euo pipefail
+    name="$(basename "{{ keel_data_device.stdout }}")"
+    while :; do
+      parent="$(lsblk -no PKNAME "/dev/$name" | head -n1 | tr -d '[:space:]')"
+      [ -z "$parent" ] && break
+      name="$parent"
+    done
+    printf '%s' "$name"
+  register: keel_data_disk
+  changed_when: false
+  check_mode: false
+
+- name: Refuse to touch the root disk
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to use {{ keel_data_device.stdout }}: it belongs to the root
+      disk {{ keel_root_disk.stdout }}. The data volume must be a separate
+      disk.
+  when: keel_data_disk.stdout == keel_root_disk.stdout
+
+- name: Count block devices below the data device
+  ansible.builtin.shell: |
+    set -euo pipefail
+    lsblk -nrno NAME "{{ keel_data_device.stdout }}" | wc -l
+  register: keel_data_device_count
+  changed_when: false
+  check_mode: false
+
+- name: Refuse a data device that already has partitions
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to use {{ keel_data_device.stdout }}: it has partitions. The
+      data volume must be a whole, unpartitioned disk.
+  when: keel_data_device_count.stdout | int > 1
+
+- name: Probe the existing filesystem on the data device
+  ansible.builtin.command: blkid -o value -s TYPE "{{ keel_data_device.stdout }}"
+  register: keel_data_fstype
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse a data device that holds a non-Btrfs filesystem
+  ansible.builtin.fail:
+    msg: >-
+      Refusing to reformat {{ keel_data_device.stdout }}: it holds a
+      non-Btrfs ({{ keel_data_fstype.stdout }}) filesystem. Only an empty
+      device or an existing Btrfs filesystem is supported.
+  when:
+    - keel_data_fstype.stdout | length > 0
+    - keel_data_fstype.stdout != "btrfs"
+
+- name: Format the data device as Btrfs
+  community.general.filesystem:
+    fstype: btrfs
+    dev: "{{ keel_data_device.stdout }}"
+    opts: -L agent-data
+  when: keel_data_fstype.stdout | length == 0
+
+- name: Read the Btrfs filesystem UUID
+  ansible.builtin.command: blkid -o value -s UUID "{{ keel_data_device.stdout }}"
+  register: keel_data_uuid
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: keel_data_device.stdout | length > 0
+
+- name: Ensure the /srv/agent-data mount point exists
+  ansible.builtin.file:
+    path: /srv/agent-data
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Check whether restorecon is available
+  ansible.builtin.shell: command -v restorecon
+  register: keel_restorecon
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Mount the Btrfs top-level subvolume
+  ansible.posix.mount:
+    path: /srv/agent-data
+    src: "UUID={{ keel_data_uuid.stdout }}"
+    fstype: btrfs
+    opts: defaults,subvolid=5
+    state: mounted
+  when: keel_data_uuid.stdout | length > 0
+  notify: Restore SELinux file contexts
+
+# Skipped in --check: /srv/agent-data is not mounted yet on a fresh node.
+- name: List existing subvolumes
+  ansible.builtin.command: btrfs subvolume list /srv/agent-data
+  register: keel_existing_subvolumes
+  changed_when: false
+  check_mode: false
+  when:
+    - keel_data_uuid.stdout | length > 0
+    - not ansible_check_mode
+
+- name: Create the agent-node subvolumes
+  ansible.builtin.command: "btrfs subvolume create /srv/agent-data/{{ item.name }}"
+  loop: "{{ keel_subvolumes }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: "'path ' ~ item.name not in (keel_existing_subvolumes.stdout | default(''))"
+
+- name: Create the mount point parent directories
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ item.owner }}"
+    group: "{{ item.group }}"
+    mode: "0755"
+  loop:
+    - { path: "/home/{{ keel_exec_user }}/.local", owner: "{{ keel_exec_user }}", group: "{{ keel_exec_user }}" }
+    - { path: "/home/{{ keel_exec_user }}/.local/share", owner: "{{ keel_exec_user }}", group: "{{ keel_exec_user }}" }
+
+- name: Create the subvolume mount points
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop: "{{ keel_subvolumes }}"
+  loop_control:
+    label: "{{ item.path }}"
+
+- name: Mount the agent-node subvolumes
+  ansible.posix.mount:
+    path: "{{ item.path }}"
+    src: "UUID={{ keel_data_uuid.stdout }}"
+    fstype: btrfs
+    opts: "defaults,subvol={{ item.name }}"
+    state: mounted
+  loop: "{{ keel_subvolumes }}"
+  loop_control:
+    label: "{{ item.name }}"
+  when: keel_data_uuid.stdout | length > 0
+  notify: Restore SELinux file contexts
+
+- name: Ensure the user mount points are owned by the exec user
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+  loop: "{{ keel_subvolumes | rejectattr('name', 'equalto', '@nix') | list }}"
+  loop_control:
+    label: "{{ item.path }}"
+  notify: Restore SELinux file contexts
