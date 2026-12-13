@@ -77,6 +77,9 @@
         };
 
       # What the keel CLI runs, kept out of the workstation's own profile.
+      # Full ansible bundles ansible-core plus the ansible.posix and
+      # community.general collections, so keel configure needs no
+      # ansible-galaxy network installs.
       keelTools =
         pkgs:
         pkgs.buildEnv {
@@ -87,6 +90,7 @@
             pkgs.age
             pkgs.age-plugin-yubikey
             pkgs.bws
+            pkgs.ansible
           ];
         };
     in

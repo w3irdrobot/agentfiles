@@ -8,6 +8,7 @@ output "nodes" {
       admin_user       = module.node_1.admin_user
       exec_user        = module.node_1.exec_user
       data_device_name = module.node_1.data_device_name
+      data_volume_id   = module.node_1.data_volume_id
     }
   }
 }

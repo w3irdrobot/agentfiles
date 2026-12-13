@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # keel: create, reach, and destroy Keel nodes with the OpenTofu, jq, age,
-# age-plugin-yubikey, and bws pinned in the agentfiles flake. Fleet commands
-# work on the current directory unless --fleet names another OpenTofu root in
-# the private fleet repository.
+# age-plugin-yubikey, bws, and ansible-playbook pinned in the agentfiles
+# flake. Fleet commands work on the current directory unless --fleet names
+# another OpenTofu root in the private fleet repository.
 set -euo pipefail
 
 # macOS still ships Bash 3.2, which treats "${array[@]}" on an empty array as
@@ -23,6 +23,7 @@ JQ="$TOOLS/bin/jq"
 AGE="$TOOLS/bin/age"
 AGE_PLUGIN_YUBIKEY="$TOOLS/bin/age-plugin-yubikey"
 BWS="$TOOLS/bin/bws"
+ANSIBLE_PLAYBOOK="$TOOLS/bin/ansible-playbook"
 IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
 
 # Filled in by parse_args.
@@ -163,7 +164,7 @@ agentfiles_root() {
 }
 
 require_tools() {
-	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" ]]; then
+	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" && -x "$ANSIBLE_PLAYBOOK" ]]; then
 		# age finds the age-plugin-yubikey binary by searching PATH, so the
 		# pinned plugin has to come first once the tools are verified.
 		export PATH="$TOOLS/bin:$PATH"
@@ -873,6 +874,7 @@ print_versions() {
 	"$AGE" --version
 	"$AGE_PLUGIN_YUBIKEY" --version
 	"$BWS" --version
+	"$ANSIBLE_PLAYBOOK" --version
 }
 
 run_onboard() {

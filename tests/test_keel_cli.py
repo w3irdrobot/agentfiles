@@ -1,5 +1,5 @@
 """keel's subcommands against stub tofu, curl, ssh, jq, age, age-plugin-yubikey,
-and bws, so no Nix or network is needed.
+bws, and ansible-playbook, so no Nix or network is needed.
 
 The ssh lookups need a real jq to read the nodes JSON, and the init tests
 check key files with a real ssh-keygen; those tests skip when the tool is
@@ -84,6 +84,10 @@ STUBS = {
             print(json.dumps([{"key": "tofu_state_passphrase",
                                "value": "fixture state passphrase"}]))
         """),
+    "ansible-playbook": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("ansible-playbook 0.0.0-stub")
+        """),
     "curl": RECORD_CALL + textwrap.dedent("""\
         response = scratch / "ip.txt"
         if not response.exists():
@@ -116,6 +120,7 @@ NODE_FIELDS = (
     "admin_user",
     "exec_user",
     "data_device_name",
+    "data_volume_id",
 )
 
 
@@ -134,6 +139,7 @@ class KeelTestCase(unittest.TestCase):
         self.write_stub(self.tools / "bin/age", "age")
         self.write_stub(self.tools / "bin/age-plugin-yubikey", "age-plugin-yubikey")
         self.write_stub(self.tools / "bin/bws", "bws")
+        self.write_stub(self.tools / "bin/ansible-playbook", "ansible-playbook")
         self.write_stub(bin_dir / "curl", "curl")
         self.write_stub(bin_dir / "ssh", "ssh")
         self.write_stub(bin_dir / "ssh-add", "ssh-add")
@@ -286,7 +292,7 @@ class ToolsTests(KeelTestCase):
         self.assertIn(f"nix build {ROOT}#keel-tools --out-link {self.tools}", result.stderr)
 
     def test_a_missing_binary_alone_counts_as_missing_tools(self):
-        for name in ("tofu", "jq", "age", "age-plugin-yubikey", "bws"):
+        for name in ("tofu", "jq", "age", "age-plugin-yubikey", "bws", "ansible-playbook"):
             with self.subTest(binary=name):
                 (self.tools / f"bin/{name}").unlink()
 
@@ -309,6 +315,7 @@ class ToolsTests(KeelTestCase):
             "age-0.0-stub",
             "age-plugin-yubikey-0.0-stub",
             "bws-0.0-stub",
+            "ansible-playbook 0.0.0-stub",
         ])
 
 
