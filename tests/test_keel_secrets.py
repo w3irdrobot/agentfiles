@@ -251,6 +251,12 @@ class OnboardTestCase(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
 
+    def assert_unlock_follows_touch(self, stderr, touch_prompt, fleet_name):
+        unlock_line = f"keel: YubiKey unlocked the token for {fleet_name}"
+        self.assertIn(touch_prompt, stderr)
+        self.assertIn(unlock_line, stderr)
+        self.assertLess(stderr.index(touch_prompt), stderr.index(unlock_line))
+
     def assert_nothing_saved(self):
         self.assertEqual(self.state_files(), [])
         self.assertEqual(list(self.tmp.iterdir()), [])
@@ -262,7 +268,21 @@ class SuccessTests(OnboardTestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_onboarded("personal", KEEL_KEY)
-        self.assertIn("Onboarded fleet personal", result.stdout)
+
+    def test_reports_the_saved_token_and_the_yubikey_unlock(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        token_file = self.state / "tokens/personal.age"
+        self.assertIn(
+            f"Saved personal's Bitwarden token, encrypted to your YubiKey, at {token_file}",
+            result.stdout,
+        )
+        self.assert_unlock_follows_touch(
+            result.stderr,
+            "keel: touch the YubiKey to check that it decrypts the token",
+            "personal",
+        )
 
     def test_saved_files_are_private(self):
         result = self.onboard()
@@ -472,6 +492,14 @@ class TokenInputTests(OnboardTestCase):
 
 
 class VerificationFailureTests(OnboardTestCase):
+    def test_failed_decrypt_does_not_print_the_unlock_line(self):
+        (self.scratch / "age-decrypt-fails").touch()
+
+        result = self.onboard()
+
+        self.assert_fails(result, "couldn't decrypt")
+        self.assertNotIn("YubiKey unlocked the token", result.stderr)
+
     def test_failed_checks_save_nothing(self):
         cases = (
             ("decrypt fails", "age-decrypt-fails", (), "couldn't decrypt"),
@@ -568,6 +596,31 @@ class FleetEncryptionTests(OnboardTestCase):
         onboard = self.onboard()
         self.assertEqual(onboard.returncode, 0, onboard.stderr)
         (self.scratch / "calls.jsonl").unlink()
+
+    def test_plan_prints_the_unlock_line_after_the_touch_prompt(self):
+        self.onboard_for_run()
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+
+        result = self.keel("plan")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_unlock_follows_touch(
+            result.stderr,
+            "keel: touch the YubiKey to decrypt the token for personal",
+            "personal",
+        )
+        self.assertEqual(len(self.calls("tofu")), 1)
+
+    def test_plan_without_a_working_yubikey_prints_no_unlock_line(self):
+        self.onboard_for_run()
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+        (self.scratch / "age-decrypt-fails").touch()
+
+        result = self.keel("plan")
+
+        self.assert_fails(result, "couldn't decrypt")
+        self.assertNotIn("YubiKey unlocked the token", result.stderr)
+        self.assertEqual(self.calls("tofu"), [])
 
     def test_state_commands_require_both_onboarding_files(self):
         cases = (("plan",), ("apply",), ("destroy",), ("output",), ("ssh", "personal-1"))

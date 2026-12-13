@@ -41,6 +41,13 @@ fleet_identity_file() {
 	printf '%s/identities/%s.txt' "$STATE_DIR" "$1"
 }
 
+# Prints the touch confirmation after a successful decrypt, so the operator
+# knows the YubiKey worked before the next step runs.
+print_unlock_confirmation() {
+	local fleet_name="$1"
+	printf 'keel: YubiKey unlocked the token for %s\n' "$fleet_name" >&2
+}
+
 # A fleet's name picks its token and identity files. keel init writes it to
 # terraform.tfvars; a fleet without one there is named after its directory.
 resolve_fleet_name() {
@@ -256,6 +263,7 @@ fetch_state_passphrase() {
 	if ! decrypted="$("$AGE" --decrypt -i "$identity_file" "$token_file")"; then
 		die "the YubiKey couldn't decrypt the token for $fleet_name"
 	fi
+	print_unlock_confirmation "$fleet_name"
 	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json 2>/dev/null)"; then
 		die "bws secret list failed for $fleet_name"
 	fi
@@ -318,7 +326,7 @@ remove_onboard_work_dir() {
 # proves the YubiKey decrypts it and that Bitwarden hands back a usable state
 # passphrase for it. Leaves token.age and identity.txt in the directory.
 encrypt_and_verify_token() {
-	local work="$1"
+	local work="$1" fleet_name="$2"
 	local decrypted secrets_json problem
 	hide_secrets_from_xtrace
 
@@ -332,6 +340,7 @@ encrypt_and_verify_token() {
 	if ! decrypted="$("$AGE" --decrypt -i "$work/identity.txt" "$work/token.age")"; then
 		die "the YubiKey couldn't decrypt the token; nothing was saved"
 	fi
+	print_unlock_confirmation "$fleet_name"
 
 	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json)"; then
 		die "bws secret list failed with this token; nothing was saved"
@@ -377,10 +386,10 @@ onboard_fleet() {
 	# mktemp -d makes the directory with mode 0700.
 	onboard_work_dir="$(mktemp -d)"
 	trap remove_onboard_work_dir EXIT
-	encrypt_and_verify_token "$onboard_work_dir"
+	encrypt_and_verify_token "$onboard_work_dir" "$fleet_name"
 
 	# The token file marks a fleet as onboarded, so it goes in last.
 	install_private_file "$onboard_work_dir/identity.txt" "$identity_file"
 	install_private_file "$onboard_work_dir/token.age" "$token_file"
-	printf 'Onboarded fleet %s: %s\n' "$fleet_name" "$token_file"
+	printf "Saved %s's Bitwarden token, encrypted to your YubiKey, at %s\n" "$fleet_name" "$token_file"
 }
