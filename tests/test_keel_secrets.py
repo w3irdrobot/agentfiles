@@ -36,6 +36,13 @@ def real_tool(name):
 
 REAL_JQ = real_tool("jq")
 REAL_TOFU = real_tool("tofu")
+REAL_BWS = real_tool("bws")
+
+BWS_CONFIG_CONTENT = (
+    '[profiles.default]\n'
+    'server_base = "https://vault.bitwarden.com"\n'
+    'state_opt_out = "true"\n'
+)
 
 TOKEN = "0.stub-machine-account.token-value:c2VjcmV0"
 PASSPHRASE = "correct horse battery staple"
@@ -65,7 +72,9 @@ if config is not None:
     passphrase_sha256 = hashlib.sha256(key.pop("passphrase").encode()).hexdigest()
 record(config=config, passphrase_sha256=passphrase_sha256,
        has_encryption="TF_ENCRYPTION" in os.environ,
-       has_bws_token="BWS_ACCESS_TOKEN" in os.environ)
+       has_bws_token="BWS_ACCESS_TOKEN" in os.environ,
+       has_bws_config_file="BWS_CONFIG_FILE" in os.environ,
+       has_bws_profile="BWS_PROFILE" in os.environ)
 """
 STUBS = {
     "tofu": RECORD_RUNTIME + textwrap.dedent("""\
@@ -105,8 +114,19 @@ STUBS = {
             path.is_file() and token.encode() in path.read_bytes()
             for path in scratch.rglob("*")
         )
+        config_file = os.environ.get("BWS_CONFIG_FILE")
+        config_contents = None
+        if config_file:
+            try:
+                with open(config_file) as handle:
+                    config_contents = handle.read()
+            except OSError:
+                pass
         record(token_sha256=hashlib.sha256(token.encode()).hexdigest(),
-               token_on_disk=on_disk)
+               token_on_disk=on_disk,
+               config_file=config_file,
+               config_profile=os.environ.get("BWS_PROFILE"),
+               config_contents=config_contents)
         if (scratch / "bws-fails").exists():
             sys.exit("Error: Access token is invalid")
         sys.stdout.write((scratch / "bws-secrets.json").read_text())
@@ -252,6 +272,7 @@ class OnboardTestCase(unittest.TestCase):
         token_file = self.state / f"tokens/{fleet_name}.age"
         identity_file = self.state / f"identities/{fleet_name}.txt"
         self.assertEqual(self.state_files(), [
+            "bws.toml",
             "identities", f"identities/{fleet_name}.txt",
             "tokens", f"tokens/{fleet_name}.age",
         ])
@@ -269,7 +290,8 @@ class OnboardTestCase(unittest.TestCase):
         self.assertLess(stderr.index(touch_prompt), stderr.index(unlock_line))
 
     def assert_nothing_saved(self):
-        self.assertEqual(self.state_files(), [])
+        # bws.toml is keel's own config, not fleet secrets.
+        self.assertEqual([p for p in self.state_files() if p != "bws.toml"], [])
         self.assertEqual(list(self.tmp.iterdir()), [])
 
 
@@ -744,6 +766,115 @@ class FleetEncryptionTests(OnboardTestCase):
                     self.assertFalse(value in transcript, f"debug leaked the {label}")
 
 
+class BwsConfigTests(OnboardTestCase):
+    def onboard_with_state(self):
+        onboard = self.onboard()
+        self.assertEqual(onboard.returncode, 0, onboard.stderr)
+        self.prepare_for_plan()
+
+    def prepare_for_plan(self):
+        (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+
+    def test_onboard_passes_keels_bws_config(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (bws,) = self.calls("bws")
+        self.assertEqual(bws["config_file"], str(self.state / "bws.toml"))
+        self.assertEqual(bws["config_profile"], "default")
+        self.assertEqual(bws["config_contents"], BWS_CONFIG_CONTENT)
+
+    def test_plan_passes_keels_bws_config(self):
+        self.onboard_with_state()
+
+        result = self.keel("plan")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (bws,) = self.calls("bws")
+        self.assertEqual(bws["config_file"], str(self.state / "bws.toml"))
+        self.assertEqual(bws["config_profile"], "default")
+        self.assertEqual(bws["config_contents"], BWS_CONFIG_CONTENT)
+
+    def test_caller_set_bws_environment_is_overridden(self):
+        self.environment["BWS_CONFIG_FILE"] = "/elsewhere/bws.toml"
+        self.environment["BWS_PROFILE"] = "elsewhere"
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        (bws,) = self.calls("bws")
+        self.assertEqual(bws["config_file"], str(self.state / "bws.toml"))
+        self.assertEqual(bws["config_profile"], "default")
+
+    def test_bws_config_is_private_in_a_private_state_dir(self):
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        config = self.state / "bws.toml"
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o700)
+
+    def test_identical_bws_config_is_not_rewritten(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        config = self.state / "bws.toml"
+        mtime_before = config.stat().st_mtime_ns
+        self.prepare_for_plan()
+
+        result = self.keel("plan")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.stat().st_mtime_ns, mtime_before)
+
+    def test_changed_bws_config_is_rewritten(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        config = self.state / "bws.toml"
+        config.write_text("# clobbered\n")
+        self.prepare_for_plan()
+
+        result = self.keel("plan")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(), BWS_CONFIG_CONTENT)
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+
+    def test_tofu_and_ssh_never_see_the_bws_config_variables(self):
+        self.onboard_with_state()
+        (self.fleet / "tfplan").touch()
+        self.environment["BWS_CONFIG_FILE"] = "/elsewhere/bws.toml"
+        self.environment["BWS_PROFILE"] = "elsewhere"
+
+        for args in (("init",), ("plan",), ("apply",), ("destroy",), ("output",), ("ssh", "personal-1")):
+            with self.subTest(args=args):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel(*args)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for call in self.calls("tofu") + self.calls("ssh"):
+                    self.assertFalse(call["has_bws_config_file"])
+                    self.assertFalse(call["has_bws_profile"])
+
+    @unittest.skipUnless(REAL_BWS, "keel checks its bws.toml against a real bws")
+    def test_keels_bws_config_matches_what_real_bws_writes(self):
+        reference = self.scratch / "reference.toml"
+        commands = (
+            ["config", "server-base", "https://vault.bitwarden.com"],
+            ["config", "state-opt-out", "true"],
+        )
+        for command in commands:
+            result = subprocess.run(
+                [str(REAL_BWS), *command, "--config-file", str(reference), "--profile", "default"],
+                capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((self.state / "bws.toml").read_bytes(), reference.read_bytes())
+
+
 @unittest.skipUnless(REAL_TOFU, "encrypted round trip needs a real OpenTofu")
 class OpenTofuEncryptionTests(OnboardTestCase):
     def test_open_tofu_round_trip_encrypts_state_and_saved_plan(self):
@@ -869,6 +1000,7 @@ class InitOnboardingTests(OnboardTestCase):
             f"Saved personal's Bitwarden token, encrypted to your YubiKey, at {token_file}",
         )
         self.assertEqual(self.state_files(), [
+            "bws.toml",
             "identities", "identities/personal.txt",
             "tokens", "tokens/personal.age",
         ])

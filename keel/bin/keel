@@ -13,8 +13,9 @@ if [[ "${DEBUG:-0}" == "1" ]]; then
 	set -x
 fi
 
-# Fleet credentials come from onboarding, never from Keel's caller.
-unset BWS_ACCESS_TOKEN TF_ENCRYPTION
+# Fleet credentials come from onboarding, never from Keel's caller. BWS_CONFIG_FILE
+# and BWS_PROFILE are set for Keel's own bws calls only, never for tofu or ssh.
+unset BWS_ACCESS_TOKEN TF_ENCRYPTION BWS_CONFIG_FILE BWS_PROFILE
 
 TOOLS="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
 TOFU="$TOOLS/bin/tofu"

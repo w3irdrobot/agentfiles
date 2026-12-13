@@ -39,6 +39,11 @@ visible secret named `tofu_state_passphrase` whose value is at least 16
 characters. Create a machine-account access token for the workstation you are
 onboarding.
 
+Keel runs `bws` with its own config at `~/.local/state/keel/bws.toml` (pinned
+to the Bitwarden US cloud, with `bws`'s state cache turned off), so it never
+writes `~/.config/bws/state`. If an earlier run left that directory behind,
+remove it once: `rm -rf ~/.config/bws/state`.
+
 ## Stand up a node
 
 Fleet directories live in your private fleet repository, not here. Every fleet

@@ -16,6 +16,15 @@ STATE_DIR="${KEEL_STATE_DIR:-$HOME/.local/state/keel}"
 STATE_PASSPHRASE_KEY="tofu_state_passphrase"
 MIN_STATE_PASSPHRASE_LENGTH=16
 
+# Keel's bws config, byte-for-byte what `bws config server-base ...` and
+# `bws config state-opt-out true ...` write for the default profile. It pins
+# the Bitwarden US cloud and turns off bws's state cache, so bws never writes
+# to ~/.config/bws/state. It holds no secrets.
+BWS_CONFIG_CONTENT='[profiles.default]
+server_base = "https://vault.bitwarden.com"
+state_opt_out = "true"
+'
+
 # Filled in by load_yubikey_identities, one entry per identity on a connected
 # YubiKey: the comment block and AGE-PLUGIN-YUBIKEY line as the plugin printed
 # them, the recipient from that block, and a label for prompts.
@@ -39,6 +48,31 @@ fleet_token_file() {
 
 fleet_identity_file() {
 	printf '%s/identities/%s.txt' "$STATE_DIR" "$1"
+}
+
+bws_config_file() {
+	printf '%s/bws.toml' "$STATE_DIR"
+}
+
+# Writes $STATE_DIR/bws.toml, creating the state directory private if needed.
+# An identical file is left alone; anything else is replaced atomically.
+ensure_bws_config() {
+	local target
+	target="$(bws_config_file)"
+
+	if [[ -f "$target" ]] && printf '%s' "$BWS_CONFIG_CONTENT" | cmp -s - "$target"; then
+		return
+	fi
+
+	(umask 077 && mkdir -p "$STATE_DIR")
+	chmod 700 "$STATE_DIR"
+
+	local tmp
+	# mktemp creates the file 0600; the rename keeps the target atomic.
+	tmp="$(mktemp "$STATE_DIR/.bws.toml.XXXXXX")"
+	printf '%s' "$BWS_CONFIG_CONTENT" >"$tmp"
+	chmod 600 "$tmp"
+	mv -f "$tmp" "$target"
 }
 
 # Prints the touch confirmation after a successful decrypt, so the operator
@@ -264,7 +298,8 @@ fetch_state_passphrase() {
 		die "the YubiKey couldn't decrypt the token for $fleet_name"
 	fi
 	print_unlock_confirmation "$fleet_name"
-	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json 2>/dev/null)"; then
+	ensure_bws_config
+	if ! secrets_json="$(BWS_CONFIG_FILE="$(bws_config_file)" BWS_PROFILE=default BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json 2>/dev/null)"; then
 		die "bws secret list failed for $fleet_name"
 	fi
 	if ! problem="$(state_passphrase_problem "$secrets_json" 2>/dev/null)"; then
@@ -342,7 +377,8 @@ encrypt_and_verify_token() {
 	fi
 	print_unlock_confirmation "$fleet_name"
 
-	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json)"; then
+	ensure_bws_config
+	if ! secrets_json="$(BWS_CONFIG_FILE="$(bws_config_file)" BWS_PROFILE=default BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json)"; then
 		die "bws secret list failed with this token; nothing was saved"
 	fi
 	if ! problem="$(state_passphrase_problem "$secrets_json")"; then
