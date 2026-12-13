@@ -69,6 +69,8 @@ record(config=config, passphrase_sha256=passphrase_sha256,
 """
 STUBS = {
     "tofu": RECORD_RUNTIME + textwrap.dedent("""\
+        if (scratch / "tofu-fails").exists():
+            sys.exit(42)
         if sys.argv[2:] == ["output", "-json", "nodes"]:
             print(json.dumps({"personal-1": {"public_ip": "192.0.2.5", "exec_user": "agent"}}))
         """),
@@ -164,6 +166,7 @@ class OnboardTestCase(unittest.TestCase):
             "KEEL_TOOLS": str(self.tools),
             "KEEL_TEST_SCRATCH": str(self.scratch),
         }
+        self.keel_bin = KEEL
 
     def write_stub(self, name):
         path = self.tools / "bin" / name
@@ -179,24 +182,24 @@ class OnboardTestCase(unittest.TestCase):
     def onboard(self, *args, token=TOKEN):
         """Run keel onboard --token-stdin in the fleet, piping in token."""
         return subprocess.run(
-            [str(KEEL), "onboard", "--token-stdin", *args],
+            [str(self.keel_bin), "onboard", "--token-stdin", *args],
             env=self.environment, cwd=self.fleet, input=token + "\n",
             capture_output=True, text=True,
         )
 
     def keel(self, *args):
         return subprocess.run(
-            [str(KEEL), *args], env=self.environment, cwd=self.fleet,
+            [str(self.keel_bin), *args], env=self.environment, cwd=self.fleet,
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60,
         )
 
-    def onboard_on_terminal(self, *args, replies):
-        """Run keel onboard on a pseudo-terminal, answering each prompt in
-        replies, a list of (prompt, answer), only once the prompt shows up.
-        Returns the exit code and everything the terminal displayed."""
+    def keel_on_terminal(self, *args, replies, cwd=None):
+        """Run keel on a pseudo-terminal, answering each prompt in replies, a
+        list of (prompt, answer), only once the prompt shows up. Returns the
+        exit code and everything the terminal displayed."""
         master, slave = pty.openpty()
         process = subprocess.Popen(
-            [str(KEEL), "onboard", *args], cwd=self.fleet, env=self.environment,
+            [str(self.keel_bin), *args], cwd=cwd or self.fleet, env=self.environment,
             stdin=slave, stdout=slave, stderr=slave, close_fds=True,
         )
         os.close(slave)
@@ -221,12 +224,20 @@ class OnboardTestCase(unittest.TestCase):
         self.assertEqual(pending, [], transcript.decode(errors="replace"))
         return returncode, transcript.decode(errors="replace")
 
-    def calls(self, command):
+    def onboard_on_terminal(self, *args, replies):
+        """Run keel onboard on a pseudo-terminal, answering each prompt in
+        replies, a list of (prompt, answer), only once the prompt shows up.
+        Returns the exit code and everything the terminal displayed."""
+        return self.keel_on_terminal("onboard", *args, replies=replies)
+
+    def all_calls(self):
         log = self.scratch / "calls.jsonl"
         if not log.exists():
             return []
-        calls = [json.loads(line) for line in log.read_text().splitlines()]
-        return [call for call in calls if call["command"] == command]
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def calls(self, command):
+        return [call for call in self.all_calls() if call["command"] == command]
 
     def encrypted_recipient(self):
         (encrypt,) = [call for call in self.calls("age") if call["args"][0] == "--encrypt"]
@@ -475,7 +486,7 @@ class TokenInputTests(OnboardTestCase):
 
     def test_no_terminal_without_token_stdin_is_refused(self):
         result = subprocess.run(
-            [str(KEEL), "onboard"], env=self.environment, cwd=self.fleet,
+            [str(self.keel_bin), "onboard"], env=self.environment, cwd=self.fleet,
             stdin=subprocess.DEVNULL, capture_output=True, text=True,
         )
 
@@ -577,7 +588,7 @@ class OptionTests(OnboardTestCase):
         for option in ("--recipient", "--token-stdin", "--force"):
             with self.subTest(option=option):
                 result = subprocess.run(
-                    [str(KEEL), "plan", option, "age1yubikey1qkeelone"],
+                    [str(self.keel_bin), "plan", option, "age1yubikey1qkeelone"],
                     env=self.environment, cwd=self.fleet,
                     capture_output=True, text=True,
                 )
@@ -780,6 +791,231 @@ class OpenTofuEncryptionTests(OnboardTestCase):
                 self.assertNotEqual(bare.returncode, 0)
                 self.assertIn("encrypted", bare.stderr.lower())
 
+
+@unittest.skipUnless(shutil.which("ssh-keygen"), "keel init checks key files with ssh-keygen")
+class InitOnboardingTests(OnboardTestCase):
+    """keel init onboards an un-onboarded fleet when stdin is a terminal."""
+
+    def setUp(self):
+        super().setUp()
+        # A fresh, empty directory for the new fleet, plus a scratch checkout
+        # so scaffolding can resolve the template and a pushed ref.
+        self.new_fleet = self.scratch / "new-fleet"
+        self.new_fleet.mkdir()
+        for name in ("root", "agent"):
+            subprocess.run(
+                ["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", f"{name}@example",
+                 "-f", str(self.scratch / name)],
+                check=True, stdin=subprocess.DEVNULL, capture_output=True,
+            )
+        self.checkout = self.scratch / "checkout"
+        (self.checkout / "keel/bin").mkdir(parents=True)
+        shutil.copy2(ROOT / "keel/bin/keel", self.checkout / "keel/bin/keel")
+        shutil.copytree(ROOT / "keel/lib", self.checkout / "keel/lib")
+        shutil.copytree(ROOT / "keel/templates", self.checkout / "keel/templates")
+        self.git("init", "-q")
+        self.git("add", ".")
+        self.git(
+            "-c", "user.name=Keel Tests",
+            "-c", "user.email=keel@example.invalid",
+            "commit", "-qm", "template",
+        )
+        self.git("branch", "-M", "main")
+        self.git("update-ref", "refs/remotes/origin/main", "HEAD")
+        self.ref = self.git("rev-parse", "HEAD").strip()
+        self.keel_bin = self.checkout / "keel/bin/keel"
+
+    def git(self, *args):
+        result = subprocess.run(
+            ["git", *args], cwd=self.checkout, capture_output=True, text=True
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return result.stdout
+
+    def scaffold_args(self, *extra):
+        return (
+            "init",
+            "--name", "personal",
+            "--region", "us-east-2",
+            "--instance-type", "t3.medium",
+            "--key-name", "alex",
+            "--ref", self.ref,
+            "--root-key", str(self.scratch / "root.pub"),
+            "--agent-key", str(self.scratch / "agent.pub"),
+            *extra,
+        )
+
+    def scaffold_on_terminal(self, replies):
+        return self.keel_on_terminal(
+            *self.scaffold_args(), replies=replies, cwd=self.new_fleet,
+        )
+
+    def command_order(self):
+        return [call["command"] for call in self.all_calls()]
+
+    def assert_ran_before(self, first, second):
+        order = self.command_order()
+        self.assertIn(first, order)
+        self.assertIn(second, order)
+        self.assertLess(order.index(first), order.index(second))
+
+    def test_new_fleet_on_a_terminal_onboards_after_tofu_init(self):
+        returncode, transcript = self.scaffold_on_terminal([(TOKEN_PROMPT, TOKEN)])
+
+        self.assertEqual(returncode, 0, transcript)
+        token_file = self.state / "tokens/personal.age"
+        self.assertEqual(
+            transcript.rstrip().splitlines()[-1],
+            f"Saved personal's Bitwarden token, encrypted to your YubiKey, at {token_file}",
+        )
+        self.assertEqual(self.state_files(), [
+            "identities", "identities/personal.txt",
+            "tokens", "tokens/personal.age",
+        ])
+        self.assertTrue((self.new_fleet / "main.tf").exists())
+        (tofu,) = self.calls("tofu")
+        self.assertFalse(tofu["has_encryption"])
+        self.assert_ran_before("tofu", "age")
+
+    def test_new_fleet_onboarding_failure_leaves_it_initialized(self):
+        (self.scratch / "bws-fails").touch()
+
+        returncode, transcript = self.scaffold_on_terminal([(TOKEN_PROMPT, TOKEN)])
+
+        self.assertNotEqual(returncode, 0)
+        self.assertIn("keel: the fleet is initialized; run keel onboard to finish", transcript)
+        self.assertTrue((self.new_fleet / "main.tf").exists())
+        self.assert_nothing_saved()
+        self.assert_ran_before("tofu", "bws")
+
+    def test_failing_tofu_init_skips_onboarding_and_keeps_its_exit_code(self):
+        (self.scratch / "tofu-fails").touch()
+
+        returncode, transcript = self.scaffold_on_terminal(replies=[])
+
+        self.assertEqual(returncode, 42)
+        self.assertNotIn(TOKEN_PROMPT, transcript)
+        self.assertEqual(self.calls("bws"), [])
+        self.assertEqual(self.calls("age"), [])
+        self.assertTrue((self.new_fleet / "main.tf").exists())
+
+    def test_failing_tofu_init_without_a_terminal_keeps_its_exit_code(self):
+        (self.scratch / "tofu-fails").touch()
+
+        result = subprocess.run(
+            [str(self.keel_bin), *self.scaffold_args()], env=self.environment,
+            cwd=self.new_fleet, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True,
+        )
+
+        self.assertEqual(result.returncode, 42)
+        self.assertEqual(self.calls("bws"), [])
+        self.assertEqual(self.calls("age"), [])
+
+    def test_new_fleet_without_a_terminal_ends_with_the_onboard_reminder(self):
+        result = subprocess.run(
+            [str(self.keel_bin), *self.scaffold_args()], env=self.environment,
+            cwd=self.new_fleet, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True,
+        )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stderr.rstrip().splitlines()[-1],
+            "keel: run keel onboard before keel plan",
+        )
+        (tofu,) = self.calls("tofu")
+        self.assertFalse(tofu["has_encryption"])
+        self.assertEqual(self.calls("age"), [])
+        self.assertEqual(self.calls("bws"), [])
+        self.assertEqual(self.state_files(), [])
+
+    def test_cloned_fleet_with_encrypted_state_onboards_then_runs_tofu(self):
+        (self.fleet / "main.tf").write_text("# cloned fleet\n")
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+
+        returncode, transcript = self.keel_on_terminal(
+            "init", replies=[(TOKEN_PROMPT, TOKEN)],
+        )
+
+        self.assertEqual(returncode, 0, transcript)
+        self.assert_onboarded("personal", KEEL_KEY)
+        (tofu,) = self.calls("tofu")
+        self.assertTrue(tofu["has_encryption"])
+        self.assertEqual(
+            tofu["passphrase_sha256"], hashlib.sha256(PASSPHRASE.encode()).hexdigest()
+        )
+        self.assert_ran_before("bws", "tofu")
+
+    def test_existing_fleet_without_state_onboards_then_loads_encryption(self):
+        (self.fleet / "main.tf").write_text("# existing fleet\n")
+
+        returncode, transcript = self.keel_on_terminal(
+            "init", replies=[(TOKEN_PROMPT, TOKEN)],
+        )
+
+        self.assertEqual(returncode, 0, transcript)
+        self.assert_onboarded("personal", KEEL_KEY)
+        (tofu,) = self.calls("tofu")
+        self.assertTrue(tofu["has_encryption"])
+        self.assertEqual(
+            tofu["passphrase_sha256"], hashlib.sha256(PASSPHRASE.encode()).hexdigest()
+        )
+        self.assert_ran_before("bws", "tofu")
+
+    def test_cloned_fleet_with_state_without_a_terminal_fails_naming_onboard(self):
+        (self.fleet / "main.tf").write_text("# cloned fleet\n")
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+
+        result = self.keel("init")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("run keel onboard", result.stderr)
+        self.assertEqual(self.calls("tofu"), [])
+        self.assertEqual(self.state_files(), [])
+
+    def test_plaintext_state_is_refused_before_the_token_prompt(self):
+        (self.fleet / "main.tf").write_text("# cloned fleet\n")
+        (self.fleet / "terraform.tfstate").write_text('{"version":4,"resources":[]}')
+
+        returncode, transcript = self.keel_on_terminal("init", replies=[])
+
+        self.assertNotEqual(returncode, 0)
+        self.assertIn("plaintext state migration is unsupported", transcript)
+        self.assertNotIn(TOKEN_PROMPT, transcript)
+        self.assertEqual(self.calls("age"), [])
+        self.assertEqual(self.state_files(), [])
+
+    def test_an_onboarded_fleet_does_not_prompt_on_a_terminal(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        (self.scratch / "calls.jsonl").unlink()
+        (self.fleet / "main.tf").write_text("# existing fleet\n")
+
+        returncode, transcript = self.keel_on_terminal("init", replies=[])
+
+        self.assertEqual(returncode, 0, transcript)
+        self.assertNotIn(TOKEN_PROMPT, transcript)
+        (tofu,) = self.calls("tofu")
+        self.assertTrue(tofu["has_encryption"])
+
+    def test_an_onboarded_fleet_keeps_tofus_exit_code(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        (self.fleet / "main.tf").write_text("# existing fleet\n")
+        (self.scratch / "tofu-fails").touch()
+
+        result = self.keel("init")
+
+        self.assertEqual(result.returncode, 42)
+
+    def test_debug_trace_leaks_no_secrets_during_init_with_onboarding(self):
+        self.environment["DEBUG"] = "1"
+
+        returncode, transcript = self.scaffold_on_terminal([(TOKEN_PROMPT, TOKEN)])
+
+        self.assertEqual(returncode, 0, transcript)
+        self.assertIn("+ ", transcript)
+        for value in (TOKEN, PASSPHRASE):
+            self.assertNotIn(value, transcript)
 
 if __name__ == "__main__":
     unittest.main()
