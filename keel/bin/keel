@@ -13,8 +13,9 @@ if [[ "${DEBUG:-0}" == "1" ]]; then
 	set -x
 fi
 
-# Fleet credentials come from onboarding, never from Keel's caller.
-unset BWS_ACCESS_TOKEN TF_ENCRYPTION
+# Fleet credentials come from onboarding, never from Keel's caller. BWS_CONFIG_FILE
+# and BWS_PROFILE are set for Keel's own bws calls only, never for tofu or ssh.
+unset BWS_ACCESS_TOKEN TF_ENCRYPTION BWS_CONFIG_FILE BWS_PROFILE
 
 TOOLS="${KEEL_TOOLS:-$HOME/.local/state/keel/tools}"
 TOFU="$TOOLS/bin/tofu"
@@ -63,8 +64,12 @@ Commands:
        [--agent-key <file>] [--ref <ref>] [-- <tofu args>]
                                       In a directory without .tf files, write a
                                       new fleet from the pinned template, then
-                                      run tofu init. With .tf files, only run
-                                      tofu init.
+                                      run tofu init. On a terminal with an
+                                      un-onboarded fleet, onboards it too: after
+                                      tofu init for a new fleet, before it for
+                                      an existing one. Without a terminal,
+                                      never onboards. With .tf files, skips
+                                      scaffolding.
   onboard [--fleet <dir>] [--recipient <recipient>] [--token-stdin] [--force]
                                       Save this workstation's Bitwarden Secrets
                                       Manager access token for the fleet,
@@ -124,7 +129,6 @@ Environment:
 
 Examples:
   keel init
-  keel onboard
   keel plan --bootstrap-ssh
   keel apply
   keel ssh personal-1
@@ -618,11 +622,38 @@ write_scaffold() {
 	write_gitignore
 }
 
+# Runs tofu init for the fleet and leaves its exit status in init_tofu_status,
+# so callers decide what happens afterwards. Shares the caller's stdin, so a
+# terminal stays attached.
+run_tofu_init() {
+	init_tofu_status=0
+	"$TOFU" "-chdir=$fleet" init "$@" || init_tofu_status=$?
+}
+
+# Runs the onboarding keel onboard performs and leaves its exit status in
+# init_onboard_status, the way run_tofu_init leaves tofu's. set -e comes off
+# around the call so a failed onboarding reaches init_fleet as a status
+# instead of ending keel; the subshell puts it back on, because a plain
+# `... || status=$?` would turn it off inside the subshell too and let a
+# failed install fall through to onboard_fleet's Saved line. The subshell
+# keeps onboard_fleet's die from ending keel; its EXIT trap fires there and
+# still removes the work dir.
+onboard_during_init() {
+	set +e
+	(
+		set -e
+		onboard_fleet "$fleet"
+	)
+	init_onboard_status=$?
+	set -e
+}
+
 init_fleet() {
 	parse_args init "$@"
 	shift "$parsed_count"
 
 	local fleet_name checkout scaffolded=false
+	local init_tofu_status init_onboard_status
 	if fleet_has_tf_files "$fleet" || fleet_has_state "$fleet"; then
 		if init_scaffolding_requested; then
 			usage_error "keel init scaffolding flags need a directory without .tf files or state"
@@ -639,13 +670,53 @@ init_fleet() {
 		scaffolded=true
 	fi
 
-	if fleet_has_state "$fleet" || fleet_is_onboarded "$fleet_name"; then
+	# An already-onboarded fleet behaves as it always has: load encryption,
+	# then tofu init with TF_ENCRYPTION.
+	if fleet_is_onboarded "$fleet_name"; then
 		load_tf_encryption "$fleet" "$fleet_name"
-	elif [[ "$scaffolded" == true ]]; then
-		printf 'keel: run keel onboard before keel plan\n' >&2
+		run_tofu_init "$@"
+		exit "$init_tofu_status"
 	fi
 
-	exec "$TOFU" "-chdir=$fleet" init "$@"
+	# A new fleet has no state to encrypt yet, so tofu init comes first and
+	# onboarding follows. Without a terminal the reminder lands after tofu's
+	# output; with one, a failed tofu init skips onboarding.
+	if [[ "$scaffolded" == true ]]; then
+		run_tofu_init "$@"
+		if [[ ! -t 0 ]]; then
+			printf 'keel: run keel onboard before keel plan\n' >&2
+			exit "$init_tofu_status"
+		fi
+		if ((init_tofu_status != 0)); then
+			exit "$init_tofu_status"
+		fi
+		onboard_during_init
+		if ((init_onboard_status != 0)); then
+			printf 'keel: the fleet is initialized; run keel onboard to finish\n' >&2
+			exit 1
+		fi
+		exit 0
+	fi
+
+	# An existing fleet that isn't onboarded. Onboarding comes first so the
+	# encryption can be loaded, but plaintext state is refused before the
+	# token prompt. Without a terminal, loading the encryption still fails
+	# naming keel onboard, as it always has.
+	if [[ -t 0 ]]; then
+		check_not_plaintext_state "$fleet"
+		onboard_during_init
+		if ((init_onboard_status != 0)); then
+			exit 1
+		fi
+		load_tf_encryption "$fleet" "$fleet_name"
+		run_tofu_init "$@"
+		exit "$init_tofu_status"
+	fi
+	if fleet_has_state "$fleet"; then
+		load_tf_encryption "$fleet" "$fleet_name"
+	fi
+	run_tofu_init "$@"
+	exit "$init_tofu_status"
 }
 
 require_saved_plan() {

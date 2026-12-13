@@ -16,6 +16,15 @@ STATE_DIR="${KEEL_STATE_DIR:-$HOME/.local/state/keel}"
 STATE_PASSPHRASE_KEY="tofu_state_passphrase"
 MIN_STATE_PASSPHRASE_LENGTH=16
 
+# Keel's bws config, byte-for-byte what `bws config server-base ...` and
+# `bws config state-opt-out true ...` write for the default profile. It pins
+# the Bitwarden US cloud and turns off bws's state cache, so bws never writes
+# to ~/.config/bws/state. It holds no secrets.
+BWS_CONFIG_CONTENT='[profiles.default]
+server_base = "https://vault.bitwarden.com"
+state_opt_out = "true"
+'
+
 # Filled in by load_yubikey_identities, one entry per identity on a connected
 # YubiKey: the comment block and AGE-PLUGIN-YUBIKEY line as the plugin printed
 # them, the recipient from that block, and a label for prompts.
@@ -39,6 +48,59 @@ fleet_token_file() {
 
 fleet_identity_file() {
 	printf '%s/identities/%s.txt' "$STATE_DIR" "$1"
+}
+
+bws_config_file() {
+	printf '%s/bws.toml' "$STATE_DIR"
+}
+
+# Creates the directory that holds a saved private file, private.
+prepare_private_dir() {
+	local dir="$1"
+	(umask 077 && mkdir -p "$dir") && chmod 700 "$dir"
+}
+
+# Writes $STATE_DIR/bws.toml, creating the state directory private if needed.
+# An identical file is left alone apart from its mode; anything else is
+# replaced atomically. Returns non-zero when the file can't be written or
+# repaired, so callers die before bws runs without its config.
+ensure_bws_config() {
+	local target
+	target="$(bws_config_file)"
+
+	# Callers check this function's status, which turns set -e off for its
+	# body, so every failure is checked here.
+	prepare_private_dir "$STATE_DIR" || return 1
+
+	if [[ -f "$target" ]]; then
+		if printf '%s' "$BWS_CONFIG_CONTENT" | cmp -s - "$target"; then
+			# Only the mode may need repair; the content is not rewritten.
+			chmod 600 "$target" || return 1
+			return
+		fi
+	elif [[ -e "$target" ]]; then
+		# mv would move into a directory, so a non-regular file is refused.
+		return 1
+	fi
+
+	local tmp
+	# mktemp creates the file 0600; the rename keeps the target atomic.
+	if ! {
+		tmp="$(mktemp "$STATE_DIR/.bws.toml.XXXXXX")" &&
+			printf '%s' "$BWS_CONFIG_CONTENT" >"$tmp" &&
+			chmod 600 "$tmp" &&
+			mv -f "$tmp" "$target"
+	}; then
+		[[ -n "${tmp:-}" ]] && rm -f -- "$tmp"
+		return 1
+	fi
+}
+
+# Prints the touch confirmation after a successful decrypt, so the operator
+# knows the YubiKey worked before the next step runs.
+print_unlock_confirmation() {
+	local fleet_name="$1"
+	printf 'keel: YubiKey unlocked the token for %s\n' "$fleet_name" >&2
 }
 
 # A fleet's name picks its token and identity files. keel init writes it to
@@ -256,7 +318,9 @@ fetch_state_passphrase() {
 	if ! decrypted="$("$AGE" --decrypt -i "$identity_file" "$token_file")"; then
 		die "the YubiKey couldn't decrypt the token for $fleet_name"
 	fi
-	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json 2>/dev/null)"; then
+	print_unlock_confirmation "$fleet_name"
+	ensure_bws_config || die "couldn't write the bws config at $(bws_config_file)"
+	if ! secrets_json="$(BWS_CONFIG_FILE="$(bws_config_file)" BWS_PROFILE=default BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json 2>/dev/null)"; then
 		die "bws secret list failed for $fleet_name"
 	fi
 	if ! problem="$(state_passphrase_problem "$secrets_json" 2>/dev/null)"; then
@@ -318,7 +382,7 @@ remove_onboard_work_dir() {
 # proves the YubiKey decrypts it and that Bitwarden hands back a usable state
 # passphrase for it. Leaves token.age and identity.txt in the directory.
 encrypt_and_verify_token() {
-	local work="$1"
+	local work="$1" fleet_name="$2"
 	local decrypted secrets_json problem
 	hide_secrets_from_xtrace
 
@@ -332,8 +396,10 @@ encrypt_and_verify_token() {
 	if ! decrypted="$("$AGE" --decrypt -i "$work/identity.txt" "$work/token.age")"; then
 		die "the YubiKey couldn't decrypt the token; nothing was saved"
 	fi
+	print_unlock_confirmation "$fleet_name"
 
-	if ! secrets_json="$(BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json)"; then
+	ensure_bws_config || die "couldn't write the bws config at $(bws_config_file)"
+	if ! secrets_json="$(BWS_CONFIG_FILE="$(bws_config_file)" BWS_PROFILE=default BWS_ACCESS_TOKEN="$decrypted" "$BWS" secret list -o json)"; then
 		die "bws secret list failed with this token; nothing was saved"
 	fi
 	if ! problem="$(state_passphrase_problem "$secrets_json")"; then
@@ -345,18 +411,52 @@ encrypt_and_verify_token() {
 }
 
 # Copies a file next to its target, then renames it into place, so the target
-# is never half written. The directory is made private first.
+# is never half written. The directory is made private first. Returns
+# non-zero when the target can't be replaced, so callers die before
+# onboarding reports success.
 install_private_file() {
 	local source="$1" target="$2"
 	local dir staged
 	dir="$(dirname "$target")"
 
-	(umask 077 && mkdir -p "$dir")
-	chmod 700 "$dir"
+	# Callers check this function's status, which turns set -e off for its
+	# body, so every failure is checked here.
+	if [[ -e "$target" && ! -f "$target" ]]; then
+		# mv would move the staged file into a directory, so a non-regular
+		# target is refused.
+		return 1
+	fi
+	if ! prepare_private_dir "$dir"; then
+		return 1
+	fi
 	# mktemp creates the staged file with mode 0600, and cp keeps that mode.
-	staged="$(mktemp "$dir/.keel-XXXXXX")"
-	cp "$source" "$staged"
-	mv -f "$staged" "$target"
+	staged="$(mktemp "$dir/.keel-XXXXXX")" || return 1
+	# Remove the staged file if copying or renaming fails, so a failed
+	# onboarding leaves nothing behind.
+	if ! { cp "$source" "$staged" && mv -f "$staged" "$target"; }; then
+		rm -f -- "$staged"
+		return 1
+	fi
+}
+
+# Installs the identity and token where onboard_fleet saves them, the token
+# last because it marks the fleet as onboarded. When the token install fails,
+# an identity this install just created is removed with it, so a failed
+# onboarding leaves nothing behind; an identity that predates the run, like
+# the one a --force replacement overwrites, is left alone.
+install_onboard_files() {
+	local work="$1" identity_file="$2" token_file="$3"
+	local identity_is_new=false
+	if [[ ! -e "$identity_file" ]]; then
+		identity_is_new=true
+	fi
+	install_private_file "$work/identity.txt" "$identity_file" || return 1
+	if ! install_private_file "$work/token.age" "$token_file"; then
+		if [[ "$identity_is_new" == true ]]; then
+			rm -f -- "$identity_file"
+		fi
+		return 1
+	fi
 }
 
 onboard_fleet() {
@@ -377,10 +477,13 @@ onboard_fleet() {
 	# mktemp -d makes the directory with mode 0700.
 	onboard_work_dir="$(mktemp -d)"
 	trap remove_onboard_work_dir EXIT
-	encrypt_and_verify_token "$onboard_work_dir"
+	encrypt_and_verify_token "$onboard_work_dir" "$fleet_name"
 
-	# The token file marks a fleet as onboarded, so it goes in last.
-	install_private_file "$onboard_work_dir/identity.txt" "$identity_file"
-	install_private_file "$onboard_work_dir/token.age" "$token_file"
-	printf 'Onboarded fleet %s: %s\n' "$fleet_name" "$token_file"
+	# Both target directories are prepared before either file is installed,
+	# so an unusable one fails the run before anything is saved.
+	prepare_private_dir "$(dirname "$identity_file")"
+	prepare_private_dir "$(dirname "$token_file")"
+	install_onboard_files "$onboard_work_dir" "$identity_file" "$token_file" ||
+		die "couldn't save the onboarding files for $fleet_name"
+	printf "Saved %s's Bitwarden token, encrypted to your YubiKey, at %s\n" "$fleet_name" "$token_file"
 }

@@ -39,6 +39,11 @@ visible secret named `tofu_state_passphrase` whose value is at least 16
 characters. Create a machine-account access token for the workstation you are
 onboarding.
 
+Keel runs `bws` with its own config at `~/.local/state/keel/bws.toml` (pinned
+to the Bitwarden US cloud, with `bws`'s state cache turned off), so it never
+writes `~/.config/bws/state`. If an earlier run left that directory behind,
+remove it once: `rm -rf ~/.config/bws/state`.
+
 ## Stand up a node
 
 Fleet directories live in your private fleet repository, not here. Every fleet
@@ -51,7 +56,6 @@ From an empty fleet directory:
 ```bash
 mkdir -p ~/projects/fleets/personal && cd ~/projects/fleets/personal
 keel init
-keel onboard
 keel plan --bootstrap-ssh
 keel apply
 ```
@@ -61,17 +65,25 @@ keel apply
   name in lowercase), and root and agent SSH public keys from `ssh-add -L`.
   Without a terminal, supply `--root-key <file>` and `--agent-key <file>` and
   override the other defaults as needed with `--name`, `--region`,
-  `--instance-type`, or `--key-name`. A new fleet initializes before onboarding
-  and reminds you to run `keel onboard` before `keel plan`. With existing `.tf`
-  files, `init` skips scaffolding. Once `terraform.tfstate` exists, `init`
-  requires onboarding and encrypted state.
-- `keel onboard` prompts silently for the fleet's Bitwarden access token.
-  With one YubiKey identity it selects that one; with several it prompts you to
-  choose, or `--recipient <age1yubikey1...>` picks one (required with several
-  identities and no terminal). Use `--token-stdin` to read one line from stdin
-  and `--force` to replace a saved token. Touch the YubiKey when prompted. Keel
-  saves the encrypted token and identity only after checking that the YubiKey
-  can decrypt the token and Bitwarden returns a usable state passphrase.
+  `--instance-type`, or `--key-name`. On a terminal, `init` scaffolds the
+  fleet, runs `tofu init`, and onboards this workstation (one token prompt,
+  one YubiKey touch). Without a terminal, `init` never onboards: a new fleet
+  ends with `keel: run keel onboard before keel plan`, and an existing fleet
+  with state fails until you run `keel onboard`. If onboarding itself fails,
+  the fleet stays initialized; run `keel onboard` to finish. With existing
+  `.tf` files, `init` skips scaffolding, onboards first on a terminal, and
+  then runs `tofu init` with encrypted state. Once `terraform.tfstate` exists,
+  `init` requires onboarding and encrypted state.
+- `keel onboard` runs the token onboarding that `keel init` runs for you.
+  Reach for it directly to replace a saved token (`--force`), to read the
+  token from stdin in a script (`--token-stdin`), or to finish an
+  interrupted onboarding. It prompts silently for the fleet's Bitwarden
+  access token. With one YubiKey identity it selects that one; with several
+  it prompts you to choose, or `--recipient <age1yubikey1...>` picks one
+  (required with several identities and no terminal). Touch the YubiKey when
+  prompted. Keel saves the encrypted token and identity only after checking
+  that the YubiKey can decrypt the token and Bitwarden returns a usable state
+  passphrase.
 - `keel plan --bootstrap-ssh` looks up this machine's public IPv4, opens port 22
   to that `/32` (use `--ssh-cidr <cidr>` for a specific CIDR, or omit both to
   keep port 22 closed), and saves the encrypted plan to `tfplan`.
@@ -97,14 +109,20 @@ keel destroy --yes
 ## Use an existing fleet on another workstation
 
 After workstation setup, clone the private fleet repository and enter the
-fleet directory. Onboard this workstation with its own access token for the
-same fleet and state passphrase, then initialize OpenTofu.
+fleet directory. One command onboards this workstation with its own access
+token (touch the YubiKey when prompted), loads the encryption, and
+initializes OpenTofu:
 
 ```bash
-keel onboard
 keel init
 keel ssh personal-1
 ```
+
+`init` onboards on a terminal before running `tofu init` when the fleet
+isn't onboarded yet, which takes two YubiKey touches on first run. If
+onboarding is interrupted, re-run `keel init`. A fleet with plaintext
+`terraform.tfstate` is refused before the token prompt; Keel never migrates
+plaintext state.
 
 ## Fleet files, keys, and state
 
@@ -130,7 +148,8 @@ keel ssh personal-1
 - **Workstation files:** Onboarding stores the encrypted token in
   `~/.local/state/keel/tokens/<fleet>.age` and the non-secret YubiKey identity
   stub in `~/.local/state/keel/identities/<fleet>.txt`. `KEEL_STATE_DIR`
-  overrides the `~/.local/state/keel/` base for those files. `<fleet>` comes from
+  overrides the `~/.local/state/keel/` base for those files and for Keel's
+  own `bws.toml` config. `<fleet>` comes from
   `fleet_name` in `terraform.tfvars` or defaults to the fleet directory name.
   Keel keeps these files on the workstation, outside the fleet repository.
   For `plan`, `apply`, `destroy`, `output`, and `ssh`, Keel requires onboarding

@@ -59,12 +59,24 @@ STUBS = {
                 print("{}")
         """),
     "age": RECORD_CALL + textwrap.dedent("""\
+        import base64
         if sys.argv[1:] == ["--version"]:
             print("age-0.0-stub")
+        elif sys.argv[1] == "--encrypt":
+            output = Path(sys.argv[sys.argv.index("-o") + 1])
+            recipient = sys.argv[sys.argv.index("-r") + 1]
+            output.write_text(recipient + "\\n" + base64.b64encode(sys.stdin.buffer.read()).decode())
         elif sys.argv[1] == "--decrypt":
             print("fixture token")
         """),
-    "age-plugin-yubikey": RECORD_CALL + 'print("age-plugin-yubikey-0.0-stub")\n',
+    "age-plugin-yubikey": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("age-plugin-yubikey-0.0-stub")
+        elif sys.argv[1:] == ["--identity"]:
+            listing = scratch / "yubikeys.txt"
+            if listing.exists():
+                sys.stdout.write(listing.read_text())
+        """),
     "bws": RECORD_CALL + textwrap.dedent("""\
         if sys.argv[1:] == ["--version"]:
             print("bws-0.0-stub")
@@ -215,6 +227,15 @@ class HelpTests(KeelTestCase):
                 self.assertIn("--bootstrap-ssh", result.stdout)
                 self.assertIn("--ssh-cidr", result.stdout)
                 self.assertIn("--user", result.stdout)
+
+    def test_help_examples_follow_the_one_command_flow(self):
+        result = self.keel("--help")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        examples = result.stdout[result.stdout.index("Examples:"):]
+        self.assertIn("  keel init\n", examples)
+        self.assertLess(examples.index("keel init"), examples.index("keel plan"))
+        self.assertNotIn("keel onboard", examples)
 
     def test_help_works_without_the_tools(self):
         shutil.rmtree(self.tools)
@@ -543,7 +564,10 @@ class InitScaffoldTests(KeelTestCase):
         )
         self.assertEqual(self.only_call("tofu")["args"], ["-chdir=.", "init"])
         self.assertFalse(self.only_call("tofu")["has_encryption"])
-        self.assertIn("run keel onboard before keel plan", result.stderr)
+        self.assertEqual(
+            result.stderr.rstrip().splitlines()[-1],
+            "keel: run keel onboard before keel plan",
+        )
 
     def test_scaffolding_loads_encryption_for_an_already_onboarded_fleet(self):
         self.onboard_stub_fleet("personal")
@@ -810,14 +834,25 @@ class InitScaffoldTests(KeelTestCase):
         )
         fleet = self.scratch / "personal"
         fleet.mkdir()
+        (self.scratch / "yubikeys.txt").write_text(
+            "#       Serial: 15000001, Slot: 1\n"
+            "#         Name: keel\n"
+            "#      Created: Sat, 12 Dec 2026 12:00:00 +0000\n"
+            "#   PIN policy: Once   (A PIN is required once per session, if set)\n"
+            "# Touch policy: Always (A physical touch is required for every decryption)\n"
+            "#    Recipient: age1yubikey1qkeelone\n"
+            "AGE-PLUGIN-YUBIKEY-1QKEELONE\n"
+        )
 
         returncode, output = self.run_pty(
             "init", "--ref", self.ref,
-            input_bytes=b"\n\n\n\n2\n1\n",
+            input_bytes=b"\n\n\n\n2\n1\nfixture token\n",
             cwd=fleet,
         )
 
         self.assertEqual(returncode, 0, output)
+        self.assertIn("Saved personal's Bitwarden token", output)
+        self.assertTrue((self.state / "tokens/personal.age").exists())
         self.assertEqual(len(self.calls("ssh-add")), 1)
         key_name = subprocess.check_output(
             ["id", "-un"], text=True
