@@ -129,7 +129,6 @@ Environment:
 
 Examples:
   keel init
-  keel onboard
   keel plan --bootstrap-ssh
   keel apply
   keel ssh personal-1
@@ -631,11 +630,22 @@ run_tofu_init() {
 	"$TOFU" "-chdir=$fleet" init "$@" || init_tofu_status=$?
 }
 
-# Onboards the fleet the way keel onboard does, but a failure only turns into
-# a non-zero return for the caller. The subshell keeps onboard_fleet's die from
-# ending keel; its EXIT trap fires there and still removes the work dir.
+# Runs the onboarding keel onboard performs and leaves its exit status in
+# init_onboard_status, the way run_tofu_init leaves tofu's. set -e comes off
+# around the call so a failed onboarding reaches init_fleet as a status
+# instead of ending keel; the subshell puts it back on, because a plain
+# `... || status=$?` would turn it off inside the subshell too and let a
+# failed install fall through to onboard_fleet's Saved line. The subshell
+# keeps onboard_fleet's die from ending keel; its EXIT trap fires there and
+# still removes the work dir.
 onboard_during_init() {
-	(onboard_fleet "$fleet")
+	set +e
+	(
+		set -e
+		onboard_fleet "$fleet"
+	)
+	init_onboard_status=$?
+	set -e
 }
 
 init_fleet() {
@@ -643,7 +653,7 @@ init_fleet() {
 	shift "$parsed_count"
 
 	local fleet_name checkout scaffolded=false
-	local init_tofu_status
+	local init_tofu_status init_onboard_status
 	if fleet_has_tf_files "$fleet" || fleet_has_state "$fleet"; then
 		if init_scaffolding_requested; then
 			usage_error "keel init scaffolding flags need a directory without .tf files or state"
@@ -680,7 +690,8 @@ init_fleet() {
 		if ((init_tofu_status != 0)); then
 			exit "$init_tofu_status"
 		fi
-		if ! onboard_during_init; then
+		onboard_during_init
+		if ((init_onboard_status != 0)); then
 			printf 'keel: the fleet is initialized; run keel onboard to finish\n' >&2
 			exit 1
 		fi
@@ -693,7 +704,8 @@ init_fleet() {
 	# naming keel onboard, as it always has.
 	if [[ -t 0 ]]; then
 		check_not_plaintext_state "$fleet"
-		if ! onboard_during_init; then
+		onboard_during_init
+		if ((init_onboard_status != 0)); then
 			exit 1
 		fi
 		load_tf_encryption "$fleet" "$fleet_name"

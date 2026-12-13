@@ -605,6 +605,46 @@ class OverwriteTests(OnboardTestCase):
         self.assertTrue(token.startswith("age1yubikey1qbackuptwo\n"))
 
 
+class SaveFailureTests(OnboardTestCase):
+    """A failure while installing the saved files reports nothing saved."""
+
+    def test_a_directory_at_the_identity_path_is_refused(self):
+        self.state.mkdir(parents=True)
+        (self.state / "identities").mkdir()
+        (self.state / "identities/personal.txt").mkdir()
+
+        result = self.onboard()
+
+        self.assert_fails(result, "couldn't save the onboarding files for personal")
+        self.assertNotIn("Saved personal's", result.stdout)
+        self.assertFalse((self.state / "tokens/personal.age").exists())
+
+    def test_a_failed_token_install_leaves_no_identity_behind(self):
+        self.state.mkdir(parents=True)
+        (self.state / "tokens").mkdir()
+        (self.state / "tokens/personal.age").mkdir()
+
+        # --force only skips the already-onboarded check; the save itself
+        # still has to succeed.
+        result = self.onboard("--force")
+
+        self.assert_fails(result, "couldn't save the onboarding files for personal")
+        self.assertNotIn("Saved personal's", result.stdout)
+        self.assertFalse((self.state / "identities/personal.txt").exists())
+        self.assertFalse((self.state / "tokens/personal.age").is_file())
+
+    def test_a_failed_replacement_keeps_the_previous_identity(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        (self.state / "tokens/personal.age").unlink()
+        (self.state / "tokens/personal.age").mkdir()
+
+        result = self.onboard("--force")
+
+        self.assert_fails(result, "couldn't save the onboarding files for personal")
+        # The identity predates the run, so a failed --force leaves it alone.
+        self.assertTrue((self.state / "identities/personal.txt").is_file())
+
+
 class OptionTests(OnboardTestCase):
     def test_onboard_options_belong_to_onboard_only(self):
         for option in ("--recipient", "--token-stdin", "--force"):
@@ -826,6 +866,41 @@ class BwsConfigTests(OnboardTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(config.stat().st_mtime_ns, mtime_before)
 
+    def test_loose_bws_config_mode_is_repaired(self):
+        self.assertEqual(self.onboard().returncode, 0)
+        config = self.state / "bws.toml"
+        config.chmod(0o644)
+        self.state.chmod(0o755)
+        self.prepare_for_plan()
+
+        result = self.keel("plan")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(config.read_text(), BWS_CONFIG_CONTENT)
+        self.assertEqual(stat.S_IMODE(config.stat().st_mode), 0o600)
+        self.assertEqual(stat.S_IMODE(self.state.stat().st_mode), 0o700)
+
+    def test_plan_dies_naming_bws_toml_when_its_write_fails(self):
+        self.onboard_with_state()
+        (self.state / "bws.toml").unlink()
+        (self.state / "bws.toml").mkdir()
+
+        result = self.keel("plan")
+
+        self.assert_fails(result, "couldn't write the bws config at")
+        self.assertIn("bws.toml", result.stderr)
+        self.assertEqual(self.calls("tofu"), [])
+
+    def test_onboard_dies_naming_bws_toml_when_its_write_fails(self):
+        self.state.mkdir(parents=True)
+        (self.state / "bws.toml").mkdir()
+
+        result = self.onboard()
+
+        self.assert_fails(result, "couldn't write the bws config at")
+        self.assertIn("bws.toml", result.stderr)
+        self.assert_nothing_saved()
+
     def test_changed_bws_config_is_rewritten(self):
         self.assertEqual(self.onboard().returncode, 0)
         config = self.state / "bws.toml"
@@ -1019,6 +1094,39 @@ class InitOnboardingTests(OnboardTestCase):
         self.assertTrue((self.new_fleet / "main.tf").exists())
         self.assert_nothing_saved()
         self.assert_ran_before("tofu", "bws")
+
+    def make_token_save_fail(self):
+        # A regular file where the tokens directory belongs, so installing
+        # the token fails even though the identity install would work.
+        self.state.mkdir(parents=True)
+        (self.state / "tokens").write_text("not a directory\n")
+
+    def test_new_fleet_a_failed_token_save_prints_no_saved_line(self):
+        self.make_token_save_fail()
+
+        returncode, transcript = self.scaffold_on_terminal([(TOKEN_PROMPT, TOKEN)])
+
+        self.assertNotEqual(returncode, 0)
+        self.assertIn("keel: the fleet is initialized; run keel onboard to finish", transcript)
+        self.assertNotIn("Saved personal's", transcript)
+        self.assertFalse((self.state / "identities/personal.txt").exists())
+        self.assertFalse((self.state / "tokens/personal.age").exists())
+        self.assertTrue((self.new_fleet / "main.tf").exists())
+
+    def test_existing_fleet_a_failed_token_save_never_runs_tofu(self):
+        (self.fleet / "main.tf").write_text("# cloned fleet\n")
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+        self.make_token_save_fail()
+
+        returncode, transcript = self.keel_on_terminal(
+            "init", replies=[(TOKEN_PROMPT, TOKEN)],
+        )
+
+        self.assertNotEqual(returncode, 0)
+        self.assertNotIn("Saved personal's", transcript)
+        self.assertEqual(self.calls("tofu"), [])
+        self.assertFalse((self.state / "identities/personal.txt").exists())
+        self.assertFalse((self.state / "tokens/personal.age").exists())
 
     def test_failing_tofu_init_skips_onboarding_and_keeps_its_exit_code(self):
         (self.scratch / "tofu-fails").touch()

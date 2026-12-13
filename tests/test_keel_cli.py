@@ -228,6 +228,15 @@ class HelpTests(KeelTestCase):
                 self.assertIn("--ssh-cidr", result.stdout)
                 self.assertIn("--user", result.stdout)
 
+    def test_help_examples_follow_the_one_command_flow(self):
+        result = self.keel("--help")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        examples = result.stdout[result.stdout.index("Examples:"):]
+        self.assertIn("  keel init\n", examples)
+        self.assertLess(examples.index("keel init"), examples.index("keel plan"))
+        self.assertNotIn("keel onboard", examples)
+
     def test_help_works_without_the_tools(self):
         shutil.rmtree(self.tools)
 

@@ -71,9 +71,9 @@ keel apply
   ends with `keel: run keel onboard before keel plan`, and an existing fleet
   with state fails until you run `keel onboard`. If onboarding itself fails,
   the fleet stays initialized; run `keel onboard` to finish. With existing
-  `.tf` files, `init` skips scaffolding, onboards first, and then runs
-  `tofu init` with encrypted state. Once `terraform.tfstate` exists, `init`
-  requires onboarding and encrypted state.
+  `.tf` files, `init` skips scaffolding, onboards first on a terminal, and
+  then runs `tofu init` with encrypted state. Once `terraform.tfstate` exists,
+  `init` requires onboarding and encrypted state.
 - `keel onboard` runs the token onboarding that `keel init` runs for you.
   Reach for it directly to replace a saved token (`--force`), to read the
   token from stdin in a script (`--token-stdin`), or to finish an
@@ -118,10 +118,11 @@ keel init
 keel ssh personal-1
 ```
 
-`init` onboards before running `tofu init` when the fleet isn't onboarded
-yet, which takes two YubiKey touches on first run. If onboarding is
-interrupted, re-run `keel init`. A fleet with plaintext `terraform.tfstate`
-is refused before the token prompt; Keel never migrates plaintext state.
+`init` onboards on a terminal before running `tofu init` when the fleet
+isn't onboarded yet, which takes two YubiKey touches on first run. If
+onboarding is interrupted, re-run `keel init`. A fleet with plaintext
+`terraform.tfstate` is refused before the token prompt; Keel never migrates
+plaintext state.
 
 ## Fleet files, keys, and state
 
@@ -147,7 +148,8 @@ is refused before the token prompt; Keel never migrates plaintext state.
 - **Workstation files:** Onboarding stores the encrypted token in
   `~/.local/state/keel/tokens/<fleet>.age` and the non-secret YubiKey identity
   stub in `~/.local/state/keel/identities/<fleet>.txt`. `KEEL_STATE_DIR`
-  overrides the `~/.local/state/keel/` base for those files. `<fleet>` comes from
+  overrides the `~/.local/state/keel/` base for those files and for Keel's
+  own `bws.toml` config. `<fleet>` comes from
   `fleet_name` in `terraform.tfvars` or defaults to the fleet directory name.
   Keel keeps these files on the workstation, outside the fleet repository.
   For `plan`, `apply`, `destroy`, `output`, and `ssh`, Keel requires onboarding
