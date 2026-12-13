@@ -21,7 +21,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
 IP_URL = "https://ip.example.invalid"
-REAL_JQ = shutil.which("jq")
+
+
+def real_tool(name):
+    tools = os.environ.get("KEEL_TOOLS")
+    if tools:
+        binary = Path(tools) / "bin" / name
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return str(binary.resolve())
+    return shutil.which(name)
+
+
+REAL_JQ = real_tool("jq")
 REAL_SSH_KEYGEN = shutil.which("ssh-keygen")
 
 # Each stub appends its arguments, and the bootstrap CIDR it saw, to calls.jsonl.
@@ -118,7 +129,10 @@ NODES = {
     "no-user": {"public_ip": "198.51.100.11"},
 }
 
-COMMANDS = ("init", "onboard", "plan", "apply", "destroy", "output", "ssh", "version")
+COMMANDS = (
+    "init", "onboard", "plan", "apply", "configure", "destroy", "output",
+    "ssh", "version",
+)
 
 TEMPLATE_FLEET = ROOT / "keel/templates/aws-fleet"
 # The per-node fields keel ssh reads now and Ansible inventory will read later.
@@ -250,6 +264,7 @@ class HelpTests(KeelTestCase):
                 self.assertIn("--ssh-cidr", result.stdout)
                 self.assertIn("--user", result.stdout)
                 self.assertIn("--bootstrap]", result.stdout)
+                self.assertIn("configure [--fleet <dir>] [--bootstrap]", result.stdout)
 
     def test_help_examples_follow_the_one_command_flow(self):
         result = self.keel("--help")
@@ -258,6 +273,7 @@ class HelpTests(KeelTestCase):
         examples = result.stdout[result.stdout.index("Examples:"):]
         self.assertIn("  keel init\n", examples)
         self.assertLess(examples.index("keel init"), examples.index("keel plan"))
+        self.assertLess(examples.index("keel plan"), examples.index("keel configure"))
         self.assertNotIn("keel onboard", examples)
 
     def test_help_works_without_the_tools(self):
@@ -470,11 +486,13 @@ class TofuCommandTests(KeelTestCase):
         self.assertEqual(self.calls("curl"), [])
 
     def test_user_is_only_for_ssh(self):
-        result = self.keel("plan", "--user", "root")
+        for command in ("plan", "configure"):
+            with self.subTest(command=command):
+                result = self.keel(command, "--user", "root")
 
-        self.assert_fails(result, "keel plan doesn't take --user")
+                self.assert_fails(result, f"keel {command} doesn't take --user")
 
-    def test_bootstrap_is_rejected_outside_ssh(self):
+    def test_bootstrap_is_rejected_outside_ssh_and_configure(self):
         for command in ("init", "onboard", "plan", "apply", "destroy", "output", "version"):
             with self.subTest(command=command):
                 (self.scratch / "calls.jsonl").unlink(missing_ok=True)

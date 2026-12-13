@@ -58,7 +58,7 @@ ssh_agent_keys_loaded=false
 
 usage() {
 	cat <<'EOF'
-Usage: keel <command> [options] [-- <tofu or ssh arguments>]
+Usage: keel <command> [options] [-- <tofu, ssh, or ansible arguments>]
 
 Commands:
   init [--fleet <dir>] [--name <name>] [--region <region>]
@@ -81,6 +81,14 @@ Commands:
                                       Run tofu plan and save it to tfplan.
   apply [--fleet <dir>] [-- <tofu args>]
                                       Apply the fleet's saved tfplan.
+  configure [--fleet <dir>] [--bootstrap] [node]
+            [-- <ansible-playbook args>]
+                                      Build a temporary inventory from tofu
+                                      output and run Ansible against every
+                                      node or one, joining Tailscale
+                                      interactively and verifying root SSH
+                                      over the tailnet. --bootstrap forces
+                                      public_ip for this run.
   destroy [--fleet <dir>] [--yes] [-- <tofu args>]
                                       Run tofu destroy.
   output [--fleet <dir>] [-- <tofu args>]
@@ -129,12 +137,17 @@ Environment:
                (default: ~/.local/state/keel)
   KEEL_IP_URL  Public IP lookup for --bootstrap-ssh
                (default: https://checkip.amazonaws.com)
+  KEEL_TAILSCALE_JOIN_TIMEOUT
+               Seconds to wait for a joined node on Tailscale (default: 30)
+  KEEL_TAILSCALE_JOIN_INTERVAL
+               Seconds between local tailscale status polls (default: 2)
   DEBUG=1      Trace every command keel runs.
 
 Examples:
   keel init
   keel plan --bootstrap-ssh
   keel apply
+  keel configure
   keel ssh personal-1
   keel ssh personal-1 --user root
   keel destroy --yes
@@ -219,7 +232,7 @@ parse_args() {
 			shift
 			;;
 		--bootstrap)
-			require_option_for "$command" "$1" ssh
+			require_option_for "$command" "$1" ssh configure
 			use_bootstrap=true
 			;;
 		--name)
@@ -330,7 +343,7 @@ require_value() {
 
 set_positional() {
 	local command="$1" argument="$2"
-	if [[ "$command" == "ssh" && -z "$node" ]]; then
+	if [[ ("$command" == "ssh" || "$command" == "configure") && -z "$node" ]]; then
 		node="$argument"
 	else
 		usage_error "unexpected argument for keel $command: $argument"
@@ -903,7 +916,7 @@ main() {
 		usage
 		return
 		;;
-	init | onboard | plan | apply | destroy | output | ssh | version) ;;
+	init | onboard | plan | apply | destroy | output | ssh | configure | version) ;;
 	*)
 		usage_error "unknown command: $command"
 		;;
@@ -918,6 +931,7 @@ main() {
 	case "$command" in
 	version) print_versions "$@" ;;
 	ssh) ssh_to_node "$@" ;;
+	configure) configure_fleet "$@" ;;
 	init) init_fleet "$@" ;;
 	onboard) run_onboard "$@" ;;
 	*) run_tofu "$command" "$@" ;;
@@ -928,5 +942,7 @@ main() {
 source "$(agentfiles_root)/keel/lib/secrets.sh"
 # shellcheck source=keel/lib/tailscale.sh
 source "$(agentfiles_root)/keel/lib/tailscale.sh"
+# shellcheck source=keel/lib/configure.sh
+source "$(agentfiles_root)/keel/lib/configure.sh"
 
 main "$@"

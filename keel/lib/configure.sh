@@ -1,0 +1,372 @@
+# shellcheck shell=bash
+# `keel configure`: build a temporary Ansible inventory from OpenTofu's nodes
+# output, run the pinned playbook, then join Tailscale interactively and
+# verify root SSH over the tailnet.
+
+# keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, fleet, node,
+# use_bootstrap, die, resolve_fleet_name, load_tf_encryption,
+# resolve_node_address, ssh_key_options, and agentfiles_root.
+# shellcheck disable=SC2154
+
+# Filled in by configure_fleet. The inventory holds no secrets, but it is
+# still private and short-lived.
+configure_inventory_file=""
+configure_target_nodes=()
+configure_target_addresses=()
+configure_target_modes=()
+configure_root_ssh_options=()
+configure_join_timeout_seconds=30
+configure_join_interval_seconds=2
+
+remove_configure_inventory() {
+	if [[ -n "${configure_inventory_file:-}" ]]; then
+		rm -f -- "$configure_inventory_file"
+	fi
+}
+
+# POSIX single-quote a value for ansible_ssh_common_args, which Ansible splits
+# with shell rules. Single quotes protect spaces and every other character;
+# an embedded quote becomes '\''.
+posix_shell_quote() {
+	local value="$1"
+	value=${value//\'/\'\\\'\'}
+	printf "'%s'" "$value"
+}
+
+configure_node_field() {
+	local nodes_json="$1" node_name="$2" field="$3"
+	# $node and $field are jq variables, bound with --arg.
+	# shellcheck disable=SC2016
+	"$JQ" -r --arg node "$node_name" --arg field "$field" \
+		'.[$node][$field] // empty' <<<"$nodes_json"
+}
+
+# Prints the value for ansible_ssh_common_args: accept a new host key on first
+# contact, then use only the fleet's root keys. keel ssh already picks the
+# sorted keys/root/*.pub files, so reuse it and quote each path for Ansible's
+# shell-style argument splitting.
+configure_ansible_ssh_common_args() {
+	local common="-o StrictHostKeyChecking=accept-new"
+	local argument quote_next=false
+	while IFS= read -r -d '' argument; do
+		if [[ "$quote_next" == true ]]; then
+			common+=" $(posix_shell_quote "$argument")"
+			quote_next=false
+		elif [[ "$argument" == "-i" ]]; then
+			common+=" -i"
+			quote_next=true
+		else
+			common+=" $argument"
+		fi
+	done < <(ssh_key_options root)
+	printf '%s' "$common"
+}
+
+configure_inventory_host() {
+	local nodes_json="$1" node_name="$2" address="$3" fleet_name="$4" common_args="$5"
+
+	# $nodes, $node, $address, $fleet, and $common are jq variables.
+	# shellcheck disable=SC2016
+	"$JQ" -nc \
+		--argjson nodes "$nodes_json" \
+		--arg node "$node_name" \
+		--arg address "$address" \
+		--arg fleet "$fleet_name" \
+		--arg common "$common_args" '
+		$nodes[$node] as $target
+		| {
+			($node): {
+				ansible_host: $address,
+				ansible_user: $target.admin_user,
+				ansible_ssh_common_args: $common,
+				keel_node_name: $node,
+				keel_fleet_name: $fleet,
+				keel_exec_user: ($target.exec_user // ""),
+				keel_data_device_name: ($target.data_device_name // ""),
+				keel_data_volume_id: ($target.data_volume_id // "")
+			}
+		}'
+}
+
+configure_validate_nodes() {
+	local nodes_json="$1" node_count
+	if ! node_count="$("$JQ" -r \
+		'if type == "object" then length else -1 end' \
+		<<<"$nodes_json" 2>/dev/null)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	if ((node_count <= 0)); then
+		die "no nodes in the tofu output from $fleet"
+	fi
+}
+
+# The optional [node] argument narrows the target list; without one, every
+# node is configured in jq's sorted key order.
+configure_select_targets() {
+	local nodes_json="$1" has_node target
+	configure_target_nodes=()
+
+	if [[ -n "$node" ]]; then
+		# $node is a jq variable, bound with --arg.
+		# shellcheck disable=SC2016
+		has_node="$("$JQ" -r --arg node "$node" 'has($node)' <<<"$nodes_json")"
+		if [[ "$has_node" != true ]]; then
+			die "no node named $node in $fleet"
+		fi
+		configure_target_nodes=("$node")
+		return
+	fi
+
+	while IFS= read -r target; do
+		if [[ -n "$target" ]]; then
+			configure_target_nodes+=("$target")
+		fi
+	done < <("$JQ" -r 'keys[]' <<<"$nodes_json")
+}
+
+configure_validate_targets() {
+	local nodes_json="$1" target admin_user
+	for target in "${configure_target_nodes[@]}"; do
+		admin_user="$(configure_node_field "$nodes_json" "$target" admin_user)"
+		if [[ -z "$admin_user" ]]; then
+			die "node $target in $fleet has no admin_user"
+		fi
+	done
+}
+
+configure_resolve_targets() {
+	local nodes_json="$1" target
+	configure_target_addresses=()
+	configure_target_modes=()
+	for target in "${configure_target_nodes[@]}"; do
+		resolve_node_address "$nodes_json" "$target" "$use_bootstrap"
+		configure_target_addresses+=("$resolved_node_address")
+		configure_target_modes+=("$resolved_node_mode")
+	done
+}
+
+configure_build_inventory() {
+	local nodes_json="$1" fleet_name="$2"
+	local common_args host_json hosts_json
+	local -a host_entries=()
+	local index
+
+	common_args="$(configure_ansible_ssh_common_args)"
+	for ((index = 0; index < ${#configure_target_nodes[@]}; index++)); do
+		host_json="$(configure_inventory_host \
+			"$nodes_json" \
+			"${configure_target_nodes[$index]}" \
+			"${configure_target_addresses[$index]}" \
+			"$fleet_name" \
+			"$common_args")"
+		host_entries+=("$host_json")
+	done
+
+	hosts_json="$(printf '%s\n' "${host_entries[@]}" | "$JQ" -s 'add')"
+	# $hosts is a jq variable, bound with --argjson.
+	# shellcheck disable=SC2016
+	"$JQ" -n --argjson hosts "$hosts_json" '{all: {hosts: $hosts}}'
+}
+
+configure_run_playbook() {
+	local inventory_file="$1"
+	shift
+	local checkout
+	checkout="$(agentfiles_root)"
+	ANSIBLE_CONFIG="$checkout/keel/ansible/ansible.cfg" \
+		"$ANSIBLE_PLAYBOOK" -i "$inventory_file" \
+		"$checkout/keel/ansible/site.yml" "$@"
+}
+
+# Ansible accepts short flags bundled behind one dash, so -CD means check
+# plus diff. Stop a bundle at the first flag that takes a value: in -eCOLOR=1
+# the C belongs to the value, not to check mode.
+configure_is_check_mode() {
+	local argument bundle index flag
+	for argument in "$@"; do
+		case "$argument" in
+		--) break ;;
+		--check) return 0 ;;
+		--*) ;;
+		-*)
+			bundle="${argument#-}"
+			for ((index = 0; index < ${#bundle}; index++)); do
+				flag="${bundle:index:1}"
+				case "$flag" in
+				C) return 0 ;;
+				e | i | l | t | u | f | c | M | T) break ;;
+				esac
+			done
+			;;
+		esac
+	done
+	return 1
+}
+
+# Root SSH for the post-playbook checks: non-interactive, accepting a new host
+# key on first contact, and offering only the fleet's root keys.
+configure_load_root_ssh_options() {
+	configure_root_ssh_options=(-o BatchMode=yes -o StrictHostKeyChecking=accept-new)
+	local option
+	while IFS= read -r -d '' option; do
+		configure_root_ssh_options+=("$option")
+	done < <(ssh_key_options root)
+}
+
+configure_remote_backend_state() {
+	local node_name="$1" address="$2" status_json state
+	if ! status_json="$(ssh "${configure_root_ssh_options[@]}" \
+		"root@$address" tailscale status --json)"; then
+		die "couldn't read Tailscale status from $node_name"
+	fi
+	if ! state="$("$JQ" -r '.BackendState // empty' \
+		<<<"$status_json" 2>/dev/null)"; then
+		die "couldn't parse Tailscale status from $node_name"
+	fi
+	printf '%s' "$state"
+}
+
+configure_join_tailscale() {
+	local node_name="$1" address="$2"
+	if [[ ! -t 0 ]]; then
+		die "$node_name needs Tailscale login; run keel configure from a terminal"
+	fi
+	if ! ssh -t "${configure_root_ssh_options[@]}" \
+		"root@$address" tailscale up --hostname "$node_name"; then
+		die "tailscale up failed for $node_name"
+	fi
+}
+
+# Polls the workstation's tailscale status until <node> is an online peer,
+# printing its Tailscale IP. Local BackendState and HostName matching are
+# tailscale_peer_ip's job, shared with keel ssh.
+configure_wait_for_tailscale() {
+	local node_name="$1" timeout="$2" interval="$3"
+	local started="$SECONDS" address
+	while true; do
+		if address="$(tailscale_peer_ip "$node_name")"; then
+			printf '%s' "$address"
+			return 0
+		fi
+		if ((SECONDS - started >= timeout)); then
+			return 1
+		fi
+		sleep "$interval"
+	done
+}
+
+configure_verify_tailscale_ssh() {
+	local node_name="$1" address="$2"
+	local -a verify_options=(
+		-o BatchMode=yes
+		-o ConnectTimeout=10
+		-o StrictHostKeyChecking=accept-new
+	)
+	local option
+	while IFS= read -r -d '' option; do
+		verify_options+=("$option")
+	done < <(ssh_key_options root)
+
+	if ! ssh "${verify_options[@]}" "root@$address" true; then
+		die "couldn't verify SSH to $node_name over Tailscale ($address)"
+	fi
+	printf 'keel: verified SSH to %s over Tailscale (%s)\n' "$node_name" "$address"
+}
+
+configure_print_close_port_reminder() {
+	printf 'keel: close bootstrap port 22 when ready:\n'
+	printf '  keel plan && keel apply\n'
+}
+
+configure_read_poll_settings() {
+	configure_join_timeout_seconds="${KEEL_TAILSCALE_JOIN_TIMEOUT:-30}"
+	configure_join_interval_seconds="${KEEL_TAILSCALE_JOIN_INTERVAL:-2}"
+	case "$configure_join_timeout_seconds" in
+	'' | *[!0-9]*) die "KEEL_TAILSCALE_JOIN_TIMEOUT must be a non-negative integer" ;;
+	esac
+	case "$configure_join_interval_seconds" in
+	'' | *[!0-9]*) die "KEEL_TAILSCALE_JOIN_INTERVAL must be a non-negative integer" ;;
+	esac
+}
+
+configure_fleet() {
+	parse_args configure "$@"
+	shift "$parsed_count"
+
+	local fleet_name nodes
+	fleet_name="$(resolve_fleet_name "$fleet")"
+	load_tf_encryption "$fleet" "$fleet_name"
+	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	# Nothing after the state read needs the encryption config, and the
+	# playbook, SSH, and inventory must never see it.
+	unset TF_ENCRYPTION BWS_ACCESS_TOKEN
+
+	configure_validate_nodes "$nodes"
+	configure_select_targets "$nodes"
+	configure_validate_targets "$nodes"
+	configure_resolve_targets "$nodes"
+
+	if ! configure_inventory_file="$(mktemp)"; then
+		die "couldn't create a temporary Ansible inventory"
+	fi
+	trap remove_configure_inventory EXIT
+	chmod 600 "$configure_inventory_file" ||
+		die "couldn't make the Ansible inventory private"
+	configure_build_inventory "$nodes" "$fleet_name" >"$configure_inventory_file"
+
+	# Validate these before a full Ansible run, not after it.
+	configure_read_poll_settings
+
+	local playbook_status=0
+	configure_run_playbook "$configure_inventory_file" "$@" || playbook_status=$?
+	if ((playbook_status != 0)); then
+		exit "$playbook_status"
+	fi
+
+	# A dry run must not join Tailscale or open SSH connections.
+	if configure_is_check_mode "$@"; then
+		return
+	fi
+
+	configure_load_root_ssh_options
+
+	local index target mode backend_state verify_address joined remind=false
+	for ((index = 0; index < ${#configure_target_nodes[@]}; index++)); do
+		target="${configure_target_nodes[$index]}"
+		mode="${configure_target_modes[$index]}"
+		joined=false
+		verify_address=""
+
+		backend_state="$(configure_remote_backend_state \
+			"$target" "${configure_target_addresses[$index]}")"
+		if [[ "$backend_state" != "Running" ]]; then
+			configure_join_tailscale "$target" "${configure_target_addresses[$index]}"
+			if ! verify_address="$(configure_wait_for_tailscale \
+				"$target" \
+				"$configure_join_timeout_seconds" \
+				"$configure_join_interval_seconds")"; then
+				die "timed out waiting for $target to come online on Tailscale"
+			fi
+			joined=true
+		fi
+
+		# A node reached over its bootstrap public IP is only trustworthy once
+		# root SSH over Tailscale has been proven; a node that just joined is
+		# verified the same way. Pure-Tailscale reruns need no extra check.
+		if [[ "$joined" == true || "$mode" == "bootstrap" ]]; then
+			if [[ -z "$verify_address" ]]; then
+				if ! verify_address="$(tailscale_peer_ip "$target")"; then
+					die "can't verify $target over Tailscale: no online Tailscale peer"
+				fi
+			fi
+			configure_verify_tailscale_ssh "$target" "$verify_address"
+			remind=true
+		fi
+	done
+
+	if [[ "$remind" == true ]]; then
+		configure_print_close_port_reminder
+	fi
+}
