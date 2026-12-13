@@ -196,12 +196,14 @@
     - { path: "/home/{{ keel_exec_user }}/.local", owner: "{{ keel_exec_user }}", group: "{{ keel_exec_user }}" }
     - { path: "/home/{{ keel_exec_user }}/.local/share", owner: "{{ keel_exec_user }}", group: "{{ keel_exec_user }}" }
 
+# Create each mount point with its final owner so a rerun, which sees the
+# mounted subvolume here, finds nothing to change.
 - name: Create the subvolume mount points
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
-    owner: root
-    group: root
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
     mode: "0755"
   loop: "{{ keel_subvolumes }}"
   loop_control:
@@ -220,13 +222,16 @@
   when: keel_data_uuid.stdout | length > 0
   notify: Restore SELinux file contexts
 
-- name: Ensure the user mount points are owned by the exec user
+# A freshly created subvolume's root is owned by root, whatever owned the
+# directory it was mounted over.
+- name: Set the owner of the mounted subvolumes
   ansible.builtin.file:
     path: "{{ item.path }}"
     state: directory
-    owner: "{{ keel_exec_user }}"
-    group: "{{ keel_exec_user }}"
-  loop: "{{ keel_subvolumes | rejectattr('name', 'equalto', '@nix') | list }}"
+    owner: "{{ item.owner }}"
+    group: "{{ item.owner }}"
+    mode: "0755"
+  loop: "{{ keel_subvolumes }}"
   loop_control:
     label: "{{ item.path }}"
   notify: Restore SELinux file contexts

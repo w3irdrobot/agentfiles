@@ -117,8 +117,9 @@ QA and the Final Reviewer hold the build to this section
     Tailscale is up.
   - Leaking `TF_ENCRYPTION` or `BWS_ACCESS_TOKEN` into `ansible-playbook`, its
     temporary inventory, SSH commands, or debug traces. `keel configure` unsets
-    both after the single state read, writes the inventory `0600` in a private
-    temporary file, and removes it on exit.
+    both after the single state read, writes the inventory as `inventory.json`
+    (`0600`) inside a private `0700` temporary directory, and removes it on
+    exit.
   - Formatting the wrong disk. The `base` role matches `data_volume_id` against
     the AWS Nitro serial, uses `data_device_name` only when the volume ID is
     empty, refuses the root disk and partitioned or non-Btrfs devices, and
@@ -249,8 +250,9 @@ Anything after `--` goes to `tofu`, `ssh`, or `ansible-playbook` unchanged.
   data mounts, DNF5 automatic updates without reboot, and `tailscaled`. A first
   run joins Tailscale interactively, verifies root SSH over the tailnet, and
   prints the `keel plan && keel apply` reminder. `--bootstrap` forces
-  `public_ip`. `--check` or `-C`, including bundles like `-CD`, stops after the
-  playbook so a dry run skips the Tailscale join and SSH checks. Join polling
+  `public_ip`. `--check` or `-C` (including bundles like `-CD`),
+  `--syntax-check`, `--list-hosts`, `--list-tasks`, and `--list-tags` stop
+  after the playbook so a dry run skips the Tailscale join and SSH checks. Join polling
   uses `KEEL_TAILSCALE_JOIN_TIMEOUT` (default `30` seconds) and
   `KEEL_TAILSCALE_JOIN_INTERVAL` (default `2`).
 - `keel destroy [--yes] [-- ...]` — run `tofu destroy`; `--yes` (`-y`) adds

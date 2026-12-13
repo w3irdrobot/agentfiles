@@ -101,10 +101,11 @@ named `<fleet>-1` (`personal-1` here).
 
 `keel configure [--fleet <dir>] [--bootstrap] [node] [-- <ansible-playbook args>]`
 configures every node in `tofu output -json nodes`, or just the named node. It
-unlocks the fleet's state once, writes a private temporary JSON inventory, and
-runs the pinned `ansible-playbook` against `keel/ansible/site.yml` from this
-checkout. `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN` are unset before Ansible or SSH
-runs, and the inventory is removed on exit.
+unlocks the fleet's state once, writes the inventory as `inventory.json` in a
+private temporary directory, and runs the pinned `ansible-playbook` against
+`keel/ansible/site.yml` from this checkout. `TF_ENCRYPTION` and
+`BWS_ACCESS_TOKEN` are unset before Ansible or SSH runs, and the inventory is
+removed on exit.
 
 The `base` role sets the hostname to the node name (`personal-1`), formats a
 blank data volume as Btrfs labeled `agent-data`, mounts its top level at
@@ -146,8 +147,9 @@ keel: close bootstrap port 22 when ready:
 and omit the reminder when every target node is reached over Tailscale and
 already `Running`.
 
-Arguments after `--` pass straight to `ansible-playbook`. `--check` or `-C`,
-including a bundle like `-CD`, stops after the playbook, so a dry run never
+Arguments after `--` pass straight to `ansible-playbook`. `--check` or `-C`
+(including a bundle like `-CD`), `--syntax-check`, `--list-hosts`,
+`--list-tasks`, and `--list-tags` stop after the playbook, so a dry run never
 joins Tailscale or opens SSH checks. `--bootstrap` forces `public_ip` for this
 run instead of resolving the node over Tailscale.
 

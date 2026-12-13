@@ -178,15 +178,17 @@ configure_run_playbook() {
 		"$checkout/keel/ansible/site.yml" "$@"
 }
 
+# True when the ansible-playbook arguments ask for a run that changes nothing:
+# check mode, or a mode that only parses or lists the playbook.
 # Ansible accepts short flags bundled behind one dash, so -CD means check
 # plus diff. Stop a bundle at the first flag that takes a value: in -eCOLOR=1
 # the C belongs to the value, not to check mode.
-configure_is_check_mode() {
+configure_is_dry_run() {
 	local argument bundle index flag
 	for argument in "$@"; do
 		case "$argument" in
 		--) break ;;
-		--check) return 0 ;;
+		--check | --syntax-check | --list-hosts | --list-tasks | --list-tags) return 0 ;;
 		--*) ;;
 		-*)
 			bundle="${argument#-}"
@@ -333,7 +335,7 @@ configure_fleet() {
 	fi
 
 	# A dry run must not join Tailscale or open SSH connections.
-	if configure_is_check_mode "$@"; then
+	if configure_is_dry_run "$@"; then
 		return
 	fi
 

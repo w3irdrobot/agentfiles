@@ -465,9 +465,9 @@ class InventoryTests(ConfigureTestCase):
         playbook_bin.unlink()
         playbook_bin.symlink_to(REAL_ANSIBLE_PLAYBOOK)
 
-        # Check mode stops keel after the playbook, so it never tries to join
-        # the tailnet from this test.
-        result = self.keel("configure", "--", "--list-hosts", "--check")
+        # Listing hosts stops keel after the playbook, so it never tries to
+        # join the tailnet from this test.
+        result = self.keel("configure", "--", "--list-hosts")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         # ansible-playbook indents each listed host by six spaces.
@@ -478,6 +478,7 @@ class InventoryTests(ConfigureTestCase):
         ]
         self.assertEqual(sorted(listed_hosts), ["builder-1", "builder-2"])
         self.assertNotIn("Unable to parse", result.stderr)
+        self.assertEqual(self.calls("ssh"), [])
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
@@ -652,6 +653,19 @@ class ModeTests(ConfigureTestCase):
         self.assertIn("-CD", self.ansible_call()["args"])
         self.assertEqual(self.calls("ssh"), [])
         self.assertNotIn("keel plan && keel apply", result.stdout)
+
+    def test_parse_and_list_modes_skip_post_playbook_steps(self):
+        for flag in ("--syntax-check", "--list-hosts", "--list-tasks",
+                     "--list-tags"):
+            with self.subTest(flag=flag):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel("configure", "--bootstrap", "--", flag)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(flag, self.ansible_call()["args"])
+                self.assertEqual(self.calls("ssh"), [])
+                self.assertNotIn("keel plan && keel apply", result.stdout)
 
     def test_value_taking_short_flag_bundle_does_not_count_as_check(self):
         self.write_local_tailscale([
