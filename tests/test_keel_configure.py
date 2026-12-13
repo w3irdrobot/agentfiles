@@ -1,8 +1,8 @@
 """keel configure against stub tofu, ansible-playbook, ssh, and tailscale.
 
 Inventory generation needs a real jq, so these tests skip without one. When
-KEEL_TOOLS also holds ansible-inventory, the generated file is checked with
-the real parser.
+KEEL_TOOLS also holds ansible-inventory or ansible-playbook, the generated
+inventory is checked against the real Ansible parsers at the path keel passes.
 """
 
 import json
@@ -33,6 +33,7 @@ def real_tool(name):
 
 REAL_JQ = real_tool("jq")
 REAL_ANSIBLE_INVENTORY = real_tool("ansible-inventory")
+REAL_ANSIBLE_PLAYBOOK = real_tool("ansible-playbook")
 
 NODES = {
     "builder-1": {
@@ -100,7 +101,9 @@ STUBS = {
             inventory = Path(sys.argv[sys.argv.index("-i") + 1])
             shutil.copyfile(inventory, scratch / "inventory.json")
             mode = inventory.stat().st_mode
+            dir_mode = inventory.parent.stat().st_mode
             (scratch / "inventory-mode.txt").write_text(oct(mode))
+            (scratch / "inventory-dir-mode.txt").write_text(oct(dir_mode))
             exit_code = scratch / "ansible-exit.txt"
             if exit_code.exists():
                 sys.exit(int(exit_code.read_text().strip()))
@@ -278,6 +281,11 @@ class ConfigureTestCase(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(message, result.stderr)
 
+    def assert_inventory_removed(self):
+        inventory = self.inventory_path()
+        self.assertFalse(inventory.exists())
+        self.assertFalse(inventory.parent.exists())
+
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
 class InventoryTests(ConfigureTestCase):
@@ -312,6 +320,9 @@ class InventoryTests(ConfigureTestCase):
         )
         mode = (self.scratch / "inventory-mode.txt").read_text()
         self.assertEqual(stat.S_IMODE(int(mode, 8)), 0o600)
+        dir_mode = (self.scratch / "inventory-dir-mode.txt").read_text()
+        self.assertEqual(stat.S_IMODE(int(dir_mode, 8)), 0o700)
+        self.assertEqual(self.inventory_path().name, "inventory.json")
         self.assertNotIn("TF_ENCRYPTION", json.dumps(self.inventory()))
         self.assertNotIn("BWS_ACCESS_TOKEN", json.dumps(self.inventory()))
 
@@ -418,30 +429,55 @@ class InventoryTests(ConfigureTestCase):
         result = self.keel("configure", "--", "--check")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(self.inventory_path().exists())
+        self.assert_inventory_removed()
 
     @unittest.skipUnless(
         REAL_ANSIBLE_INVENTORY,
         "ansible-inventory not available via KEEL_TOOLS or PATH",
     )
     def test_real_ansible_inventory_parses_the_generated_file(self):
+        # Hand the exact -i path keel passes to the real ansible-inventory while
+        # the temporary inventory still exists on disk.
+        ansible_inventory = str(REAL_ANSIBLE_INVENTORY)
+        wrapper = self.tools / "bin/ansible-playbook"
+        wrapper.write_text(textwrap.dedent(f"""\
+            #!{sys.executable}
+            import os, sys
+            inventory = sys.argv[sys.argv.index("-i") + 1]
+            os.execv({ansible_inventory!r},
+                     [{ansible_inventory!r}, "-i", inventory, "--list"])
+        """))
+        wrapper.chmod(0o755)
+
         result = self.keel("configure", "--", "--check")
-        self.assertEqual(result.returncode, 0, result.stderr)
 
-        env = dict(
-            os.environ,
-            ANSIBLE_CONFIG=str(ROOT / "keel/ansible/ansible.cfg"),
-        )
-        parsed = subprocess.run(
-            [str(REAL_ANSIBLE_INVENTORY), "-i",
-             str(self.scratch / "inventory.json"), "--list"],
-            env=env, capture_output=True, text=True,
-        )
-
-        self.assertEqual(parsed.returncode, 0, parsed.stdout + parsed.stderr)
-        hostvars = json.loads(parsed.stdout)["_meta"]["hostvars"]
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        hostvars = json.loads(result.stdout)["_meta"]["hostvars"]
         self.assertEqual(set(hostvars), {"builder-1", "builder-2"})
         self.assertEqual(hostvars["builder-1"]["keel_fleet_name"], "personal")
+
+    @unittest.skipUnless(
+        REAL_ANSIBLE_PLAYBOOK,
+        "ansible-playbook not available via KEEL_TOOLS or PATH",
+    )
+    def test_real_ansible_playbook_lists_hosts_from_generated_inventory(self):
+        playbook_bin = self.tools / "bin/ansible-playbook"
+        playbook_bin.unlink()
+        playbook_bin.symlink_to(REAL_ANSIBLE_PLAYBOOK)
+
+        # Check mode stops keel after the playbook, so it never tries to join
+        # the tailnet from this test.
+        result = self.keel("configure", "--", "--list-hosts", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        # ansible-playbook indents each listed host by six spaces.
+        listed_hosts = [
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.startswith("      ")
+        ]
+        self.assertEqual(sorted(listed_hosts), ["builder-1", "builder-2"])
+        self.assertNotIn("Unable to parse", result.stderr)
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
@@ -482,7 +518,7 @@ class SecretIsolationTests(ConfigureTestCase):
         result = self.keel("configure", "builder-1")
 
         self.assertEqual(result.returncode, 7)
-        self.assertFalse(self.inventory_path().exists())
+        self.assert_inventory_removed()
 
     def test_inventory_is_removed_when_post_playbook_ssh_fails(self):
         self.write_local_tailscale([
@@ -493,7 +529,7 @@ class SecretIsolationTests(ConfigureTestCase):
         result = self.keel("configure", "builder-1")
 
         self.assert_fails(result, "couldn't read Tailscale status from builder-1")
-        self.assertFalse(self.inventory_path().exists())
+        self.assert_inventory_removed()
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")

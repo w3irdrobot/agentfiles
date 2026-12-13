@@ -10,7 +10,7 @@
 
 # Filled in by configure_fleet. The inventory holds no secrets, but it is
 # still private and short-lived.
-configure_inventory_file=""
+configure_inventory_dir=""
 configure_target_nodes=()
 configure_target_addresses=()
 configure_target_modes=()
@@ -19,8 +19,8 @@ configure_join_timeout_seconds=30
 configure_join_interval_seconds=2
 
 remove_configure_inventory() {
-	if [[ -n "${configure_inventory_file:-}" ]]; then
-		rm -f -- "$configure_inventory_file"
+	if [[ -n "${configure_inventory_dir:-}" ]]; then
+		rm -rf -- "$configure_inventory_dir"
 	fi
 }
 
@@ -308,19 +308,26 @@ configure_fleet() {
 	configure_validate_targets "$nodes"
 	configure_resolve_targets "$nodes"
 
-	if ! configure_inventory_file="$(mktemp)"; then
+	# Ansible's yaml/json inventory plugin only accepts .yml, .yaml, and .json
+	# files; an extensionless mktemp file falls through to the ini plugin.
+	# mktemp -d is portable (no GNU-only --suffix) and makes it mode 0700.
+	if ! configure_inventory_dir="$(mktemp -d)"; then
 		die "couldn't create a temporary Ansible inventory"
 	fi
 	trap remove_configure_inventory EXIT
-	chmod 600 "$configure_inventory_file" ||
-		die "couldn't make the Ansible inventory private"
-	configure_build_inventory "$nodes" "$fleet_name" >"$configure_inventory_file"
+
+	local inventory_file="$configure_inventory_dir/inventory.json"
+	# Create the file private before writing it; the redirect below keeps its mode.
+	if ! (umask 077 && : >"$inventory_file"); then
+		die "couldn't create the temporary Ansible inventory"
+	fi
+	configure_build_inventory "$nodes" "$fleet_name" >"$inventory_file"
 
 	# Validate these before a full Ansible run, not after it.
 	configure_read_poll_settings
 
 	local playbook_status=0
-	configure_run_playbook "$configure_inventory_file" "$@" || playbook_status=$?
+	configure_run_playbook "$inventory_file" "$@" || playbook_status=$?
 	if ((playbook_status != 0)); then
 		exit "$playbook_status"
 	fi
