@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Validate a fleet's optional keel.yml and emit per-node Ansible hostvars.
+
+Reads the nodes object from `tofu output -json nodes` on stdin (or
+--nodes-file), applies built-in defaults, then <fleet>/keel.yml's `defaults`
+and `nodes.<name>` overrides, and writes one JSON object of hostvars per node.
+Both `keel configure` and `keel verify` use this helper so they agree on every
+node's settings.
+"""
+
+import argparse
+from dataclasses import dataclass
+import json
+from pathlib import Path
+import sys
+
+try:
+    import yaml
+except ModuleNotFoundError:
+    print(
+        "fleet_config.py: PyYAML is required; run with keel-tools' python3",
+        file=sys.stderr,
+    )
+    sys.exit(1)
+
+
+class ConfigError(Exception):
+    """A keel.yml or nodes input problem the operator can fix."""
+
+
+@dataclass(frozen=True)
+class Setting:
+    key: str
+    kind: str
+    default: object
+    hostvar: str
+
+
+# Nix tuning first, then runtime and agent toggles.
+SETTINGS = (
+    Setting("nix_max_jobs", "positive_int", 2, "keel_nix_max_jobs"),
+    Setting("nix_cores", "positive_int", 4, "keel_nix_cores"),
+    Setting("nix_min_free", "bytes", "10737418240", "keel_nix_min_free"),
+    Setting("nix_max_free", "bytes", "21474836480", "keel_nix_max_free"),
+    Setting("podman", "bool", True, "keel_enable_podman"),
+    Setting("kache", "bool", True, "keel_enable_kache"),
+    Setting("kache_max_size", "string", "50GiB", "keel_kache_max_size"),
+    Setting("cargo_jobs", "positive_int", 4, "keel_cargo_jobs"),
+    Setting("git_name", "string", "", "keel_git_name"),
+    Setting("git_email", "string", "", "keel_git_email"),
+    Setting("git_signing", "bool", False, "keel_enable_git_signing"),
+    Setting("claude", "bool", True, "keel_enable_claude"),
+    Setting("codex", "bool", True, "keel_enable_codex"),
+    Setting("agy", "bool", True, "keel_enable_agy"),
+    Setting("capstan", "bool", True, "keel_enable_capstan"),
+    Setting(
+        "agentfiles_pull_timer",
+        "bool",
+        True,
+        "keel_enable_agentfiles_pull_timer",
+    ),
+)
+SETTING_BY_KEY = {setting.key: setting for setting in SETTINGS}
+TOP_LEVEL_KEYS = frozenset(("defaults", "nodes"))
+
+
+def parse_args(argv):
+    parser = argparse.ArgumentParser(
+        prog="fleet_config.py",
+        description="Validate keel.yml and print per-node Ansible hostvars JSON.",
+    )
+    parser.add_argument(
+        "--fleet",
+        required=True,
+        metavar="DIR",
+        help="fleet directory holding the optional keel.yml",
+    )
+    parser.add_argument(
+        "--nodes-file",
+        metavar="FILE",
+        help="read the tofu nodes JSON from FILE instead of stdin",
+    )
+    return parser.parse_args(argv)
+
+
+def read_nodes(path):
+    if path is None:
+        text = sys.stdin.read()
+        source = "stdin"
+    else:
+        try:
+            text = Path(path).read_text()
+        except OSError as error:
+            detail = error.strerror or str(error)
+            raise ConfigError(f"can't read nodes file {path}: {detail}") from error
+        source = path
+
+    if not text.strip():
+        raise ConfigError(f"no nodes JSON on {source}")
+    try:
+        nodes = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ConfigError(f"invalid nodes JSON on {source}: {error}") from error
+    if not isinstance(nodes, dict):
+        raise ConfigError(
+            f"nodes JSON on {source} must be an object keyed by node name"
+        )
+    return nodes
+
+
+def read_fleet_config(path):
+    if not path.exists():
+        return {}
+    try:
+        text = path.read_text()
+    except OSError as error:
+        detail = error.strerror or str(error)
+        raise ConfigError(f"can't read {path}: {detail}") from error
+    try:
+        config = yaml.safe_load(text)
+    except yaml.YAMLError as error:
+        detail = " ".join(str(error).split())
+        raise ConfigError(f"invalid YAML in {path}: {detail}") from error
+    if config is None:
+        return {}
+    if not isinstance(config, dict):
+        raise ConfigError(f"top level of {path} must be a mapping")
+
+    # Sort by repr so the message stays stable when YAML keys mix types.
+    unknown = sorted((key for key in config if key not in TOP_LEVEL_KEYS), key=repr)
+    if unknown:
+        names = ", ".join(repr(key) for key in unknown)
+        raise ConfigError(f"unknown top-level key(s) in {path}: {names}")
+
+    defaults = config_section(config.get("defaults"), "defaults", path)
+    nodes = config_section(config.get("nodes"), "nodes", path)
+    validate_settings(defaults, "defaults", path)
+    for node_name, overrides in nodes.items():
+        if not isinstance(node_name, str):
+            raise ConfigError(f"node names in {path} must be strings: {node_name!r}")
+        if not isinstance(overrides, dict):
+            raise ConfigError(f"{path}: nodes.{node_name} must be a mapping")
+        validate_settings(overrides, f"nodes.{node_name}", path)
+    return {"defaults": defaults, "nodes": nodes}
+
+
+def config_section(value, name, path):
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ConfigError(f"{path}: {name} must be a mapping")
+    return value
+
+
+def validate_settings(settings, where, path):
+    for key, value in settings.items():
+        setting = SETTING_BY_KEY.get(key)
+        if setting is None:
+            raise ConfigError(f"{path}: unknown setting {key!r} in {where}")
+        validate_value(setting, value, f"{path}: {where}.{key}")
+
+
+def validate_value(setting, value, where):
+    if setting.kind == "bool":
+        if type(value) is not bool:
+            raise ConfigError(f"{where} must be a boolean")
+    elif setting.kind == "positive_int":
+        # bool is an int subclass; True is not a valid job count.
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            raise ConfigError(f"{where} must be a positive integer")
+    elif setting.kind == "bytes":
+        # Ansible takes either a byte count or a size string such as "20GiB".
+        is_byte_count = (
+            not isinstance(value, bool) and isinstance(value, int) and value >= 0
+        )
+        is_size_string = isinstance(value, str) and bool(value)
+        if not (is_byte_count or is_size_string):
+            raise ConfigError(
+                f"{where} must be a byte count or a non-empty size string"
+            )
+    elif setting.kind == "string":
+        if not isinstance(value, str):
+            raise ConfigError(f"{where} must be a string")
+
+
+def merged_hostvars(overrides):
+    values = {setting.key: setting.default for setting in SETTINGS}
+    values.update(overrides)
+    return {setting.hostvar: values[setting.key] for setting in SETTINGS}
+
+
+def build_hostvars(nodes, config):
+    defaults = config.get("defaults", {})
+    node_overrides = config.get("nodes", {})
+    hostvars = {}
+    for node_name in nodes:
+        overrides = {**defaults, **node_overrides.get(node_name, {})}
+        hostvars[node_name] = merged_hostvars(overrides)
+    return hostvars
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    fleet_dir = Path(args.fleet)
+    config_path = fleet_dir / "keel.yml"
+
+    try:
+        if not fleet_dir.is_dir():
+            raise ConfigError(f"fleet directory not found: {fleet_dir}")
+        nodes = read_nodes(args.nodes_file)
+        config = read_fleet_config(config_path)
+        unknown_nodes = sorted(
+            node for node in config.get("nodes", {}) if node not in nodes
+        )
+        if unknown_nodes:
+            names = ", ".join(repr(node) for node in unknown_nodes)
+            raise ConfigError(
+                f"{config_path}: node(s) {names} not in the tofu nodes output"
+            )
+        hostvars = build_hostvars(nodes, config)
+    except ConfigError as error:
+        print(f"fleet_config.py: {error}", file=sys.stderr)
+        return 1
+
+    json.dump(hostvars, sys.stdout, indent=2, sort_keys=True)
+    sys.stdout.write("\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

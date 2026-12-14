@@ -24,6 +24,7 @@ AGE="$TOOLS/bin/age"
 AGE_PLUGIN_YUBIKEY="$TOOLS/bin/age-plugin-yubikey"
 BWS="$TOOLS/bin/bws"
 ANSIBLE_PLAYBOOK="$TOOLS/bin/ansible-playbook"
+PYTHON="$TOOLS/bin/python3"
 IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
 
 # Filled in by parse_args.
@@ -180,7 +181,7 @@ agentfiles_root() {
 }
 
 require_tools() {
-	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" && -x "$ANSIBLE_PLAYBOOK" ]]; then
+	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" && -x "$ANSIBLE_PLAYBOOK" && -x "$PYTHON" ]]; then
 		# age finds the age-plugin-yubikey binary by searching PATH, so the
 		# pinned plugin has to come first once the tools are verified.
 		export PATH="$TOOLS/bin:$PATH"
@@ -892,6 +893,7 @@ print_versions() {
 	"$AGE_PLUGIN_YUBIKEY" --version
 	"$BWS" --version
 	"$ANSIBLE_PLAYBOOK" --version
+	"$PYTHON" --version
 }
 
 run_onboard() {

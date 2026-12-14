@@ -3,7 +3,7 @@
 # output, run the pinned playbook, then join Tailscale interactively and
 # verify root SSH over the tailnet.
 
-# keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, fleet, node,
+# keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, PYTHON, fleet, node,
 # use_bootstrap, die, resolve_fleet_name, load_tf_encryption,
 # resolve_node_address, ssh_key_options, and agentfiles_root.
 # shellcheck disable=SC2154
@@ -62,20 +62,33 @@ configure_ansible_ssh_common_args() {
 	printf '%s' "$common"
 }
 
+# The nodes JSON is non-secret and the caller has already unset TF_ENCRYPTION
+# and BWS_ACCESS_TOKEN, so the helper cannot pass them to Python or Ansible.
+configure_fleet_hostvars() {
+	local nodes_json="$1"
+	"$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
+		--fleet "$fleet" <<<"$nodes_json"
+}
+
 configure_inventory_host() {
 	local nodes_json="$1" node_name="$2" address="$3" fleet_name="$4" common_args="$5"
+	local hostvars_json="$6" agentfiles_checkout="$7"
 
-	# $nodes, $node, $address, $fleet, and $common are jq variables.
+	# $nodes, $node, $address, $fleet, $common, $hostvars, and
+	# $agentfiles_checkout are jq variables.
 	# shellcheck disable=SC2016
 	"$JQ" -nc \
 		--argjson nodes "$nodes_json" \
 		--arg node "$node_name" \
 		--arg address "$address" \
 		--arg fleet "$fleet_name" \
-		--arg common "$common_args" '
+		--arg common "$common_args" \
+		--argjson hostvars "$hostvars_json" \
+		--arg agentfiles_checkout "$agentfiles_checkout" '
 		$nodes[$node] as $target
+		| ($hostvars[$node] // {}) as $fleet_hostvars
 		| {
-			($node): {
+			($node): ({
 				ansible_host: $address,
 				ansible_user: $target.admin_user,
 				ansible_ssh_common_args: $common,
@@ -83,8 +96,9 @@ configure_inventory_host() {
 				keel_fleet_name: $fleet,
 				keel_exec_user: ($target.exec_user // ""),
 				keel_data_device_name: ($target.data_device_name // ""),
-				keel_data_volume_id: ($target.data_volume_id // "")
-			}
+				keel_data_volume_id: ($target.data_volume_id // ""),
+				keel_agentfiles_root: $agentfiles_checkout
+			} + $fleet_hostvars)
 		}'
 }
 
@@ -147,10 +161,14 @@ configure_resolve_targets() {
 
 configure_build_inventory() {
 	local nodes_json="$1" fleet_name="$2"
-	local common_args host_json hosts_json
+	local common_args host_json hosts_json fleet_hostvars checkout
 	local -a host_entries=()
 	local index
 
+	if ! fleet_hostvars="$(configure_fleet_hostvars "$nodes_json")"; then
+		die "couldn't build the fleet configuration from $fleet/keel.yml"
+	fi
+	checkout="$(agentfiles_root)"
 	common_args="$(configure_ansible_ssh_common_args)"
 	for ((index = 0; index < ${#configure_target_nodes[@]}; index++)); do
 		host_json="$(configure_inventory_host \
@@ -158,7 +176,9 @@ configure_build_inventory() {
 			"${configure_target_nodes[$index]}" \
 			"${configure_target_addresses[$index]}" \
 			"$fleet_name" \
-			"$common_args")"
+			"$common_args" \
+			"$fleet_hostvars" \
+			"$checkout")"
 		host_entries+=("$host_json")
 	done
 
