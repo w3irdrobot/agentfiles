@@ -15,6 +15,13 @@ ask whether to create a node-local key or use an already configured signer, its
 path, and passphrase/unlock expectations for unattended agents. Do not infer
 identity from the workstation or confuse SSH Git authentication with signing.
 
+For new GitHub node access, use HTTPS with a separate, node-specific personal
+access token (PAT), not a copied workstation credential or the default browser
+OAuth flow. Confirm the account, repositories, required operations, and token
+expiration. Prefer a fine-grained PAT with only the necessary repository
+permissions. If the required workflow needs a classic PAT, explain the limitation
+and obtain approval for its scopes instead of silently broadening access.
+
 ## Setup
 
 1. Inspect installed Git/gh, effective configuration origins, and existing auth
@@ -25,9 +32,19 @@ identity from the workstation or confuse SSH Git authentication with signing.
    [GitHub CLI installation reference](../configure-node-runtime/references/github-cli.md).
    Inspect and reuse suitable existing installations; do not silently upgrade an
    existing binary or rerun authentication just because Git setup was selected.
-2. Have the user authenticate through `gh auth login` or the host's supported
-   interactive workflow. Configure the agreed HTTPS credential helper or SSH
-   access; do not import browser stores, copy keys, or pass tokens as arguments.
+2. Have the user create the node's GitHub PAT and enter it privately on that node.
+   Never ask for it in chat, create it through an agent-controlled browser, or put
+   it in command arguments, shell history, or tracked files. Use the installed
+   GitHub CLI's supported token-authentication method; its default `gh auth login`
+   browser flow creates an OAuth credential, not the requested PAT.
+   `gh auth login --with-token` reads a token from stdin; GitHub recommends
+   scoped `GH_TOKEN` injection for fine-grained PATs. Choose the storage/injection
+   mechanism explicitly, verify it works from the actual agent service, and do
+   not export tokens broadly into shell profiles. Prefer the OS credential
+   store and stop if a stored-login flow would fall back to plaintext.
+   Configure the agreed HTTPS credential helper and verify both Git and `gh`;
+   success in one does not prove the other. For non-GitHub hosts, follow the
+   agreed authentication method. Do not import browser stores or copy keys.
 3. Set only the agreed identity/transport settings. For SSH signing, use
    `gpg.format=ssh`, the approved signing key, and `commit.gpgsign=true`. Generate
    a new key only when authorized, using exclusive/conflict-safe paths. Let the
