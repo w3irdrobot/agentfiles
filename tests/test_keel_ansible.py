@@ -54,6 +54,25 @@ class SyntaxCheckTest(unittest.TestCase):
                          msg=result.stdout + result.stderr)
 
 
+class SitePlaybookTest(unittest.TestCase):
+    def test_wires_all_nine_roles_in_order_with_tags_and_toggles(self):
+        plays = load_yaml("site.yml")
+        self.assertEqual(len(plays), 1)
+        roles = plays[0]["roles"]
+        expected_order = [
+            "base", "tailscale", "nix", "runtime", "git",
+            "claude", "codex", "agy", "agentfiles",
+        ]
+        self.assertEqual([entry["role"] for entry in roles], expected_order)
+        for entry in roles:
+            self.assertEqual(entry["tags"], [entry["role"]])
+
+        gated = {entry["role"]: entry.get("when") for entry in roles}
+        self.assertEqual(gated["claude"], "keel_enable_claude | default(true) | bool")
+        self.assertEqual(gated["codex"], "keel_enable_codex | default(true) | bool")
+        self.assertEqual(gated["agy"], "keel_enable_agy | default(true) | bool")
+
+
 class AutomaticConfTest(unittest.TestCase):
     def test_template_pins_dnf5_automatic_behavior(self):
         text = all_text("roles/base/templates/automatic.conf.j2")

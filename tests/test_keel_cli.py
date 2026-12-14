@@ -131,8 +131,8 @@ NODES = {
 }
 
 COMMANDS = (
-    "init", "onboard", "plan", "apply", "configure", "destroy", "output",
-    "ssh", "version",
+    "init", "onboard", "plan", "apply", "configure", "verify", "destroy",
+    "output", "ssh", "version",
 )
 
 # keel refuses to run when any keel-tools binary is missing.

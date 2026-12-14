@@ -1,0 +1,610 @@
+"""keel verify against stub tofu, age, bws, tailscale, and ssh.
+
+For root@ probes the stub ssh returns configurable probe records (since the
+real root probe inspects host /etc and mount points). For exec_user@ probes
+the stub ssh executes the actual Bash probe script keel sends on stdin against
+a temporary fake node $HOME and stubbed node binaries (plus real git), so the
+real user-side checks run end to end.
+"""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+KEEL = ROOT / "keel/bin/keel"
+
+
+def real_tool(name):
+    tools = os.environ.get("KEEL_TOOLS")
+    if tools:
+        binary = Path(tools) / "bin" / name
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return binary.resolve()
+    return shutil.which(name)
+
+
+REAL_JQ = real_tool("jq")
+REAL_GIT = shutil.which("git")
+
+NODES = {
+    "builder-1": {
+        "public_ip": "198.51.100.10",
+        "admin_user": "root",
+        "exec_user": "agent",
+    },
+    "builder-2": {
+        "public_ip": "198.51.100.11",
+        "admin_user": "root",
+        "exec_user": "agent",
+    },
+}
+
+DEFAULT_ROOT_LINES = [
+    "OK\tbtrfs mounts (/srv/agent-data, /nix, projects, .cache, .cargo, .local/share/containers)",
+    "OK\tdnf5-automatic.timer active (reboot = never)",
+    "OK\tnix-daemon active, flakes enabled, agent is untrusted client (nix (Nix) 2.24.0)",
+    "NOTE\treboot required: no",
+    "DONE\tTailscale: Running (100.64.0.10)",
+]
+
+SIGNING_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIverifytest keel-builder-1"
+SIGNING_PRIVKEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-PRIVATE-MATERIAL\n-----END OPENSSH PRIVATE KEY-----\n"
+
+RECORD_CALL = """\
+import json, os, sys
+from pathlib import Path
+scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
+call = {
+    "command": Path(sys.argv[0]).name,
+    "args": sys.argv[1:],
+    "has_encryption": "TF_ENCRYPTION" in os.environ,
+    "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ,
+}
+with open(scratch / "calls.jsonl", "a") as log:
+    log.write(json.dumps(call) + "\\n")
+"""
+
+
+def python_wrapper(real_python):
+    """Run the real fleet_config.py helper while recording secret isolation."""
+    return textwrap.dedent(f"""\
+        #!{real_python}
+        import json, os, sys
+        from pathlib import Path
+        scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
+        call = {{
+            "command": "python3",
+            "args": sys.argv[1:],
+            "has_encryption": "TF_ENCRYPTION" in os.environ,
+            "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ,
+        }}
+        with open(scratch / "calls.jsonl", "a") as log:
+            log.write(json.dumps(call) + "\\n")
+        os.execv({str(real_python)!r}, [{str(real_python)!r}, *sys.argv[1:]])
+        """)
+
+
+STUBS = {
+    "tofu": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["version"]:
+            print("OpenTofu v0.0.0-stub")
+        elif sys.argv[2:] == ["output", "-json", "nodes"]:
+            nodes = scratch / "nodes.json"
+            if not nodes.exists():
+                sys.exit("No outputs found")
+            sys.stdout.write(nodes.read_text())
+        """),
+    "age": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("age-0.0-stub")
+        elif sys.argv[1] == "--decrypt":
+            print("fixture token")
+        """),
+    "age-plugin-yubikey": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("age-plugin-yubikey-0.0-stub")
+        """),
+    "bws": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("bws-0.0-stub")
+        else:
+            print(json.dumps([{
+                "key": "tofu_state_passphrase",
+                "value": "fixture state passphrase",
+            }]))
+        """),
+    "ansible-playbook": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("ansible-playbook 0.0.0-stub")
+        """),
+    "tailscale": RECORD_CALL + textwrap.dedent("""\
+        status = scratch / "tailscale-status.json"
+        if not status.exists():
+            sys.exit(1)
+        sys.stdout.write(status.read_text())
+        """),
+    "ssh": RECORD_CALL + textwrap.dedent("""\
+        import subprocess
+        args = sys.argv[1:]
+        destination = next((arg for arg in args if "@" in arg), "")
+        user, address = destination.split("@", 1)
+        remote_cmd = " ".join(args[args.index(destination) + 1:])
+        probe_script = sys.stdin.read()
+
+        config = json.loads((scratch / "ssh-config.json").read_text())
+        if destination in config.get("fail_destinations", []) or address in config.get("fail_addresses", []):
+            sys.exit(255)
+
+        if user == "root":
+            root_by_addr = config.get("root_lines", {})
+            lines = root_by_addr.get(address, config.get("default_root_lines", []))
+            for line in lines:
+                print(line)
+            sys.exit(0)
+
+        node_home = config["node_homes"].get(address, config["default_node_home"])
+        node_bin = config["node_bins"].get(address, config["default_node_bin"])
+        env = {
+            "HOME": node_home,
+            "PATH": f"{node_bin}:/usr/bin:/bin",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "XDG_RUNTIME_DIR": f"{node_home}/run",
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={node_home}/run/bus",
+        }
+        result = subprocess.run(
+            ["bash", "-c", remote_cmd],
+            input=probe_script,
+            env=env,
+            text=True,
+        )
+        sys.exit(result.returncode)
+        """),
+}
+
+
+def write_exec(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    path.chmod(0o755)
+
+
+@unittest.skipUnless(REAL_JQ and REAL_GIT, "jq and git required")
+class VerifyTestCase(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        self.scratch = self.root / "personal"
+        self.scratch.mkdir()
+        self.tools = self.scratch / "tools"
+        self.bin_dir = self.scratch / "bin"
+        (self.tools / "bin").mkdir(parents=True)
+        self.bin_dir.mkdir()
+
+        for name in ("tofu", "age", "age-plugin-yubikey", "bws", "ansible-playbook"):
+            self.write_stub(self.tools / f"bin/{name}", name)
+        (self.tools / "bin/jq").symlink_to(REAL_JQ)
+        write_exec(self.tools / "bin/python3", python_wrapper(sys.executable))
+        self.write_stub(self.bin_dir / "ssh", "ssh")
+        self.write_stub(self.bin_dir / "tailscale", "tailscale")
+
+        (self.scratch / "main.tf").write_text("# existing fleet\n")
+        self.write_nodes(NODES)
+        self.write_key("keys/root/alex.pub")
+        self.write_key("keys/agent/alex.pub")
+
+        state = self.scratch / ".local/state/keel"
+        for file in (state / "tokens/personal.age", state / "identities/personal.txt"):
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text("fixture")
+
+        self.node_home = self.root / "fake-node-home"
+        self.node_bin = self.root / "fake-node-bin"
+        self.setup_healthy_node(self.node_home, self.node_bin)
+
+        self.ssh_config = {
+            "default_root_lines": list(DEFAULT_ROOT_LINES),
+            "root_lines": {},
+            "fail_destinations": [],
+            "fail_addresses": [],
+            "default_node_home": str(self.node_home),
+            "default_node_bin": str(self.node_bin),
+            "node_homes": {},
+            "node_bins": {},
+        }
+        self.save_ssh_config()
+
+        self.write_local_tailscale([
+            {"HostName": "builder-1", "TailscaleIPs": ["100.64.0.10"], "Online": True},
+            {"HostName": "builder-2", "TailscaleIPs": ["100.64.0.11"], "Online": True},
+        ])
+
+        self.environment = {
+            "HOME": str(self.scratch),
+            "PATH": f"{self.bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
+            "KEEL_TOOLS": str(self.tools),
+            "KEEL_TEST_SCRATCH": str(self.scratch),
+        }
+
+    def write_stub(self, path, name):
+        write_exec(path, f"#!{sys.executable}\n" + STUBS[name])
+
+    def write_nodes(self, nodes):
+        (self.scratch / "nodes.json").write_text(json.dumps(nodes))
+
+    def write_key(self, relative_path):
+        path = self.scratch / relative_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test@example\n")
+
+    def write_local_tailscale(self, peers=(), backend_state="Running"):
+        status = {
+            "BackendState": backend_state,
+            "Peer": {f"nodekey:{i}": peer for i, peer in enumerate(peers)},
+        }
+        (self.scratch / "tailscale-status.json").write_text(json.dumps(status))
+
+    def save_ssh_config(self):
+        (self.scratch / "ssh-config.json").write_text(json.dumps(self.ssh_config))
+
+    def setup_healthy_node(self, home, bin_dir, git_name="Alex Example",
+                           git_email="alex@example.com", signing=True,
+                           logged_in=False):
+        home.mkdir(parents=True, exist_ok=True)
+        bin_dir.mkdir(parents=True, exist_ok=True)
+        local_bin = home / ".local/bin"
+        local_bin.mkdir(parents=True, exist_ok=True)
+
+        for tool in ("rg", "just", "shellcheck", "shfmt", "jq"):
+            write_exec(local_bin / tool, f"#!/bin/bash\necho '{tool} 1.0.0'\n")
+
+        write_exec(
+            bin_dir / "podman",
+            f"#!/bin/bash\necho '{home}/.local/share/containers/storage'\n",
+        )
+        write_exec(bin_dir / "podman-compose", "#!/bin/bash\necho '1.0.0'\n")
+        write_exec(local_bin / "kache", "#!/bin/bash\necho 'kache 2.4.0'\n")
+
+        (home / ".config/kache").mkdir(parents=True, exist_ok=True)
+        (home / ".config/kache/config.toml").write_text(
+            f'[cache]\nlocal_store = "{home}/.cache/kache"\n'
+        )
+        (home / ".cargo").mkdir(parents=True, exist_ok=True)
+        (home / ".cargo/config.toml").write_text(
+            f'[build]\njobs = 4\nrustc-wrapper = "{home}/.local/bin/kache"\n'
+        )
+
+        auth_rc = "0" if logged_in else "1"
+        write_exec(
+            bin_dir / "gh",
+            "#!/bin/bash\n"
+            "if [[ \"$1\" == \"--version\" ]]; then echo 'gh version 2.60.0'; exit 0; fi\n"
+            f"if [[ \"$1\" == \"auth\" && \"$2\" == \"status\" ]]; then exit {auth_rc}; fi\n"
+            "exit 1\n",
+        )
+        write_exec(
+            local_bin / "claude",
+            "#!/bin/bash\n"
+            "if [[ \"$1\" == \"--version\" ]]; then echo '2.1.332 (Claude Code)'; exit 0; fi\n"
+            f"if [[ \"$1\" == \"auth\" && \"$2\" == \"status\" ]]; then exit {auth_rc}; fi\n"
+            "exit 1\n",
+        )
+        write_exec(
+            local_bin / "codex",
+            "#!/bin/bash\n"
+            "if [[ \"$1\" == \"--version\" ]]; then echo 'codex-cli 0.172.0'; exit 0; fi\n"
+            f"if [[ \"$1\" == \"login\" && \"$2\" == \"status\" ]]; then exit {auth_rc}; fi\n"
+            "exit 1\n",
+        )
+        write_exec(
+            local_bin / "agy",
+            "#!/bin/bash\n"
+            "export AGY_CLI_DISABLE_AUTO_UPDATE=true\n"
+            "echo '1.5.30'\n",
+        )
+        write_exec(
+            bin_dir / "systemctl",
+            "#!/bin/bash\nexit 0\n",
+        )
+
+        # Real git config using include.path, matching roles/git.
+        git_dir = home / ".config/git"
+        git_dir.mkdir(parents=True, exist_ok=True)
+        (git_dir / "keel-credentials.gitconfig").write_text(
+            '[credential "https://github.com"]\n'
+            "\thelper =\n"
+            "\thelper = !/usr/bin/gh auth git-credential\n"
+        )
+        git_env = {"HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1"}
+        subprocess.run(
+            [REAL_GIT, "config", "--global", "include.path",
+             "~/.config/git/keel-credentials.gitconfig"],
+            env=git_env, check=True,
+        )
+        if git_name:
+            subprocess.run(
+                [REAL_GIT, "config", "--global", "user.name", git_name],
+                env=git_env, check=True,
+            )
+        if git_email:
+            subprocess.run(
+                [REAL_GIT, "config", "--global", "user.email", git_email],
+                env=git_env, check=True,
+            )
+        if signing:
+            ssh_dir = home / ".ssh"
+            ssh_dir.mkdir(parents=True, exist_ok=True)
+            priv = ssh_dir / "id_ed25519_signing"
+            pub = ssh_dir / "id_ed25519_signing.pub"
+            priv.write_text(SIGNING_PRIVKEY)
+            priv.chmod(0o600)
+            pub.write_text(SIGNING_PUBKEY + "\n")
+            pub.chmod(0o644)
+            for key, value in (
+                ("gpg.format", "ssh"),
+                ("commit.gpgsign", "true"),
+                ("user.signingkey", str(pub)),
+            ):
+                subprocess.run(
+                    [REAL_GIT, "config", "--global", key, value],
+                    env=git_env, check=True,
+                )
+
+        # agentfiles checkout, links, and node.md.
+        checkout = home / "projects/github.com/w3irdrobot/agentfiles"
+        (checkout / ".git").mkdir(parents=True, exist_ok=True)
+        (checkout / "instructions").mkdir(parents=True, exist_ok=True)
+        agents_md = checkout / "instructions/AGENTS.md"
+        agents_md.write_text("# Shared instructions\n")
+        for rel in (
+            ".agents/AGENTS.md",
+            ".claude/CLAUDE.md",
+            ".codex/AGENTS.md",
+            ".gemini/config/AGENTS.md",
+        ):
+            dest = home / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            if dest.is_symlink() or dest.exists():
+                dest.unlink()
+            dest.symlink_to(agents_md)
+        node_md = home / ".config/agent-config/node.md"
+        node_md.parent.mkdir(parents=True, exist_ok=True)
+        node_md.write_text("# This execution node\n")
+
+    def keel(self, *args):
+        return subprocess.run(
+            [str(KEEL), *args],
+            env=self.environment,
+            cwd=self.scratch,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+
+    def calls(self, command=None):
+        log = self.scratch / "calls.jsonl"
+        if not log.exists():
+            return []
+        entries = [json.loads(line) for line in log.read_text().splitlines() if line]
+        if command is None:
+            return entries
+        return [entry for entry in entries if entry["command"] == command]
+
+    def test_help_documents_verify_syntax(self):
+        result = self.keel("verify", "--help")
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("verify [--fleet <dir>] [--bootstrap] [node]", result.stdout)
+
+    def test_healthy_node_with_pending_logins_exits_zero_and_prints_checklist(self):
+        (self.scratch / "keel.yml").write_text(textwrap.dedent("""\
+            defaults:
+              git_name: "Alex Example"
+              git_email: "alex@example.com"
+              git_signing: true
+            """))
+
+        result = self.keel("verify", "builder-1")
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+
+        out = result.stdout
+        self.assertIn("keel verify: builder-1 (100.64.0.10)", out)
+        self.assertIn("[ok] btrfs mounts", out)
+        self.assertIn("[ok] dnf5-automatic.timer active (reboot = never)", out)
+        self.assertIn("[ok] nix-daemon active, flakes enabled, agent is untrusted client", out)
+        self.assertIn("[ok] node-tools: rg, just, shellcheck, shfmt, jq", out)
+        self.assertIn("[ok] podman rootless healthy", out)
+        self.assertIn("[ok] kache configured (kache 2.4.0", out)
+        self.assertIn("[ok] git/gh configured (Alex Example <alex@example.com>, gh helper, ssh signing enabled)", out)
+        self.assertIn("[ok] claude: 2.1.332 (Claude Code)", out)
+        self.assertIn("[ok] codex: codex-cli 0.172.0", out)
+        self.assertIn("[ok] agy: 1.5.30 (auto-update disabled)", out)
+        self.assertIn("[ok] agentfiles checkout, links, node.md, keel-agentfiles-sync.timer active", out)
+        self.assertIn("[note] reboot required: no", out)
+
+        self.assertIn("Manual checklist for builder-1:", out)
+        self.assertIn("[done] Tailscale: Running (100.64.0.10)", out)
+        self.assertIn("[todo] GitHub CLI: run `gh auth login --with-token`", out)
+        self.assertIn(SIGNING_PUBKEY, out)
+        self.assertIn("[todo] Claude Code: ssh to node and run `claude auth login`", out)
+        self.assertIn("[todo] Codex: ssh to node and run `codex login --device-auth`", out)
+        self.assertIn("[todo] Antigravity: ssh to node and run `agy`", out)
+
+        # Private signing key must never appear anywhere in output.
+        self.assertNotIn("PRIVATE KEY", out + result.stderr)
+        self.assertNotIn("SECRET-PRIVATE-MATERIAL", out + result.stderr)
+
+        # Verify SSH options and fleet key separation.
+        ssh_calls = self.calls("ssh")
+        self.assertEqual(len(ssh_calls), 2)
+        root_args = ssh_calls[0]["args"]
+        agent_args = ssh_calls[1]["args"]
+        for args in (root_args, agent_args):
+            self.assertIn("BatchMode=yes", args)
+            self.assertIn("ConnectTimeout=10", args)
+            self.assertIn("StrictHostKeyChecking=accept-new", args)
+            self.assertIn("IdentitiesOnly=yes", args)
+        self.assertIn("root@100.64.0.10", root_args)
+        self.assertTrue(any(a.endswith("keys/root/alex.pub") for a in root_args))
+        self.assertIn("agent@100.64.0.10", agent_args)
+        self.assertTrue(any(a.endswith("keys/agent/alex.pub") for a in agent_args))
+
+    def test_secrets_unset_before_fleet_config_and_ssh(self):
+        result = self.keel("verify", "builder-1")
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+
+        tofu_calls = self.calls("tofu")
+        self.assertEqual(len(tofu_calls), 1)
+        self.assertTrue(tofu_calls[0]["has_encryption"])
+
+        for command in ("python3", "ssh"):
+            calls = self.calls(command)
+            self.assertGreater(len(calls), 0, f"expected {command} calls")
+            for call in calls:
+                self.assertFalse(call["has_encryption"], f"TF_ENCRYPTION leaked to {command}")
+                self.assertFalse(call["has_bws_token"], f"BWS_ACCESS_TOKEN leaked to {command}")
+
+    def test_provisioned_root_failure_exits_nonzero(self):
+        self.ssh_config["default_root_lines"] = [
+            "OK\tbtrfs mounts (/srv/agent-data, /nix, projects, .cache, .cargo, .local/share/containers)",
+            "FAIL\tdnf5-automatic.timer: timer not active",
+            "OK\tnix-daemon active, flakes enabled, agent is untrusted client (nix (Nix) 2.24.0)",
+            "NOTE\treboot required: no",
+            "DONE\tTailscale: Running (100.64.0.10)",
+        ]
+        self.save_ssh_config()
+
+        result = self.keel("verify", "builder-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] dnf5-automatic.timer: timer not active", result.stdout)
+
+    def test_provisioned_exec_failure_exits_nonzero(self):
+        (self.scratch / "keel.yml").write_text("defaults:\n  git_signing: true\n")
+        # Loosen signing key permissions and strip auto-update guard from agy wrapper.
+        (self.node_home / ".ssh/id_ed25519_signing").chmod(0o644)
+        write_exec(self.node_home / ".local/bin/agy", "#!/bin/bash\necho '1.5.30'\n")
+
+        result = self.keel("verify", "builder-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] git/gh:", result.stdout)
+        self.assertIn("expected 600", result.stdout)
+        self.assertIn("[fail] agy:", result.stdout)
+        self.assertIn("AGY_CLI_DISABLE_AUTO_UPDATE=true missing", result.stdout)
+
+    def test_ssh_connection_failure_exits_nonzero(self):
+        self.ssh_config["fail_addresses"] = ["100.64.0.10"]
+        self.save_ssh_config()
+
+        result = self.keel("verify", "builder-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] ssh root@100.64.0.10 failed", result.stdout)
+
+    def test_disabled_roles_in_keel_yml_are_skipped(self):
+        (self.scratch / "keel.yml").write_text(textwrap.dedent("""\
+            defaults:
+              podman: false
+              kache: false
+              git_signing: false
+              claude: false
+              codex: false
+              agy: false
+              agentfiles_pull_timer: false
+            """))
+
+        # Remove artifacts for every disabled component so an unskipped check would fail.
+        for path in (
+            self.node_bin / "podman",
+            self.node_bin / "podman-compose",
+            self.node_home / ".local/bin/kache",
+            self.node_home / ".config/kache/config.toml",
+            self.node_home / ".cargo/config.toml",
+            self.node_home / ".ssh/id_ed25519_signing",
+            self.node_home / ".ssh/id_ed25519_signing.pub",
+            self.node_home / ".local/bin/claude",
+            self.node_home / ".local/bin/codex",
+            self.node_home / ".local/bin/agy",
+            self.node_home / ".claude/CLAUDE.md",
+            self.node_home / ".codex/AGENTS.md",
+            self.node_home / ".gemini/config/AGENTS.md",
+        ):
+            path.unlink()
+        write_exec(self.node_bin / "systemctl", "#!/bin/bash\nexit 3\n")
+
+        result = self.keel("verify", "builder-1")
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        out = result.stdout
+        self.assertIn("[ok] node-tools:", out)
+        self.assertIn("[ok] git/gh configured (gh helper)", out)
+        self.assertIn("[ok] agentfiles checkout, links, node.md\n", out)
+        for skipped in (
+            "podman", "kache", "claude", "codex", "agy",
+            "GitHub signing key", "Claude Code", "Codex", "Antigravity",
+            "keel-agentfiles-sync.timer",
+        ):
+            self.assertNotIn(skipped, out)
+
+    def test_reboot_required_prints_note_without_failing(self):
+        self.ssh_config["default_root_lines"] = [
+            "OK\tbtrfs mounts (/srv/agent-data, /nix, projects, .cache, .cargo, .local/share/containers)",
+            "OK\tdnf5-automatic.timer active (reboot = never)",
+            "OK\tnix-daemon active, flakes enabled, agent is untrusted client (nix (Nix) 2.24.0)",
+            "NOTE\treboot required: yes",
+            "DONE\tTailscale: Running (100.64.0.10)",
+        ]
+        self.save_ssh_config()
+
+        result = self.keel("verify", "builder-1")
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("[note] reboot required: yes", result.stdout)
+
+    def test_bootstrap_forces_public_ip_over_tailscale(self):
+        result = self.keel("verify", "--bootstrap", "builder-1")
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("keel verify: builder-1 (198.51.100.10)", result.stdout)
+        ssh_calls = self.calls("ssh")
+        self.assertIn("root@198.51.100.10", ssh_calls[0]["args"])
+        self.assertIn("agent@198.51.100.10", ssh_calls[1]["args"])
+
+    def test_omitting_node_verifies_all_nodes_in_sorted_order(self):
+        result = self.keel("verify")
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        pos1 = result.stdout.find("keel verify: builder-1 (100.64.0.10)")
+        pos2 = result.stdout.find("keel verify: builder-2 (100.64.0.11)")
+        self.assertGreaterEqual(pos1, 0)
+        self.assertGreater(pos2, pos1)
+
+    def test_unknown_node_fails_before_ssh(self):
+        result = self.keel("verify", "missing-node")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no node named missing-node", result.stderr)
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_fleet_option_and_authenticated_checklist_items(self):
+        self.setup_healthy_node(self.node_home, self.node_bin, logged_in=True)
+        result = subprocess.run(
+            [str(KEEL), "verify", "--fleet", str(self.scratch), "builder-1"],
+            env=self.environment,
+            cwd=self.root,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("[done] GitHub CLI: authenticated", result.stdout)
+        self.assertIn("[done] Claude Code: authenticated", result.stdout)
+        self.assertIn("[done] Codex: authenticated", result.stdout)
+
+    def test_rejects_extra_args_after_double_dash(self):
+        result = self.keel("verify", "--", "--extra")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("takes no arguments after --", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

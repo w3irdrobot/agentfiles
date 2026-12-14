@@ -1,0 +1,732 @@
+# shellcheck shell=bash
+# `keel verify`: run read-only SSH checks for every provisioned component
+# enabled on each target node, then print the manual login checklist without
+# failing on pending logins.
+
+# keel/bin/keel defines TOFU, JQ, PYTHON, fleet, node, use_bootstrap,
+# parsed_count, parse_args, die, usage_error, resolve_fleet_name,
+# load_tf_encryption, resolve_node_address, ssh_key_options, and
+# agentfiles_root.
+# shellcheck disable=SC2154
+
+verify_target_nodes=()
+verify_target_addresses=()
+verify_ssh_options=()
+verify_checklist_lines=()
+verify_checklist_count=0
+verify_node_failed=false
+verify_probe_had_result=false
+
+# POSIX single-quote a value for SSH's remote command string, which the remote
+# login shell splits on whitespace.
+verify_shell_quote() {
+	local value="$1"
+	value=${value//\'/\'\\\'\'}
+	printf "'%s'" "$value"
+}
+
+verify_node_field() {
+	local nodes_json="$1" node_name="$2" field="$3"
+	# $node and $field are jq variables, bound with --arg.
+	# shellcheck disable=SC2016
+	"$JQ" -r --arg node "$node_name" --arg field "$field" \
+		'.[$node][$field] // empty' <<<"$nodes_json"
+}
+
+# Avoid `// empty` here: jq treats false as falsy and would turn boolean false
+# into an empty string.
+verify_hostvar() {
+	local hostvars_json="$1" node_name="$2" key="$3"
+	# $node and $key are jq variables, bound with --arg.
+	# shellcheck disable=SC2016
+	"$JQ" -r --arg node "$node_name" --arg key "$key" \
+		'if .[$node][$key] == null then "" else (.[$node][$key] | tostring) end' \
+		<<<"$hostvars_json"
+}
+
+verify_validate_nodes() {
+	local nodes_json="$1" node_count
+	if ! node_count="$("$JQ" -r \
+		'if type == "object" then length else -1 end' \
+		<<<"$nodes_json" 2>/dev/null)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	if ((node_count <= 0)); then
+		die "no nodes in the tofu output from $fleet"
+	fi
+}
+
+verify_select_targets() {
+	local nodes_json="$1" has_node target
+	verify_target_nodes=()
+
+	if [[ -n "$node" ]]; then
+		# $node is a jq variable, bound with --arg.
+		# shellcheck disable=SC2016
+		has_node="$("$JQ" -r --arg node "$node" 'has($node)' <<<"$nodes_json")"
+		if [[ "$has_node" != true ]]; then
+			die "no node named $node in $fleet"
+		fi
+		verify_target_nodes=("$node")
+		return
+	fi
+
+	while IFS= read -r target; do
+		if [[ -n "$target" ]]; then
+			verify_target_nodes+=("$target")
+		fi
+	done < <("$JQ" -r 'keys[]' <<<"$nodes_json")
+}
+
+verify_validate_targets() {
+	local nodes_json="$1" target exec_user
+	for target in "${verify_target_nodes[@]}"; do
+		exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
+		if [[ -z "$exec_user" ]]; then
+			die "node $target in $fleet has no exec_user"
+		fi
+	done
+}
+
+verify_resolve_targets() {
+	local nodes_json="$1" target
+	verify_target_addresses=()
+	for target in "${verify_target_nodes[@]}"; do
+		resolve_node_address "$nodes_json" "$target" "$use_bootstrap"
+		verify_target_addresses+=("$resolved_node_address")
+	done
+}
+
+verify_load_ssh_options() {
+	local user="$1" option
+	verify_ssh_options=(
+		-o BatchMode=yes
+		-o ConnectTimeout=10
+		-o StrictHostKeyChecking=accept-new
+	)
+	while IFS= read -r -d '' option; do
+		verify_ssh_options+=("$option")
+	done < <(ssh_key_options "$user")
+}
+
+verify_parse_probe_output() {
+	local output="$1" kind detail
+	verify_probe_had_result=false
+
+	while IFS=$'\t' read -r kind detail; do
+		case "$kind" in
+		OK)
+			printf '  [ok] %s\n' "$detail"
+			verify_probe_had_result=true
+			;;
+		FAIL)
+			printf '  [fail] %s\n' "$detail"
+			verify_node_failed=true
+			verify_probe_had_result=true
+			;;
+		NOTE)
+			printf '  [note] %s\n' "$detail"
+			;;
+		DONE)
+			verify_checklist_lines+=("  [done] $detail")
+			verify_checklist_count=$((verify_checklist_count + 1))
+			;;
+		TODO)
+			verify_checklist_lines+=("  [todo] $detail")
+			verify_checklist_count=$((verify_checklist_count + 1))
+			;;
+		PUBKEY)
+			verify_checklist_lines+=(
+				"  [todo] GitHub signing key: add this public key under Settings -> SSH and GPG keys (Signing Key):"
+				"         $detail"
+			)
+			verify_checklist_count=$((verify_checklist_count + 2))
+			;;
+		esac
+	done <<<"$output"
+}
+
+verify_run_root_probe() {
+	local address="$1" exec_user="$2" remote_cmd output=""
+	verify_load_ssh_options root
+	remote_cmd="bash -s -- $(verify_shell_quote "$exec_user")"
+
+	# $remote_cmd is built client-side with every argument single-quoted.
+	# shellcheck disable=SC2029
+	if ! output="$(
+		ssh "${verify_ssh_options[@]}" "root@$address" "$remote_cmd" <<'EOF'
+set -u
+
+exec_user="$1"
+exec_home="/home/$exec_user"
+
+emit() {
+	printf '%s\t%s\n' "$1" "$2"
+}
+
+join_by() {
+	local sep="$1" out="$2" item
+	shift 2
+	for item in "$@"; do
+		out+="$sep$item"
+	done
+	printf '%s' "$out"
+}
+
+# 1. Btrfs mounts and ownership
+btrfs_errors=()
+for entry in \
+	"/srv/agent-data:root" \
+	"/nix:root" \
+	"$exec_home/projects:$exec_user" \
+	"$exec_home/.cache:$exec_user" \
+	"$exec_home/.cargo:$exec_user" \
+	"$exec_home/.local/share/containers:$exec_user"; do
+	path="${entry%%:*}"
+	expected_owner="${entry#*:}"
+	fstype="$(findmnt -M "$path" -no FSTYPE 2>/dev/null || true)"
+	owner="$(stat -c %U "$path" 2>/dev/null || true)"
+	if [[ "$fstype" != "btrfs" ]]; then
+		btrfs_errors+=("$path (not btrfs)")
+	elif [[ "$owner" != "$expected_owner" ]]; then
+		btrfs_errors+=("$path (owner ${owner:-missing}, expected $expected_owner)")
+	fi
+done
+if ((${#btrfs_errors[@]} == 0)); then
+	emit OK "btrfs mounts (/srv/agent-data, /nix, projects, .cache, .cargo, .local/share/containers)"
+else
+	emit FAIL "btrfs mounts: $(join_by ', ' "${btrfs_errors[@]}")"
+fi
+
+# 2. dnf5-automatic.timer and reboot = never
+dnf_errors=()
+if ! systemctl is-active --quiet dnf5-automatic.timer 2>/dev/null; then
+	dnf_errors+=("timer not active")
+fi
+if [[ ! -r /etc/dnf/automatic.conf ]] ||
+	! grep -Eq '^[[:space:]]*reboot[[:space:]]*=[[:space:]]*never[[:space:]]*$' /etc/dnf/automatic.conf; then
+	dnf_errors+=("reboot = never missing in /etc/dnf/automatic.conf")
+fi
+if ((${#dnf_errors[@]} == 0)); then
+	emit OK "dnf5-automatic.timer active (reboot = never)"
+else
+	emit FAIL "dnf5-automatic.timer: $(join_by '; ' "${dnf_errors[@]}")"
+fi
+
+# 3. nix-daemon, nix --version, flakes enabled, exec_user untrusted
+nix_errors=()
+if ! systemctl is-active --quiet nix-daemon.service 2>/dev/null; then
+	nix_errors+=("nix-daemon.service not active")
+fi
+nix_version="$(nix --version 2>/dev/null | head -n 1 || true)"
+if [[ -z "$nix_version" ]]; then
+	nix_errors+=("nix --version failed")
+fi
+flakes_ok=false
+user_trusted=false
+if [[ -r /etc/nix/nix.conf ]]; then
+	while IFS= read -r line; do
+		line="${line%%#*}"
+		[[ "$line" == *=* ]] || continue
+		key="${line%%=*}"
+		val="${line#*=}"
+		key="${key//[[:space:]]/}"
+		case "$key" in
+		experimental-features | extra-experimental-features)
+			set -f
+			for tok in $val; do
+				if [[ "$tok" == "flakes" ]]; then
+					flakes_ok=true
+				fi
+			done
+			set +f
+			;;
+		trusted-users | extra-trusted-users)
+			set -f
+			for tok in $val; do
+				if [[ "$tok" == "$exec_user" || "$tok" == "*" ]]; then
+					user_trusted=true
+				fi
+			done
+			set +f
+			;;
+		esac
+	done </etc/nix/nix.conf
+else
+	nix_errors+=("/etc/nix/nix.conf missing")
+fi
+if [[ "$flakes_ok" != true ]]; then
+	nix_errors+=("flakes not enabled in /etc/nix/nix.conf")
+fi
+if [[ "$user_trusted" == true ]]; then
+	nix_errors+=("$exec_user is in trusted-users")
+fi
+if ((${#nix_errors[@]} == 0)); then
+	emit OK "nix-daemon active, flakes enabled, $exec_user is untrusted client ($nix_version)"
+else
+	emit FAIL "nix: $(join_by '; ' "${nix_errors[@]}")"
+fi
+
+# 4. Pending reboot note (D-011: never fails verify)
+reboot_status="unknown"
+if command -v dnf >/dev/null 2>&1; then
+	dnf needs-restarting -r >/dev/null 2>&1
+	rc=$?
+	if ((rc == 0)); then
+		reboot_status="no"
+	elif ((rc == 1)); then
+		reboot_status="yes"
+	fi
+fi
+if [[ "$reboot_status" == "unknown" ]] && command -v needs-restarting >/dev/null 2>&1; then
+	needs-restarting -r >/dev/null 2>&1
+	rc=$?
+	if ((rc == 0)); then
+		reboot_status="no"
+	elif ((rc == 1)); then
+		reboot_status="yes"
+	fi
+fi
+emit NOTE "reboot required: $reboot_status"
+
+# 5. Tailscale status (manual checklist only; never fails verify)
+ts_state=""
+ts_ip=""
+if command -v tailscale >/dev/null 2>&1; then
+	ts_json="$(tailscale status --json 2>/dev/null || true)"
+	if [[ -n "$ts_json" ]] && command -v python3 >/dev/null 2>&1; then
+		ts_parsed="$(python3 -c '
+import json, sys
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    sys.exit(0)
+state = data.get("BackendState") or ""
+ips = (data.get("Self") or {}).get("TailscaleIPs") or []
+ipv4 = next((ip for ip in ips if isinstance(ip, str) and "." in ip), "")
+ip = ipv4 or (ips[0] if ips and isinstance(ips[0], str) else "")
+print(f"{state}\t{ip}")
+' <<<"$ts_json" 2>/dev/null || true)"
+		IFS=$'\t' read -r ts_state ts_ip <<<"$ts_parsed"
+	fi
+fi
+if [[ "$ts_state" == "Running" ]]; then
+	if [[ -n "$ts_ip" ]]; then
+		emit DONE "Tailscale: Running ($ts_ip)"
+	else
+		emit DONE "Tailscale: Running"
+	fi
+else
+	emit TODO "Tailscale: ${ts_state:-not running} — run \`keel configure\` from a terminal to log in"
+fi
+EOF
+	)"; then
+		printf '  [fail] ssh root@%s failed\n' "$address"
+		verify_node_failed=true
+		return
+	fi
+
+	verify_parse_probe_output "$output"
+	if [[ "$verify_probe_had_result" != true ]]; then
+		printf '  [fail] root probe on %s returned no check results\n' "$address"
+		verify_node_failed=true
+	fi
+}
+
+verify_run_exec_probe() {
+	local address="$1" exec_user="$2"
+	local enable_podman="$3" enable_kache="$4" git_name="$5" git_email="$6"
+	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
+	local enable_agy="${10}" enable_pull_timer="${11}"
+	local remote_cmd output=""
+
+	verify_load_ssh_options "$exec_user"
+	remote_cmd="bash -s --"
+	remote_cmd+=" $(verify_shell_quote "$enable_podman")"
+	remote_cmd+=" $(verify_shell_quote "$enable_kache")"
+	remote_cmd+=" $(verify_shell_quote "$git_name")"
+	remote_cmd+=" $(verify_shell_quote "$git_email")"
+	remote_cmd+=" $(verify_shell_quote "$enable_git_signing")"
+	remote_cmd+=" $(verify_shell_quote "$enable_claude")"
+	remote_cmd+=" $(verify_shell_quote "$enable_codex")"
+	remote_cmd+=" $(verify_shell_quote "$enable_agy")"
+	remote_cmd+=" $(verify_shell_quote "$enable_pull_timer")"
+
+	# $remote_cmd is built client-side with every argument single-quoted.
+	# shellcheck disable=SC2029
+	if ! output="$(
+		ssh "${verify_ssh_options[@]}" "$exec_user@$address" "$remote_cmd" <<'EOF'
+set -u
+
+enable_podman="$1"
+enable_kache="$2"
+git_name="$3"
+git_email="$4"
+enable_git_signing="$5"
+enable_claude="$6"
+enable_codex="$7"
+enable_agy="$8"
+enable_pull_timer="$9"
+
+if [[ -r /etc/profile.d/keel-env.sh ]]; then
+	# shellcheck disable=SC1091
+	source /etc/profile.d/keel-env.sh
+fi
+case ":${PATH:-}:" in
+*":$HOME/.local/bin:"*) ;;
+*)
+	PATH="$HOME/.local/bin${PATH:+:$PATH}"
+	export PATH
+	;;
+esac
+
+emit() {
+	printf '%s\t%s\n' "$1" "$2"
+}
+
+join_by() {
+	local sep="$1" out="$2" item
+	shift 2
+	for item in "$@"; do
+		out+="$sep$item"
+	done
+	printf '%s' "$out"
+}
+
+trim() {
+	local text="$1"
+	local leading="${text%%[![:space:]]*}"
+	text="${text#"$leading"}"
+	local trailing="${text##*[![:space:]]}"
+	printf '%s' "${text%"$trailing"}"
+}
+
+git_name="$(trim "$git_name")"
+git_email="$(trim "$git_email")"
+
+# 1. keel-node-tools
+missing_tools=()
+for tool in rg just shellcheck shfmt jq; do
+	if ! command -v "$tool" >/dev/null 2>&1 || ! "$tool" --version </dev/null >/dev/null 2>&1; then
+		missing_tools+=("$tool")
+	fi
+done
+if ((${#missing_tools[@]} == 0)); then
+	emit OK "node-tools: rg, just, shellcheck, shfmt, jq"
+else
+	emit FAIL "node-tools: missing or broken: $(join_by ', ' "${missing_tools[@]}")"
+fi
+
+# 2. Rootless Podman (when enabled)
+if [[ "$enable_podman" == "true" ]]; then
+	podman_errors=()
+	graph_root="$(podman info --format '{{.Store.GraphRoot}}' </dev/null 2>/dev/null || true)"
+	if [[ -z "$graph_root" ]]; then
+		podman_errors+=("podman info failed")
+	elif [[ "$graph_root" != "$HOME/.local/share/containers"* ]]; then
+		podman_errors+=("graphRoot is $graph_root, expected under ~/.local/share/containers")
+	fi
+	if ! command -v podman-compose >/dev/null 2>&1; then
+		podman_errors+=("podman-compose missing")
+	fi
+	if ((${#podman_errors[@]} == 0)); then
+		emit OK "podman rootless healthy (graphRoot under ~/.local/share/containers)"
+	else
+		emit FAIL "podman: $(join_by '; ' "${podman_errors[@]}")"
+	fi
+fi
+
+# 3. Kache and Cargo config (when enabled)
+if [[ "$enable_kache" == "true" ]]; then
+	kache_errors=()
+	kache_ver="$(kache --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -z "$kache_ver" ]]; then
+		kache_errors+=("kache --version failed")
+	fi
+	kache_cfg="$HOME/.config/kache/config.toml"
+	if [[ ! -r "$kache_cfg" ]] || ! grep -Fq "$HOME/.cache/kache" "$kache_cfg"; then
+		kache_errors+=("~/.config/kache/config.toml missing or missing local_store")
+	fi
+	cargo_cfg="$HOME/.cargo/config.toml"
+	if [[ ! -r "$cargo_cfg" ]] || ! grep -Fq "$HOME/.local/bin/kache" "$cargo_cfg"; then
+		kache_errors+=("~/.cargo/config.toml missing or missing rustc-wrapper")
+	fi
+	if ((${#kache_errors[@]} == 0)); then
+		emit OK "kache configured ($kache_ver, ~/.cache/kache, ~/.cargo/config.toml)"
+	else
+		emit FAIL "kache: $(join_by '; ' "${kache_errors[@]}")"
+	fi
+fi
+
+# 4. Git, gh, identity, credential helper, and optional SSH signing
+git_errors=()
+if ! git --version </dev/null >/dev/null 2>&1; then
+	git_errors+=("git --version failed")
+fi
+if ! gh --version </dev/null >/dev/null 2>&1; then
+	git_errors+=("gh --version failed")
+fi
+if [[ -n "$git_name" ]]; then
+	actual_name="$(git config --global --get user.name 2>/dev/null || true)"
+	if [[ "$actual_name" != "$git_name" ]]; then
+		git_errors+=("user.name is '${actual_name:-unset}', expected '$git_name'")
+	fi
+fi
+if [[ -n "$git_email" ]]; then
+	actual_email="$(git config --global --get user.email 2>/dev/null || true)"
+	if [[ "$actual_email" != "$git_email" ]]; then
+		git_errors+=("user.email is '${actual_email:-unset}', expected '$git_email'")
+	fi
+fi
+if ! git config --global --includes --get-all credential.https://github.com.helper 2>/dev/null |
+	grep -Fqx '!/usr/bin/gh auth git-credential'; then
+	git_errors+=("gh credential helper not configured")
+fi
+if [[ "$enable_git_signing" == "true" ]]; then
+	signing_key="$HOME/.ssh/id_ed25519_signing"
+	if [[ ! -f "$signing_key" ]]; then
+		git_errors+=("~/.ssh/id_ed25519_signing missing")
+	else
+		key_mode="$(stat -c %a "$signing_key" 2>/dev/null || true)"
+		if [[ "$key_mode" != "600" ]]; then
+			git_errors+=("~/.ssh/id_ed25519_signing mode is ${key_mode:-unknown}, expected 600")
+		fi
+	fi
+	if [[ ! -f "$signing_key.pub" ]]; then
+		git_errors+=("~/.ssh/id_ed25519_signing.pub missing")
+	fi
+	if [[ "$(git config --global --get gpg.format 2>/dev/null || true)" != "ssh" ]]; then
+		git_errors+=("gpg.format != ssh")
+	fi
+	if [[ "$(git config --global --get commit.gpgsign 2>/dev/null || true)" != "true" ]]; then
+		git_errors+=("commit.gpgsign != true")
+	fi
+	if [[ "$(git config --global --get user.signingkey 2>/dev/null || true)" != "$signing_key.pub" ]]; then
+		git_errors+=("user.signingkey != ~/.ssh/id_ed25519_signing.pub")
+	fi
+fi
+if ((${#git_errors[@]} == 0)); then
+	git_summary="gh helper"
+	if [[ -n "$git_name" && -n "$git_email" ]]; then
+		git_summary="$git_name <$git_email>, $git_summary"
+	elif [[ -n "$git_name" ]]; then
+		git_summary="$git_name, $git_summary"
+	elif [[ -n "$git_email" ]]; then
+		git_summary="$git_email, $git_summary"
+	fi
+	if [[ "$enable_git_signing" == "true" ]]; then
+		git_summary="$git_summary, ssh signing enabled"
+	fi
+	emit OK "git/gh configured ($git_summary)"
+else
+	emit FAIL "git/gh: $(join_by '; ' "${git_errors[@]}")"
+fi
+
+# GitHub CLI auth and signing key checklist (never fails verify; never reads private keys)
+if gh auth status </dev/null >/dev/null 2>&1; then
+	emit DONE "GitHub CLI: authenticated"
+else
+	emit TODO "GitHub CLI: run \`gh auth login --with-token\` with a node-specific fine-grained PAT"
+fi
+if [[ "$enable_git_signing" == "true" ]]; then
+	pub_file="$HOME/.ssh/id_ed25519_signing.pub"
+	pub_key=""
+	if [[ -f "$pub_file" ]] && ! grep -q -- 'BEGIN.*PRIVATE KEY' "$pub_file"; then
+		pub_key="$(awk 'NF {print; exit}' "$pub_file" 2>/dev/null || true)"
+	fi
+	if [[ "$pub_key" == ssh-* ]]; then
+		emit PUBKEY "$pub_key"
+	else
+		emit TODO "GitHub signing key: ~/.ssh/id_ed25519_signing.pub missing; run \`keel configure\`"
+	fi
+fi
+
+# 5. Enabled agent CLIs and login checklists
+if [[ "$enable_claude" == "true" ]]; then
+	claude_ver="$(claude --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -n "$claude_ver" ]]; then
+		emit OK "claude: $claude_ver"
+	else
+		emit FAIL "claude: claude --version failed"
+	fi
+	if claude auth status </dev/null >/dev/null 2>&1; then
+		emit DONE "Claude Code: authenticated"
+	else
+		emit TODO "Claude Code: ssh to node and run \`claude auth login\`"
+	fi
+fi
+
+if [[ "$enable_codex" == "true" ]]; then
+	codex_ver="$(codex --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -n "$codex_ver" ]]; then
+		emit OK "codex: $codex_ver"
+	else
+		emit FAIL "codex: codex --version failed"
+	fi
+	if codex login status </dev/null >/dev/null 2>&1; then
+		emit DONE "Codex: authenticated"
+	else
+		emit TODO "Codex: ssh to node and run \`codex login --device-auth\`"
+	fi
+fi
+
+if [[ "$enable_agy" == "true" ]]; then
+	agy_errors=()
+	agy_ver="$(agy --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -z "$agy_ver" ]]; then
+		agy_errors+=("agy --version failed")
+	fi
+	agy_wrapper="$HOME/.local/bin/agy"
+	if [[ ! -x "$agy_wrapper" ]] || ! grep -Fq 'AGY_CLI_DISABLE_AUTO_UPDATE=true' "$agy_wrapper"; then
+		agy_errors+=("AGY_CLI_DISABLE_AUTO_UPDATE=true missing in ~/.local/bin/agy")
+	fi
+	if ((${#agy_errors[@]} == 0)); then
+		emit OK "agy: $agy_ver (auto-update disabled)"
+	else
+		emit FAIL "agy: $(join_by '; ' "${agy_errors[@]}")"
+	fi
+	emit TODO "Antigravity: ssh to node and run \`agy\` to complete interactive sign-in"
+fi
+
+# 6. agentfiles checkout, instruction links, node.md, and optional pull timer
+af_errors=()
+checkout="$HOME/projects/github.com/w3irdrobot/agentfiles"
+if [[ ! -d "$checkout/.git" ]]; then
+	af_errors+=("checkout missing at ~/projects/github.com/w3irdrobot/agentfiles")
+fi
+expected_inst="$(readlink -f "$checkout/instructions/AGENTS.md" 2>/dev/null || true)"
+check_links=("$HOME/.agents/AGENTS.md")
+if [[ "$enable_claude" == "true" ]]; then
+	check_links+=("$HOME/.claude/CLAUDE.md")
+fi
+if [[ "$enable_codex" == "true" ]]; then
+	check_links+=("$HOME/.codex/AGENTS.md")
+fi
+if [[ "$enable_agy" == "true" ]]; then
+	check_links+=("$HOME/.gemini/config/AGENTS.md")
+fi
+for link_path in "${check_links[@]}"; do
+	if [[ ! -L "$link_path" ]] || [[ -z "$expected_inst" ]] ||
+		[[ "$(readlink -f "$link_path" 2>/dev/null || true)" != "$expected_inst" ]]; then
+		af_errors+=("link invalid: ${link_path/#$HOME/\~}")
+	fi
+done
+if [[ ! -f "$HOME/.config/agent-config/node.md" ]]; then
+	af_errors+=("~/.config/agent-config/node.md missing")
+fi
+if [[ "$enable_pull_timer" == "true" ]]; then
+	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+	if ! systemctl --user is-enabled --quiet keel-agentfiles-sync.timer 2>/dev/null ||
+		! systemctl --user is-active --quiet keel-agentfiles-sync.timer 2>/dev/null; then
+		af_errors+=("keel-agentfiles-sync.timer not enabled and active")
+	fi
+fi
+if ((${#af_errors[@]} == 0)); then
+	if [[ "$enable_pull_timer" == "true" ]]; then
+		emit OK "agentfiles checkout, links, node.md, keel-agentfiles-sync.timer active"
+	else
+		emit OK "agentfiles checkout, links, node.md"
+	fi
+else
+	emit FAIL "agentfiles: $(join_by '; ' "${af_errors[@]}")"
+fi
+EOF
+	)"; then
+		printf '  [fail] ssh %s@%s failed\n' "$exec_user" "$address"
+		verify_node_failed=true
+		return
+	fi
+
+	verify_parse_probe_output "$output"
+	if [[ "$verify_probe_had_result" != true ]]; then
+		printf '  [fail] user probe on %s returned no check results\n' "$address"
+		verify_node_failed=true
+	fi
+}
+
+verify_print_checklist() {
+	local target="$1" line
+	if ((verify_checklist_count == 0)); then
+		return
+	fi
+	printf '\nManual checklist for %s:\n' "$target"
+	for line in "${verify_checklist_lines[@]}"; do
+		printf '%s\n' "$line"
+	done
+}
+
+verify_one_node() {
+	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
+	local exec_user enable_podman enable_kache git_name git_email
+	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer
+
+	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
+	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
+	enable_kache="$(verify_hostvar "$hostvars_json" "$target" keel_enable_kache)"
+	git_name="$(verify_hostvar "$hostvars_json" "$target" keel_git_name)"
+	git_email="$(verify_hostvar "$hostvars_json" "$target" keel_git_email)"
+	enable_git_signing="$(verify_hostvar "$hostvars_json" "$target" keel_enable_git_signing)"
+	enable_claude="$(verify_hostvar "$hostvars_json" "$target" keel_enable_claude)"
+	enable_codex="$(verify_hostvar "$hostvars_json" "$target" keel_enable_codex)"
+	enable_agy="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agy)"
+	enable_pull_timer="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agentfiles_pull_timer)"
+
+	verify_node_failed=false
+	verify_checklist_lines=()
+	verify_checklist_count=0
+
+	printf 'keel verify: %s (%s)\n' "$target" "$address"
+	verify_run_root_probe "$address" "$exec_user"
+	verify_run_exec_probe "$address" "$exec_user" \
+		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
+		"$enable_git_signing" "$enable_claude" "$enable_codex" \
+		"$enable_agy" "$enable_pull_timer"
+	verify_print_checklist "$target"
+}
+
+verify_fleet() {
+	parse_args verify "$@"
+	shift "$parsed_count"
+	if (($# > 0)); then
+		usage_error "keel verify takes no arguments after --"
+	fi
+
+	local fleet_name nodes fleet_hostvars
+	fleet_name="$(resolve_fleet_name "$fleet")"
+	load_tf_encryption "$fleet" "$fleet_name"
+	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	# Nothing after the state read needs the encryption config, and Python and
+	# SSH probes must never see it.
+	unset TF_ENCRYPTION BWS_ACCESS_TOKEN
+
+	verify_validate_nodes "$nodes"
+	if ! fleet_hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
+		--fleet "$fleet" <<<"$nodes")"; then
+		die "couldn't build the fleet configuration from $fleet/keel.yml"
+	fi
+	verify_select_targets "$nodes"
+	verify_validate_targets "$nodes"
+	verify_resolve_targets "$nodes"
+
+	local index overall_failed=false
+	for ((index = 0; index < ${#verify_target_nodes[@]}; index++)); do
+		if ((index > 0)); then
+			printf '\n'
+		fi
+		verify_one_node \
+			"${verify_target_nodes[$index]}" \
+			"${verify_target_addresses[$index]}" \
+			"$nodes" \
+			"$fleet_hostvars"
+		if [[ "$verify_node_failed" == true ]]; then
+			overall_failed=true
+		fi
+	done
+
+	if [[ "$overall_failed" == true ]]; then
+		exit 1
+	fi
+}

@@ -3,13 +3,14 @@
 Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
 
 - `keel` (`bin/keel`) wraps OpenTofu and Ansible and handles fleet onboarding,
-  configuration, and SSH.
+  configuration, verification, and SSH.
 - OpenTofu modules under `tofu/modules/`: `aws-network` (VPC, public subnet,
   security group with port 22 closed by default) and `aws-node` (Fedora Cloud
   EC2 instance with a separate data volume, key-only `root`, and a non-sudo
   `agent` execution user).
-- `ansible/`, the `site.yml` playbook and the `base` and `tailscale` roles that
-  `keel configure` runs.
+- `ansible/`, the `site.yml` playbook and core coding-node roles (`base`,
+  `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `agentfiles`)
+  that `keel configure` runs.
 - `templates/aws-fleet/`, the starter fleet `keel init` writes into an empty
   directory.
 
@@ -24,10 +25,11 @@ nix build .#keel-tools --out-link ~/.local/state/keel/tools
 ./link.py --tools codex,claude --keel
 ```
 
-`keel-tools` pins `tofu`, `jq`, `age`, `age-plugin-yubikey`, `bws`, and
-`ansible`. Keel runs them from `$KEEL_TOOLS/bin` (default
-`~/.local/state/keel/tools`), and `keel version` prints all six. Nixpkgs marks
-`bws` as unfree, and the flake allows it as the sole unfree package.
+`keel-tools` pins `tofu`, `jq`, `age`, `age-plugin-yubikey`, `bws`, `ansible`,
+and `python3` (with `pyyaml`). Keel runs them from `$KEEL_TOOLS/bin` (default
+`~/.local/state/keel/tools`), and `keel version` prints all seven. Nixpkgs
+marks `bws` and `claude-code` as unfree; `flake.nix` allows only those two in
+`allowUnfreePredicate` (D-054).
 
 Create one age identity in a YubiKey PIV slot per YubiKey and reuse it across
 fleets. `age-plugin-yubikey` uses `touch=always` and `pin=once` by default.
@@ -63,6 +65,7 @@ keel plan --bootstrap-ssh
 keel apply
 keel configure
 keel plan && keel apply            # close bootstrap port 22
+keel verify                        # verify provisioned state + manual login checklist
 ```
 
 - `keel init` prompts for the fleet name (default: directory name), AWS region
@@ -97,29 +100,91 @@ keel plan && keel apply            # close bootstrap port 22
 Wait for cloud-init to finish before the first connection; the first node is
 named `<fleet>-1` (`personal-1` here).
 
+### Fleet configuration (`keel.yml`)
+
+A fleet directory may include an optional non-secret `keel.yml` beside its `.tf`
+files to override Ansible defaults or per-node toggles without touching
+encrypted OpenTofu state (D-055):
+
+```yaml
+defaults:
+  git_name: "Alex"
+  git_email: "alex@example.com"
+  git_signing: true
+  podman: true
+  kache: true
+  claude: true
+  codex: true
+  agy: true
+  capstan: true
+  agentfiles_pull_timer: true
+
+nodes:
+  personal-1:
+    agy: false
+```
+
+Supported keys (all optional): `nix_max_jobs` (`2`), `nix_cores` (`4`),
+`nix_min_free` (`"10737418240"`), `nix_max_free` (`"21474836480"`), `podman`
+(`true`), `kache` (`true`), `kache_max_size` (`"50GiB"`), `cargo_jobs` (`4`),
+`git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
+(`true`), `codex` (`true`), `agy` (`true`), `capstan` (`true`), and
+`agentfiles_pull_timer` (`true`). Both `keel configure` and `keel verify` parse
+`keel.yml` through `keel/lib/fleet_config.py`, which rejects unknown keys, wrong
+types, and unknown node names.
+
 ### Configure the node
 
 `keel configure [--fleet <dir>] [--bootstrap] [node] [-- <ansible-playbook args>]`
 configures every node in `tofu output -json nodes`, or just the named node. It
-unlocks the fleet's state once, writes the inventory as `inventory.json` in a
-private temporary directory, and runs the pinned `ansible-playbook` against
-`keel/ansible/site.yml` from this checkout. `TF_ENCRYPTION` and
-`BWS_ACCESS_TOKEN` are unset before Ansible or SSH runs, and the inventory is
-removed on exit.
+unlocks the fleet's state once, unsets `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`,
+merges optional `keel.yml` hostvars, writes `inventory.json` in a private
+temporary directory (removed on exit), and runs the pinned `ansible-playbook`
+against `keel/ansible/site.yml` from this checkout.
 
-The `base` role sets the hostname to the node name (`personal-1`), formats a
-blank data volume as Btrfs labeled `agent-data`, mounts its top level at
-`/srv/agent-data`, and mounts `@projects`, `@cache`, `@cargo`, `@containers`,
-and `@nix` at the execution user's `projects`, `.cache`, `.cargo`,
-`.local/share/containers`, and `/nix` paths. It refuses the root disk,
-partitioned disks, and non-Btrfs filesystems. On AWS Nitro it matches
-`data_volume_id` against the EBS volume serial. It uses `data_device_name` only
-when `data_volume_id` is empty; a set volume ID that matches nothing fails
-instead of falling back to a guessed device. The role also installs
-`dnf5-plugin-automatic` and configures automatic updates in
-`/etc/dnf/automatic.conf`: `upgrade_type = default`, `apply_updates = yes`, and
-`reboot = never`. The `tailscale` role installs Tailscale and starts
-`tailscaled`.
+`site.yml` runs nine roles in order (each tagged with its role name):
+
+- **`base`:** Sets the hostname, formats a blank data volume as Btrfs labeled
+  `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
+  `data_device_name` only when `data_volume_id` is empty, and refusing the root
+  disk, partitioned disks, or non-Btrfs filesystems), mounts `/srv/agent-data`,
+  `@projects`, `@cache`, `@cargo`, `@containers`, and `@nix`, and configures
+  `dnf5-automatic.timer` in `/etc/dnf/automatic.conf` (`upgrade_type = default`,
+  `apply_updates = yes`, `reboot = never`).
+- **`tailscale`:** Installs Tailscale and starts `tailscaled`.
+- **`nix`:** Installs Fedora's `nix` and `nix-daemon`, configures
+  `/etc/nix/nix.conf` (flakes, sandbox, untrusted execution user, build/GC
+  limits), adds `~/.local/bin` and `NIX_REMOTE=daemon` via
+  `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs
+  `flake.nix` + `flake.lock` into `~/.local/state/keel/flake/`, and installs
+  `/usr/local/libexec/keel-nix-build-link`.
+- **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
+  `jq`) into `~/.local/state/keel/node-tools` and links them into `~/.local/bin`;
+  installs rootless `podman` + `podman-compose` with subuid/subgid ranges when
+  `podman: true`; builds `keel-kache` into `~/.local/state/keel/kache` and
+  writes `~/.config/kache/config.toml` and `~/.cargo/config.toml` when
+  `kache: true` (always writing Cargo `jobs`).
+- **`git`:** Installs `git` and `gh`, sets global `user.name`/`user.email` when
+  set in `keel.yml`, includes the `gh` HTTPS credential helper without logging
+  in, and when `git_signing: true` generates a node-local
+  `~/.ssh/id_ed25519_signing` key (`0600`, never overwritten), enables SSH
+  signing, and writes `~/.config/git/allowed_signers` (D-056).
+- **`claude`, `codex`, `agy`:** Run when enabled in `keel.yml`. `claude` and
+  `codex` build `keel-claude-code` and `keel-codex` from the synced flake
+  (linking every executable in `codex`'s `bin/`, including
+  `codex-code-mode-host` and `logs_client`). `agy` installs a pinned SHA-512 +
+  SHA-256 verified binary under `~/.local/share/agy/versions/<version>/agy` with
+  a wrapper at `~/.local/bin/agy` exporting `AGY_CLI_DISABLE_AUTO_UPDATE=true`
+  (D-054).
+- **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
+  instructions and skills via `link.py` for enabled providers (plus `--capstan`
+  when enabled), writes `~/.config/agent-config/node.md` once (`force: false`),
+  and when `agentfiles_pull_timer: true` enables user lingering and installs
+  the hourly `keel-agentfiles-sync.timer` (D-057). Its wrapper uses a
+  non-blocking `flock` on `~/.local/state/keel/agentfiles-sync.lock` to
+  serialize overlapping timer runs (`capstan-sync` does not take that lock, so
+  manual `capstan-sync --pull --all-hosts` runs are not serialized against the
+  timer).
 
 Fleets scaffolded before `keel-base` need this line in the node object in
 `outputs.tf` so AWS Nitro volume matching has the ID:
@@ -152,6 +217,30 @@ Arguments after `--` pass straight to `ansible-playbook`. `--check` or `-C`
 `--list-tasks`, and `--list-tags` stop after the playbook, so a dry run never
 joins Tailscale or opens SSH checks. `--bootstrap` forces `public_ip` for this
 run instead of resolving the node over Tailscale.
+
+### Verify the node
+
+`keel verify [--fleet <dir>] [--bootstrap] [node]` unlocks state once, unsets
+`TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`, merges optional `keel.yml` via
+`fleet_config.py`, resolves each node over Tailscale (or `--bootstrap`), and
+runs read-only SSH probes (`keys/root/*.pub` for root checks, `keys/agent/*.pub`
+for execution-user checks) for every enabled component (D-058):
+
+- Btrfs mounts and ownership, `dnf5-automatic.timer` (`reboot = never`),
+  `nix-daemon` (flakes enabled, execution user untrusted), and pending reboot
+  status (`[note] reboot required: yes/no`, never failing verify per D-011).
+- `keel-node-tools`, rootless `podman` + `podman-compose`, `kache` + Cargo
+  config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
+  enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled), and
+  `agentfiles` checkout, instruction links, `node.md`, and
+  `keel-agentfiles-sync.timer`.
+
+`keel verify` exits `0` when all provisioned checks pass and non-zero if any
+provisioned check or SSH connection fails. It ends each node with a manual
+checklist (Tailscale status, `gh auth status`, `~/.ssh/id_ed25519_signing.pub`
+when signing is enabled, and login status/commands for enabled `claude`,
+`codex`, and `agy`) without failing on pending logins and without ever printing
+private keys, tokens, or auth-store contents.
 
 ### Connect with `keel ssh`
 
@@ -211,9 +300,10 @@ plaintext state.
   pins a different commit. That commit must already be on a
   remote-tracking branch so OpenTofu can fetch it. Each module line carries its
   own `?ref=`, so `aws-network` and `aws-node` can move independently.
-- **State and gitignore:** Commit the `.tf` files, `terraform.tfvars`, `keys/`,
-  `.gitignore`, `.terraform.lock.hcl`, and encrypted `terraform.tfstate` to your
-  private fleet repository. When scaffolding a fleet, `keel init` adds
+- **State and gitignore:** Commit the `.tf` files, `terraform.tfvars`, optional
+  `keel.yml`, `keys/`, `.gitignore`, `.terraform.lock.hcl`, and encrypted
+  `terraform.tfstate` to your private fleet repository. When scaffolding a fleet,
+  `keel init` adds
   `.terraform/`, `tfplan`, and `terraform.tfstate.backup` to `.gitignore`. Add
   those entries to existing fleets if needed. Keel refuses plaintext state.
   In-place migration is unsupported.
@@ -224,7 +314,8 @@ plaintext state.
   own `bws.toml` config. `<fleet>` comes from
   `fleet_name` in `terraform.tfvars` or defaults to the fleet directory name.
   Keel keeps these files on the workstation, outside the fleet repository.
-  For `plan`, `apply`, `destroy`, `output`, and `ssh`, Keel requires onboarding
+  For `plan`, `apply`, `configure`, `verify`, `destroy`, `output`, and `ssh`,
+  Keel requires onboarding
   and asks you to touch the YubiKey to unlock the token. It fetches the
   passphrase from Bitwarden at run time to configure OpenTofu state and plan
   encryption.
@@ -233,32 +324,37 @@ plaintext state.
 
 ## Post-merge live trial
 
-`keel-base` is built but has not yet passed this trial. Run it against a fresh
-AWS fleet; until then, AWS Nitro serial matching, Fedora DNF5 automatic
-updates, SELinux labels, and interactive Tailscale login are unverified.
+`keel-base` passed its live AWS trial on 2026-12-14. `keel-tooling` is built
+and awaits its post-merge trial against a fresh Fedora AWS fleet (D-060); until
+then, Fedora `nix-daemon`/SELinux behavior, real Nix node builds, rootless
+Podman, `loginctl enable-linger`, and live `agy` downloads remain unverified
+on EC2.
 
-1. Build `keel-tools` and confirm `keel version` prints all six tools,
-   including `ansible-playbook`:
+1. Build updated `keel-tools` and confirm `keel version` prints all seven
+   tools (including `ansible-playbook` and `python3`):
 
    ```bash
    nix build .#keel-tools --out-link ~/.local/state/keel/tools
+   keel version
    ```
 
-2. Run `keel init`, `keel plan --bootstrap-ssh`, and `keel apply`. Confirm the
-   `nodes` output includes `data_volume_id`.
-3. Run `keel configure` over the bootstrap IP. Confirm the hostname,
-   `/srv/agent-data`, the five subvolume mounts, and execution-user ownership;
-   reboot and confirm all six Btrfs mounts return. Confirm
-   `dnf5-automatic.timer` is enabled and active and `/etc/dnf/automatic.conf`
-   has `upgrade_type = default`, `apply_updates = yes`, and `reboot = never`.
-   Complete the Tailscale login and confirm the Tailscale SSH verification and
-   port-22 reminder.
-4. Run `keel plan && keel apply` and confirm the bootstrap port 22 rule is
-   gone.
-5. Confirm `keel ssh <fleet>-1` and `keel ssh <fleet>-1 --user root` connect
-   over Tailscale, while `keel ssh <fleet>-1 --bootstrap` fails with port 22
-   closed.
-6. Re-run `keel configure` over Tailscale. Confirm 0 changed tasks, no
-   Tailscale login, and no port-22 reminder.
-7. Run `keel destroy --yes` and remove the node from the Tailscale admin
+2. Create a trial fleet with `keel init`, add a `keel.yml` setting `git_name`,
+   `git_email`, `git_signing: true`, and all core tools enabled, then run
+   `keel plan --bootstrap-ssh` and `keel apply`.
+3. Run `keel configure -- --check --diff` over bootstrap SSH and confirm **0
+   failed tasks** on the fresh node.
+4. Run `keel configure` over bootstrap SSH and confirm all nine roles
+   (`base`, `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`,
+   `agentfiles`) succeed, interactive Tailscale login works, and the port-22
+   reminder prints.
+5. Run `keel plan && keel apply` to close bootstrap port 22.
+6. Re-run `keel configure` over Tailscale and confirm **0 changed tasks**
+   across the entire playbook.
+7. Run `keel verify` and confirm exit `0`, `[ok]` on every provisioned check,
+   `[note] reboot required: ...`, and the manual checklist (including `gh` PAT
+   instructions, the SSH signing `.pub` key, and provider login commands).
+8. Toggle one role off in `keel.yml` (for example `agy: false`), re-run
+   `keel verify`, and confirm it skips the disabled check without touching
+   OpenTofu.
+9. Run `keel destroy --yes` and remove the node from the Tailscale admin
    console.

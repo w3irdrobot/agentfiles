@@ -5,9 +5,27 @@
         "ansible_host": "192.0.2.10",
         "ansible_user": "root",
         "keel_node_name": "personal-1",
+        "keel_fleet_name": "personal",
         "keel_exec_user": "agent",
         "keel_data_device_name": "",
-        "keel_data_volume_id": "vol-0123456789abcdef0"
+        "keel_data_volume_id": "vol-0123456789abcdef0",
+        "keel_agentfiles_root": "/tmp/agentfiles",
+        "keel_nix_max_jobs": 2,
+        "keel_nix_cores": 4,
+        "keel_nix_min_free": "10737418240",
+        "keel_nix_max_free": "21474836480",
+        "keel_enable_podman": true,
+        "keel_enable_kache": true,
+        "keel_kache_max_size": "50GiB",
+        "keel_cargo_jobs": 4,
+        "keel_git_name": "Alex",
+        "keel_git_email": "alex@example.com",
+        "keel_enable_git_signing": true,
+        "keel_enable_claude": true,
+        "keel_enable_codex": true,
+        "keel_enable_agy": true,
+        "keel_enable_capstan": true,
+        "keel_enable_agentfiles_pull_timer": true
       }
     }
   }
