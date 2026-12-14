@@ -1,6 +1,6 @@
 # Agent-node build metrics and storage history
 
-Setup reference, verified 2026-11-12. This guide is also installed as
+Setup reference, updated 2026-11-23. This guide is also installed as
 `~/.local/state/node-cleanup/history/README.md` on `agent-node`. Read it before
 changing build instrumentation or reclaiming build space. Actual code, config
 and current reports take precedence over dated observations.
@@ -13,9 +13,10 @@ Two independent tools run as `w3irdrobot`, without root:
   RSS, exit outcome, and limited build context. The wrapper changes neither
   Cargo's arguments nor build profiles and does not capture output. It does not
   install or configure Kache.
-- **Node cleanup report:** inventories workspaces/build outputs and records
-  storage observations. Despite its name, it has **no deletion mode**. It does
-  not stop services, retire worktrees, prune Git, or authorize cleanup.
+- **Node cleanup:** inventories workspaces/build outputs and records storage
+  observations. Its only deletion mode is explicitly reviewed, seven-day
+  pruning of Agent's shared debug incremental state. It does not stop services,
+  retire worktrees, prune Git, or delete other build artifacts.
 
 No automatic retention, cleanup, report timer or remote upload is configured by
 these tools. Historical storage observations start with the saved reports; they
@@ -27,6 +28,7 @@ cannot be reconstructed for earlier days from Cargo timings alone.
 | --- | --- |
 | `~/.cache/build-metrics/cargo/YYYY-MM-DD/<uuid>.jsonl` | Historical Cargo start/finish records |
 | `~/.local/state/node-cleanup/history/YYYY-MM-DD/<uuid>.json` | Historical storage/workspace reports |
+| `~/.local/state/node-cleanup/history/YYYY-MM-DD/<uuid>.jsonl` | Per-item journal for an explicit incremental cleanup |
 | `~/.local/state/node-cleanup/history/README.md` | This guide |
 | `~/.local/state/node-cleanup/backups/` | Script/config copies from reviewed deployment |
 | `~/.config/node-cleanup/config.json` | Inventory root, Paseo/MDE configuration, reporting budget, history and tracked caches |
@@ -58,7 +60,8 @@ ssh agent-node 'node-cleanup --dry-run --json'
 The node config enables `save_history`, so each normal report saves a new JSON
 file automatically. With that enabled, **dry run means no cleanup, not zero
 writes**. Use `--no-history` for an inspection that does not save a report, or
-`--save-history` to explicitly enable it. `--apply` is rejected before scanning.
+`--save-history` to explicitly enable it. Plain workspace inventory remains
+report-only; its `--apply` is rejected before scanning.
 
 Reports include host/time/report ID/collector hash, filesystem used/free/total,
 workspace protection reasons and artifact-size estimates, and configured shared
@@ -79,6 +82,65 @@ can overlap through ancestors, hardlinks and reflinks and are not guaranteed
 reclaimable bytes. Btrfs-exclusive extents/snapshots are not measured here.
 Unavailable sizes are null; missing directories are explicitly marked missing
 with size zero. Measurements are bounded and not an atomic filesystem snapshot.
+
+## Pruning old Agent incremental state
+
+First generate and review an exact candidate list:
+
+```bash
+ssh agent-node 'node-cleanup --scope agent-incremental --dry-run'
+```
+
+The node saves the preview under its history directory and prints its path.
+The policy only selects compiler namespace directories below
+`~/.cache/cargo-build/maple-agent/<host>/rust-<version>/debug/incremental/`.
+The newest file/directory modification in each namespace must be at least seven
+days old. Modification time is not last-use time; an older namespace can still
+be useful. Pruning it can slow a subsequent changed build.
+
+After the operator approves the saved list, explicitly apply that file:
+
+```bash
+# Replace the date and UUID with the actual reviewed preview's path.
+node-cleanup --scope agent-incremental --apply --plan \
+  ~/.local/state/node-cleanup/history/YYYY-MM-DD/UUID.json
+```
+
+Apply adds no newly eligible paths. It checks the preview's node/user/scope,
+revalidates candidate identities and recursive metadata, and skips anything
+changed since preview. It rejects active build processes and takes Cargo's
+exclusive cache locks through scanning/removal. Lock interoperability was tested
+with the project's pinned Cargo 1.98.0, including a separate build directory.
+New cooperating Cargo builds wait until the lock is released; manual filesystem
+changes or tools bypassing Cargo's locking must not run concurrently.
+
+Metrics, history, dependencies, final binaries, source and workspace state remain
+outside the deletion scope. The broad workspace scan's existing discovery-depth
+limit does not authorize workspace cleanup; this is a separate, narrowly scoped
+cache operation. No scheduled or automatic pruning is enabled.
+
+History is mandatory for apply. A durable `incremental_cleanup_started` report
+and per-item JSONL journal precede removal; an `incremental_cleanup_finished`
+report records removed/skipped/failed paths and observed free-space change.
+The change is measured from the filesystem, not inferred from size estimates,
+and may include concurrent unrelated activity. An interrupted operation can
+leave partial removal: inspect the start report/journal and produce a fresh
+preview, rather than assuming it completed or automatically resuming it.
+
+## Executable preview (source implementation; not deployed)
+
+`node-cleanup --scope agent-executables --dry-run` previews old hashed ELF
+executables directly in Agent's shared debug `deps/` directories. This scope
+rejects `--apply`; executable deletion is not implemented. It preserves libraries
+and other output types and holds the existing Cargo locks while inspecting.
+
+Files open, mapped or executing in this user's processes are retained. An
+unreadable process blocks the preview rather than being ignored. Some services
+on agent-node are non-inspectable, so a full-node preview is currently blocked.
+See `docs/designs/node-cleanup/003-executable-preview.md` for validation and limits.
+The staged preview also accepts a short-lived root-owned census through
+`--process-snapshot`; see `docs/node-process-scan.md`. This input never enables
+deletion and the installed node cleanup script has not been replaced.
 
 ## What must survive cleanup
 
@@ -143,6 +205,7 @@ The source lives in this repository (`git@github.com:w3irdrobot/agentfiles.git`)
 - `scripts/cargo_metrics.py`, `tests/test_cargo_metrics.py`, `docs/cargo-metrics.md`
 - `scripts/node-cleanup.py`, `tests/test_node_cleanup.py`
 - `docs/designs/node-cleanup/001-report.md` (contracts and dated validation)
+- `docs/designs/node-cleanup/002-incremental.md` (seven-day policy and verification)
 - `docs/node-build-metrics.md` (this guide)
 
 The node uses explicitly deployed copies. Its shared agentfiles checkout is not

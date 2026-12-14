@@ -7,6 +7,10 @@ blockers: []
 
 # 001 — Read-only node cleanup report
 
+This initial slice covers workspace inventory. The separately selected,
+incremental-only apply mode is documented in [002](002-incremental.md);
+workspace deletion remains unimplemented.
+
 `node-cleanup --dry-run` inventories the execution node's workspaces and possible
 build outputs before we choose retirement and retention rules. The first slice is
 a report, not a deletion engine. Its source is `scripts/node-cleanup.py`; the node
