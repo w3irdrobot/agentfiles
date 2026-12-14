@@ -1,0 +1,112 @@
+---
+# Install and configure the system Nix daemon. Fedora's nix package creates
+# /etc/nix; the tasks below render it for the daemon multi-user setup.
+
+- name: Install nix and nix-daemon
+  ansible.builtin.dnf:
+    name:
+      - nix
+      - nix-daemon
+    state: present
+  register: keel_nix_pkg
+
+# A fresh node in --check mode has no /etc/nix yet, so create it explicitly.
+- name: Ensure the /etc/nix directory exists
+  ansible.builtin.file:
+    path: /etc/nix
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Render /etc/nix/nix.conf
+  ansible.builtin.template:
+    src: nix.conf.j2
+    dest: /etc/nix/nix.conf
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart nix-daemon
+
+# In --check the packages were not installed, so the units do not exist yet.
+- name: Enable and start nix-daemon.socket
+  ansible.builtin.systemd_service:
+    name: nix-daemon.socket
+    enabled: true
+    state: started
+  when: not (ansible_check_mode and keel_nix_pkg is changed)
+
+- name: Enable and start nix-daemon.service
+  ansible.builtin.systemd_service:
+    name: nix-daemon.service
+    enabled: true
+    state: started
+  when: not (ansible_check_mode and keel_nix_pkg is changed)
+
+- name: Render /etc/profile.d/keel-env.sh
+  ansible.builtin.template:
+    src: keel-env.sh.j2
+    dest: /etc/profile.d/keel-env.sh
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Ensure the exec user's ~/.bashrc.d directory exists
+  ansible.builtin.file:
+    path: "/home/{{ keel_exec_user }}/.bashrc.d"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+
+- name: Render ~/.bashrc.d/keel-env.sh for the exec user
+  ansible.builtin.template:
+    src: keel-env.sh.j2
+    dest: "/home/{{ keel_exec_user }}/.bashrc.d/keel-env.sh"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"
+
+# The flake the Nix tool roles build from lives under the exec user's state
+# directory. Every level of that chain is listed: the file module sets
+# ownership on the path it is given, so a parent that already exists with
+# root ownership stays root-owned unless it is managed here too.
+- name: Ensure the exec user's state chain exists
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "/home/{{ keel_exec_user }}/.local"
+    - "/home/{{ keel_exec_user }}/.local/state"
+    - "/home/{{ keel_exec_user }}/.local/state/keel"
+    - "/home/{{ keel_exec_user }}/.local/state/keel/flake"
+
+- name: Sync flake.nix and flake.lock for the Nix tool roles
+  ansible.builtin.copy:
+    src: "{{ keel_agentfiles_root }}/{{ item }}"
+    dest: "/home/{{ keel_exec_user }}/.local/state/keel/flake/{{ item }}"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"
+  loop:
+    - flake.nix
+    - flake.lock
+
+- name: Ensure /usr/local/libexec exists
+  ansible.builtin.file:
+    path: /usr/local/libexec
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the keel-nix-build-link helper
+  ansible.builtin.copy:
+    src: keel-nix-build-link
+    dest: /usr/local/libexec/keel-nix-build-link
+    owner: root
+    group: root
+    mode: "0755"

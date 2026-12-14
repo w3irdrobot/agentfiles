@@ -1,0 +1,8 @@
+---
+# A fresh node in --check mode has no nix-daemon unit yet, so the restart
+# must not run; a real run restarts the daemon after its config changes.
+- name: Restart nix-daemon
+  ansible.builtin.systemd_service:
+    name: nix-daemon.service
+    state: restarted
+  when: not ansible_check_mode
