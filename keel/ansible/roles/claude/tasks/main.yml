@@ -1,0 +1,42 @@
+---
+# Claude Code from the synced flake. nixpkgs wraps it with
+# DISABLE_AUTOUPDATER=1, so it never upgrades itself; `keel configure` does.
+
+- name: Install Claude Code
+  when: keel_enable_claude | bool
+  block:
+    - name: Check for the claude-code out-link
+      ansible.builtin.stat:
+        path: "{{ keel_claude_out_link }}"
+      register: keel_claude_out_link_stat
+
+    # The command module skips itself in --check, where nothing may be built.
+    - name: Build claude-code
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_nix_build_link }}"
+          - "{{ keel_nix_flake_dir }}"
+          - keel-claude-code
+          - "{{ keel_claude_out_link }}"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_claude_build
+      changed_when: keel_claude_build.stdout == "CHANGED"
+
+    - name: Ensure ~/.local/bin exists
+      ansible.builtin.file:
+        path: "{{ keel_exec_home }}/.local/bin"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    # A fresh node's --check run has no out-link to point at yet.
+    - name: Link ~/.local/bin/claude
+      ansible.builtin.file:
+        src: "{{ keel_claude_out_link }}/bin/claude"
+        dest: "{{ keel_exec_home }}/.local/bin/claude"
+        state: link
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+      when: keel_claude_out_link_stat.stat.exists or not ansible_check_mode

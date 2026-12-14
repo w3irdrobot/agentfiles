@@ -1,0 +1,8 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+# Installed by the nix role: the helper and the flake it builds from.
+keel_nix_build_link: /usr/local/libexec/keel-nix-build-link
+keel_nix_flake_dir: "{{ keel_exec_home }}/.local/state/keel/flake"
+
+keel_claude_out_link: "{{ keel_exec_home }}/.local/state/keel/claude-code"

@@ -1,0 +1,5 @@
+#!/bin/bash
+# Managed by keel: runs the pinned Antigravity CLI. Upgrades come from
+# `keel configure`, so the CLI's own updater stays off.
+export AGY_CLI_DISABLE_AUTO_UPDATE=true
+exec "${HOME}/.local/share/agy/versions/{{ keel_agy_version }}/agy" "$@"

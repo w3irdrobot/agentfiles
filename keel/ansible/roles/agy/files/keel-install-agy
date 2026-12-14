@@ -1,0 +1,122 @@
+#!/usr/bin/env bash
+# Install one pinned Antigravity CLI release for the current user.
+#
+# The archive must match both pinned digests and hold nothing but the
+# `antigravity` executable before anything is extracted. The binary lands in
+# ~/.local/share/agy/versions/<version>/agy beside a provenance.json. Prints
+# CHANGED after an install, or UNCHANGED when that version's binary is already
+# in place with the pinned hash.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+readonly ARCHIVE_MEMBER="antigravity"
+
+usage() {
+	echo "usage: keel-install-agy --version <version> --url <url> --sha512 <hex> --sha256 <hex> --binary-sha256 <hex>" >&2
+	exit 2
+}
+
+die() {
+	echo "keel-install-agy: $*" >&2
+	exit 1
+}
+
+# digest_matches <sha512sum|sha256sum> <file> <expected hex>
+digest_matches() {
+	local tool="$1" file="$2" expected="$3"
+	local actual
+	actual="$("$tool" "$file")"
+	actual="${actual%% *}"
+	[[ "$actual" == "${expected,,}" ]]
+}
+
+# The archive must list exactly one entry, a regular file named exactly
+# `antigravity`. An exact name rules out path traversal and absolute paths;
+# the type check rules out symlinks, hard links, and devices.
+check_archive_contents() {
+	local archive="$1"
+	local -a names listing
+
+	mapfile -t names < <(tar -tzf "$archive")
+	if [[ ${#names[@]} -ne 1 || "${names[0]}" != "$ARCHIVE_MEMBER" ]]; then
+		die "archive must hold only '${ARCHIVE_MEMBER}', found: ${names[*]}"
+	fi
+
+	mapfile -t listing < <(tar -tvzf "$archive")
+	local entry_type="${listing[0]:0:1}"
+	if [[ "$entry_type" != "-" ]]; then
+		die "archive entry '${ARCHIVE_MEMBER}' is not a regular file"
+	fi
+}
+
+write_provenance() {
+	local path="$1"
+	cat >"$path" <<EOF
+{
+  "version": "${version}",
+  "url": "${url}",
+  "archive_sha512": "${sha512}",
+  "archive_sha256": "${sha256}",
+  "binary_sha256": "${binary_sha256}"
+}
+EOF
+}
+
+main() {
+	version="" url="" sha512="" sha256="" binary_sha256=""
+	while [[ $# -gt 0 ]]; do
+		[[ $# -ge 2 ]] || usage
+		case "$1" in
+		--version) version="$2" ;;
+		--url) url="$2" ;;
+		--sha512) sha512="$2" ;;
+		--sha256) sha256="$2" ;;
+		--binary-sha256) binary_sha256="$2" ;;
+		*) usage ;;
+		esac
+		shift 2
+	done
+	if [[ -z "$version" || -z "$url" || -z "$sha512" || -z "$sha256" || -z "$binary_sha256" ]]; then
+		usage
+	fi
+
+	local agy_root="${HOME}/.local/share/agy"
+	local version_dir="${agy_root}/versions/${version}"
+
+	if [[ -f "${version_dir}/agy" ]] && digest_matches sha256sum "${version_dir}/agy" "$binary_sha256"; then
+		echo UNCHANGED
+		exit 0
+	fi
+
+	# Staged beside the versions directory, not in TMPDIR: the extracted
+	# binary is a few hundred MB, and the final rename stays on one filesystem.
+	mkdir -p "${agy_root}/versions"
+	staging="$(mktemp -d "${agy_root}/.staging.XXXXXX")"
+	trap 'rm -rf -- "$staging"' EXIT
+
+	local archive="${staging}/agy.tar.gz"
+	curl --fail --silent --show-error --location --output "$archive" "$url"
+
+	digest_matches sha512sum "$archive" "$sha512" || die "archive SHA-512 does not match the pinned value"
+	digest_matches sha256sum "$archive" "$sha256" || die "archive SHA-256 does not match the pinned value"
+	check_archive_contents "$archive"
+
+	local release="${staging}/release"
+	mkdir "$release"
+	tar -xzf "$archive" -C "$release" --no-same-owner "$ARCHIVE_MEMBER"
+	mv "${release}/${ARCHIVE_MEMBER}" "${release}/agy"
+	chmod 0755 "${release}/agy"
+	digest_matches sha256sum "${release}/agy" "$binary_sha256" || die "extracted binary SHA-256 does not match the pinned value"
+	write_provenance "${release}/provenance.json"
+	chmod 0755 "$release"
+
+	# A version directory left behind with a wrong binary is replaced whole.
+	rm -rf -- "$version_dir"
+	mv "$release" "$version_dir"
+	echo CHANGED
+}
+
+main "$@"
