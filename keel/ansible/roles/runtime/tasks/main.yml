@@ -1,0 +1,57 @@
+---
+# Manage ~/.local before ~/.local/bin so Ansible never creates ~/.local owned
+# by root when this role runs standalone.
+- name: Ensure the exec user's ~/.local/bin directory exists
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "/home/{{ keel_exec_user }}/.local"
+    - "/home/{{ keel_exec_user }}/.local/bin"
+
+# Skipped in --check: nix, the synced flake, and keel-nix-build-link may not
+# exist yet on a fresh node, and nix build mutates the out-link.
+- name: Build keel-node-tools via Nix
+  ansible.builtin.command:
+    argv:
+      - /usr/local/libexec/keel-nix-build-link
+      - "/home/{{ keel_exec_user }}/.local/state/keel/flake"
+      - keel-node-tools
+      - "/home/{{ keel_exec_user }}/.local/state/keel/node-tools"
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment:
+    HOME: "/home/{{ keel_exec_user }}"
+    NIX_REMOTE: daemon
+  register: keel_node_tools_build
+  changed_when: "'CHANGED' in (keel_node_tools_build.stdout_lines | default([]))"
+  when: not ansible_check_mode
+
+- name: Check whether the keel-node-tools out-link is built
+  ansible.builtin.stat:
+    path: "/home/{{ keel_exec_user }}/.local/state/keel/node-tools/bin"
+  register: keel_node_tools_bin
+
+# follow: false so Ansible updates ownership on the symlink itself rather than
+# attempting to chown the read-only Nix store target.
+- name: Symlink keel-node-tools binaries into ~/.local/bin
+  ansible.builtin.file:
+    src: "/home/{{ keel_exec_user }}/.local/state/keel/node-tools/bin/{{ item }}"
+    dest: "/home/{{ keel_exec_user }}/.local/bin/{{ item }}"
+    state: link
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    follow: false
+    force: true
+  loop: "{{ keel_node_tools_binaries }}"
+  when: not ansible_check_mode or keel_node_tools_bin.stat.exists
+
+- name: Configure rootless Podman
+  ansible.builtin.import_tasks: podman.yml
+  when: keel_enable_podman | bool
+
+- name: Configure Kache and Cargo build settings
+  ansible.builtin.import_tasks: kache.yml

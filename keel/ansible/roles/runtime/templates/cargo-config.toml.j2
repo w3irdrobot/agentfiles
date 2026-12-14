@@ -1,0 +1,9 @@
+# Managed by Keel (runtime role).
+[build]
+jobs = {{ keel_cargo_jobs }}
+{% if keel_enable_kache | bool %}
+rustc-wrapper = "/home/{{ keel_exec_user }}/.local/bin/kache"
+
+[env]
+KACHE_CONFIG = { value = "/home/{{ keel_exec_user }}/.config/kache/config.toml", force = false }
+{% endif %}
