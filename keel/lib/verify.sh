@@ -401,6 +401,13 @@ trim() {
 	printf '%s' "${text%"$trailing"}"
 }
 
+# Succeeds when an uncommented `key = ...` line in a TOML file contains value.
+toml_setting_has() {
+	local file="$1" key="$2" value="$3"
+	[[ -r "$file" ]] || return 1
+	sed -e 's/#.*//' "$file" | grep -E "^[[:space:]]*${key}[[:space:]]*=" | grep -Fq "$value"
+}
+
 git_name="$(trim "$git_name")"
 git_email="$(trim "$git_email")"
 
@@ -444,11 +451,11 @@ if [[ "$enable_kache" == "true" ]]; then
 		kache_errors+=("kache --version failed")
 	fi
 	kache_cfg="$HOME/.config/kache/config.toml"
-	if [[ ! -r "$kache_cfg" ]] || ! grep -Fq "$HOME/.cache/kache" "$kache_cfg"; then
+	if ! toml_setting_has "$kache_cfg" local_store "$HOME/.cache/kache"; then
 		kache_errors+=("~/.config/kache/config.toml missing or missing local_store")
 	fi
 	cargo_cfg="$HOME/.cargo/config.toml"
-	if [[ ! -r "$cargo_cfg" ]] || ! grep -Fq "$HOME/.local/bin/kache" "$cargo_cfg"; then
+	if ! toml_setting_has "$cargo_cfg" rustc-wrapper "$HOME/.local/bin/kache"; then
 		kache_errors+=("~/.cargo/config.toml missing or missing rustc-wrapper")
 	fi
 	if ((${#kache_errors[@]} == 0)); then
@@ -606,8 +613,11 @@ if [[ "$enable_agy" == "true" ]]; then
 	check_links+=("$HOME/.gemini/config/AGENTS.md")
 fi
 for link_path in "${check_links[@]}"; do
-	if [[ ! -L "$link_path" ]] || [[ -z "$expected_inst" ]] ||
-		[[ "$(readlink -f "$link_path" 2>/dev/null || true)" != "$expected_inst" ]]; then
+	link_target="$(readlink -f "$link_path" 2>/dev/null || true)"
+	# readlink -f still resolves a link whose final target is missing, so
+	# -e checks that the target exists.
+	if [[ ! -L "$link_path" || ! -e "$link_path" ]] || [[ -z "$expected_inst" ]] ||
+		[[ "$link_target" != "$expected_inst" ]]; then
 		af_errors+=("link invalid: ${link_path/#$HOME/\~}")
 	fi
 done

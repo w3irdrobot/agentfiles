@@ -87,7 +87,13 @@ main() {
 	local version_dir="${agy_root}/versions/${version}"
 
 	if [[ -f "${version_dir}/agy" ]] && digest_matches sha256sum "${version_dir}/agy" "$binary_sha256"; then
-		echo UNCHANGED
+		# The right binary with the wrong mode needs only its mode restored.
+		if [[ "$(stat -c %a "${version_dir}/agy")" == 755 ]]; then
+			echo UNCHANGED
+		else
+			chmod 0755 "${version_dir}/agy"
+			echo CHANGED
+		fi
 		exit 0
 	fi
 

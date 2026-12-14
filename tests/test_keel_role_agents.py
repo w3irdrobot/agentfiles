@@ -175,6 +175,17 @@ class InstallAgyTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertEqual(result.stdout, "UNCHANGED\n")
 
+    def test_installed_binary_without_execute_bit_is_repaired_without_downloading(self):
+        release = fixture_release(self.archive)
+        self.assert_installs(release)
+        binary = self.version_dir / "agy"
+        binary.chmod(0o644)
+        self.archive.unlink()
+
+        self.assert_installs(release)
+        self.assertEqual(binary.stat().st_mode & 0o777, 0o755)
+        self.assertEqual(binary.read_bytes(), AGY_BINARY)
+
     def test_installed_binary_with_the_wrong_hash_is_replaced(self):
         release = fixture_release(self.archive)
         self.assert_installs(release)

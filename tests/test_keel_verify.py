@@ -497,6 +497,30 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[fail] agy:", result.stdout)
         self.assertIn("AGY_CLI_DISABLE_AUTO_UPDATE=true missing", result.stdout)
 
+    def test_instruction_link_with_missing_target_fails(self):
+        checkout = self.node_home / "projects/github.com/w3irdrobot/agentfiles"
+        (checkout / "instructions/AGENTS.md").unlink()
+
+        result = self.keel("verify", "builder-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] agentfiles:", result.stdout)
+        self.assertIn("link invalid: ~/.agents/AGENTS.md", result.stdout)
+
+    def test_kache_settings_only_in_comments_fail(self):
+        home = self.node_home
+        (home / ".config/kache/config.toml").write_text(
+            f'[cache]\n# local_store = "{home}/.cache/kache"\n'
+        )
+        (home / ".cargo/config.toml").write_text(
+            f'[build]\njobs = 4  # rustc-wrapper = "{home}/.local/bin/kache"\n'
+        )
+
+        result = self.keel("verify", "builder-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] kache:", result.stdout)
+        self.assertIn("missing local_store", result.stdout)
+        self.assertIn("missing rustc-wrapper", result.stdout)
+
     def test_ssh_connection_failure_exits_nonzero(self):
         self.ssh_config["fail_addresses"] = ["100.64.0.10"]
         self.save_ssh_config()
