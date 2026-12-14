@@ -84,6 +84,7 @@ STUBS = {
             print(json.dumps({"personal-1": {"public_ip": "192.0.2.5", "exec_user": "agent"}}))
         """),
     "ssh": RECORD_RUNTIME,
+    "ansible-playbook": RECORD_CALL,
     "age-plugin-yubikey": RECORD_CALL + textwrap.dedent("""\
         record()
         listing = scratch / "yubikeys.txt"
@@ -163,7 +164,7 @@ class OnboardTestCase(unittest.TestCase):
         self.scratch = Path(temp.name)
         self.tools = self.scratch / "tools"
         (self.tools / "bin").mkdir(parents=True)
-        for name in ("tofu", "age", "age-plugin-yubikey", "bws", "ssh"):
+        for name in ("tofu", "age", "age-plugin-yubikey", "bws", "ssh", "ansible-playbook"):
             self.write_stub(name)
         # The passphrase check is jq logic worth running for real.
         (self.tools / "bin/jq").symlink_to(REAL_JQ)

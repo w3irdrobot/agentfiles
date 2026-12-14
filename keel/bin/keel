@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # keel: create, reach, and destroy Keel nodes with the OpenTofu, jq, age,
-# age-plugin-yubikey, and bws pinned in the agentfiles flake. Fleet commands
-# work on the current directory unless --fleet names another OpenTofu root in
-# the private fleet repository.
+# age-plugin-yubikey, bws, and ansible-playbook pinned in the agentfiles
+# flake. Fleet commands work on the current directory unless --fleet names
+# another OpenTofu root in the private fleet repository.
 set -euo pipefail
 
 # macOS still ships Bash 3.2, which treats "${array[@]}" on an empty array as
@@ -23,12 +23,14 @@ JQ="$TOOLS/bin/jq"
 AGE="$TOOLS/bin/age"
 AGE_PLUGIN_YUBIKEY="$TOOLS/bin/age-plugin-yubikey"
 BWS="$TOOLS/bin/bws"
+ANSIBLE_PLAYBOOK="$TOOLS/bin/ansible-playbook"
 IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
 
 # Filled in by parse_args.
 fleet=""
 node=""
 ssh_user=""
+use_bootstrap=false
 bootstrap_ssh=false
 ssh_cidr=""
 assume_yes=false
@@ -56,7 +58,7 @@ ssh_agent_keys_loaded=false
 
 usage() {
 	cat <<'EOF'
-Usage: keel <command> [options] [-- <tofu or ssh arguments>]
+Usage: keel <command> [options] [-- <tofu, ssh, or ansible arguments>]
 
 Commands:
   init [--fleet <dir>] [--name <name>] [--region <region>]
@@ -79,13 +81,23 @@ Commands:
                                       Run tofu plan and save it to tfplan.
   apply [--fleet <dir>] [-- <tofu args>]
                                       Apply the fleet's saved tfplan.
+  configure [--fleet <dir>] [--bootstrap] [node]
+            [-- <ansible-playbook args>]
+                                      Build a temporary inventory from tofu
+                                      output and run Ansible against every
+                                      node or one, joining Tailscale
+                                      interactively and verifying root SSH
+                                      over the tailnet. --bootstrap forces
+                                      public_ip for this run.
   destroy [--fleet <dir>] [--yes] [-- <tofu args>]
                                       Run tofu destroy.
   output [--fleet <dir>] [-- <tofu args>]
                                       Run tofu output.
-  ssh [--fleet <dir>] <node> [--user <user>] [-- <ssh args>]
-                                      SSH to a node's public IP as its
-                                      execution user, or as --user.
+  ssh [--fleet <dir>] <node> [--user <user>] [--bootstrap] [-- <ssh args>]
+                                      SSH to a node over Tailscale when online,
+                                      falling back to public_ip (or pass
+                                      --bootstrap to force public_ip), as its
+                                      execution user or --user.
   version                             Print the pinned tool versions.
   help, --help, -h                    Show this help.
 
@@ -125,12 +137,17 @@ Environment:
                (default: ~/.local/state/keel)
   KEEL_IP_URL  Public IP lookup for --bootstrap-ssh
                (default: https://checkip.amazonaws.com)
+  KEEL_TAILSCALE_JOIN_TIMEOUT
+               Seconds to wait for a joined node on Tailscale (default: 30)
+  KEEL_TAILSCALE_JOIN_INTERVAL
+               Seconds between local tailscale status polls (default: 2)
   DEBUG=1      Trace every command keel runs.
 
 Examples:
   keel init
   keel plan --bootstrap-ssh
   keel apply
+  keel configure
   keel ssh personal-1
   keel ssh personal-1 --user root
   keel destroy --yes
@@ -163,7 +180,7 @@ agentfiles_root() {
 }
 
 require_tools() {
-	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" ]]; then
+	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" && -x "$ANSIBLE_PLAYBOOK" ]]; then
 		# age finds the age-plugin-yubikey binary by searching PATH, so the
 		# pinned plugin has to come first once the tools are verified.
 		export PATH="$TOOLS/bin:$PATH"
@@ -213,6 +230,10 @@ parse_args() {
 			require_value "$@"
 			ssh_user="$2"
 			shift
+			;;
+		--bootstrap)
+			require_option_for "$command" "$1" ssh configure
+			use_bootstrap=true
 			;;
 		--name)
 			require_option_for "$command" "$1" init
@@ -322,7 +343,7 @@ require_value() {
 
 set_positional() {
 	local command="$1" argument="$2"
-	if [[ "$command" == "ssh" && -z "$node" ]]; then
+	if [[ ("$command" == "ssh" || "$command" == "configure") && -z "$node" ]]; then
 		node="$argument"
 	else
 		usage_error "unexpected argument for keel $command: $argument"
@@ -810,7 +831,7 @@ ssh_to_node() {
 	parse_args ssh "$@"
 	shift "$parsed_count"
 
-	local nodes has_node public_ip user
+	local nodes has_node user
 	load_tf_encryption "$fleet"
 	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
 		die "couldn't read the nodes output from $fleet"
@@ -823,10 +844,7 @@ ssh_to_node() {
 		die "no node named $node in $fleet"
 	fi
 
-	public_ip="$(node_field "$nodes" public_ip)"
-	if [[ -z "$public_ip" ]]; then
-		die "node $node in $fleet has no public_ip"
-	fi
+	resolve_node_address "$nodes" "$node" "$use_bootstrap"
 
 	user="$ssh_user"
 	if [[ -z "$user" ]]; then
@@ -845,9 +863,9 @@ ssh_to_node() {
 	done < <(ssh_key_options "$user")
 
 	if ((count == 0)); then
-		exec ssh "$user@$public_ip" "$@"
+		exec ssh "$user@$resolved_node_address" "$@"
 	fi
-	exec ssh "${ssh_options[@]}" "$user@$public_ip" "$@"
+	exec ssh "${ssh_options[@]}" "$user@$resolved_node_address" "$@"
 }
 
 # Every subcommand answers -h and --help with the shared usage, before it needs
@@ -873,6 +891,7 @@ print_versions() {
 	"$AGE" --version
 	"$AGE_PLUGIN_YUBIKEY" --version
 	"$BWS" --version
+	"$ANSIBLE_PLAYBOOK" --version
 }
 
 run_onboard() {
@@ -897,7 +916,7 @@ main() {
 		usage
 		return
 		;;
-	init | onboard | plan | apply | destroy | output | ssh | version) ;;
+	init | onboard | plan | apply | destroy | output | ssh | configure | version) ;;
 	*)
 		usage_error "unknown command: $command"
 		;;
@@ -912,6 +931,7 @@ main() {
 	case "$command" in
 	version) print_versions "$@" ;;
 	ssh) ssh_to_node "$@" ;;
+	configure) configure_fleet "$@" ;;
 	init) init_fleet "$@" ;;
 	onboard) run_onboard "$@" ;;
 	*) run_tofu "$command" "$@" ;;
@@ -920,5 +940,9 @@ main() {
 
 # shellcheck source=keel/lib/secrets.sh
 source "$(agentfiles_root)/keel/lib/secrets.sh"
+# shellcheck source=keel/lib/tailscale.sh
+source "$(agentfiles_root)/keel/lib/tailscale.sh"
+# shellcheck source=keel/lib/configure.sh
+source "$(agentfiles_root)/keel/lib/configure.sh"
 
 main "$@"

@@ -1,0 +1,11 @@
+---
+- name: Restore SELinux file contexts
+  ansible.builtin.command: >-
+    restorecon -R
+    /srv/agent-data
+    /home/{{ keel_exec_user }}/projects
+    /home/{{ keel_exec_user }}/.cache
+    /home/{{ keel_exec_user }}/.cargo
+    /home/{{ keel_exec_user }}/.local/share/containers
+    /nix
+  when: keel_restorecon.rc == 0

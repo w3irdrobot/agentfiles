@@ -1,5 +1,5 @@
-"""keel's subcommands against stub tofu, curl, ssh, jq, age, age-plugin-yubikey,
-and bws, so no Nix or network is needed.
+"""keel's subcommands against stub tofu, curl, ssh, tailscale, jq, age,
+age-plugin-yubikey, bws, and ansible-playbook, so no Nix or network is needed.
 
 The ssh lookups need a real jq to read the nodes JSON, and the init tests
 check key files with a real ssh-keygen; those tests skip when the tool is
@@ -21,7 +21,18 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
 IP_URL = "https://ip.example.invalid"
-REAL_JQ = shutil.which("jq")
+
+
+def real_tool(name):
+    tools = os.environ.get("KEEL_TOOLS")
+    if tools:
+        binary = Path(tools) / "bin" / name
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return str(binary.resolve())
+    return shutil.which(name)
+
+
+REAL_JQ = real_tool("jq")
 REAL_SSH_KEYGEN = shutil.which("ssh-keygen")
 
 # Each stub appends its arguments, and the bootstrap CIDR it saw, to calls.jsonl.
@@ -84,6 +95,10 @@ STUBS = {
             print(json.dumps([{"key": "tofu_state_passphrase",
                                "value": "fixture state passphrase"}]))
         """),
+    "ansible-playbook": RECORD_CALL + textwrap.dedent("""\
+        if sys.argv[1:] == ["--version"]:
+            print("ansible-playbook 0.0.0-stub")
+        """),
     "curl": RECORD_CALL + textwrap.dedent("""\
         response = scratch / "ip.txt"
         if not response.exists():
@@ -91,6 +106,15 @@ STUBS = {
         sys.stdout.write(response.read_text())
         """),
     "ssh": RECORD_CALL,
+    "tailscale": RECORD_CALL + textwrap.dedent("""\
+        exit_code = scratch / "tailscale-exit.txt"
+        if exit_code.exists():
+            sys.exit(int(exit_code.read_text().strip()))
+        status = scratch / "tailscale-status.json"
+        if not status.exists():
+            sys.exit(1)
+        sys.stdout.write(status.read_text())
+        """),
     "ssh-add": RECORD_CALL + textwrap.dedent("""\
         keys = scratch / "ssh-add.txt"
         if not keys.exists():
@@ -105,7 +129,10 @@ NODES = {
     "no-user": {"public_ip": "198.51.100.11"},
 }
 
-COMMANDS = ("init", "onboard", "plan", "apply", "destroy", "output", "ssh", "version")
+COMMANDS = (
+    "init", "onboard", "plan", "apply", "configure", "destroy", "output",
+    "ssh", "version",
+)
 
 TEMPLATE_FLEET = ROOT / "keel/templates/aws-fleet"
 # The per-node fields keel ssh reads now and Ansible inventory will read later.
@@ -116,6 +143,7 @@ NODE_FIELDS = (
     "admin_user",
     "exec_user",
     "data_device_name",
+    "data_volume_id",
 )
 
 
@@ -134,9 +162,12 @@ class KeelTestCase(unittest.TestCase):
         self.write_stub(self.tools / "bin/age", "age")
         self.write_stub(self.tools / "bin/age-plugin-yubikey", "age-plugin-yubikey")
         self.write_stub(self.tools / "bin/bws", "bws")
+        self.write_stub(self.tools / "bin/ansible-playbook", "ansible-playbook")
         self.write_stub(bin_dir / "curl", "curl")
         self.write_stub(bin_dir / "ssh", "ssh")
+        self.write_stub(bin_dir / "tailscale", "tailscale")
         self.write_stub(bin_dir / "ssh-add", "ssh-add")
+        self.bin_dir = bin_dir
         self.keel_bin = KEEL
         # Most commands run in a directory that already holds a fleet. The
         # scaffolding tests remove this and start empty.
@@ -160,6 +191,11 @@ class KeelTestCase(unittest.TestCase):
     def write_stub(self, path, name):
         path.write_text(f"#!{sys.executable}\n" + STUBS[name])
         path.chmod(0o755)
+
+    def use_real_jq(self):
+        jq = self.tools / "bin/jq"
+        jq.unlink()
+        jq.symlink_to(REAL_JQ)
 
     def keel(self, *args):
         # Run from the scratch directory, standing in for a fleet directory.
@@ -227,6 +263,8 @@ class HelpTests(KeelTestCase):
                 self.assertIn("--bootstrap-ssh", result.stdout)
                 self.assertIn("--ssh-cidr", result.stdout)
                 self.assertIn("--user", result.stdout)
+                self.assertIn("--bootstrap]", result.stdout)
+                self.assertIn("configure [--fleet <dir>] [--bootstrap]", result.stdout)
 
     def test_help_examples_follow_the_one_command_flow(self):
         result = self.keel("--help")
@@ -235,6 +273,7 @@ class HelpTests(KeelTestCase):
         examples = result.stdout[result.stdout.index("Examples:"):]
         self.assertIn("  keel init\n", examples)
         self.assertLess(examples.index("keel init"), examples.index("keel plan"))
+        self.assertLess(examples.index("keel plan"), examples.index("keel configure"))
         self.assertNotIn("keel onboard", examples)
 
     def test_help_works_without_the_tools(self):
@@ -286,7 +325,7 @@ class ToolsTests(KeelTestCase):
         self.assertIn(f"nix build {ROOT}#keel-tools --out-link {self.tools}", result.stderr)
 
     def test_a_missing_binary_alone_counts_as_missing_tools(self):
-        for name in ("tofu", "jq", "age", "age-plugin-yubikey", "bws"):
+        for name in ("tofu", "jq", "age", "age-plugin-yubikey", "bws", "ansible-playbook"):
             with self.subTest(binary=name):
                 (self.tools / f"bin/{name}").unlink()
 
@@ -309,6 +348,7 @@ class ToolsTests(KeelTestCase):
             "age-0.0-stub",
             "age-plugin-yubikey-0.0-stub",
             "bws-0.0-stub",
+            "ansible-playbook 0.0.0-stub",
         ])
 
 
@@ -446,9 +486,27 @@ class TofuCommandTests(KeelTestCase):
         self.assertEqual(self.calls("curl"), [])
 
     def test_user_is_only_for_ssh(self):
-        result = self.keel("plan", "--user", "root")
+        for command in ("plan", "configure"):
+            with self.subTest(command=command):
+                result = self.keel(command, "--user", "root")
 
-        self.assert_fails(result, "keel plan doesn't take --user")
+                self.assert_fails(result, f"keel {command} doesn't take --user")
+
+    def test_bootstrap_is_rejected_outside_ssh_and_configure(self):
+        for command in ("init", "onboard", "plan", "apply", "destroy", "output", "version"):
+            with self.subTest(command=command):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel(command, "--bootstrap")
+
+                if command == "version":
+                    expected = "keel version takes no arguments"
+                else:
+                    expected = f"keel {command} doesn't take --bootstrap"
+                self.assert_fails(result, expected)
+                self.assertEqual(self.calls("tofu"), [])
+                self.assertEqual(self.calls("ssh"), [])
+                self.assertEqual(self.calls("tailscale"), [])
 
 
 @unittest.skipUnless(
@@ -977,9 +1035,7 @@ class DestroyTests(KeelTestCase):
 class SshTests(KeelTestCase):
     def setUp(self):
         super().setUp()
-        jq = self.tools / "bin/jq"
-        jq.unlink()
-        jq.symlink_to(REAL_JQ)
+        self.use_real_jq()
         (self.scratch / "nodes.json").write_text(json.dumps(NODES))
 
     def write_key(self, relative_path):
@@ -1175,6 +1231,270 @@ class SshTests(KeelTestCase):
 
         self.assert_fails(result, "unexpected argument for keel ssh: builder-2")
         self.assertEqual(self.calls("tofu"), [])
+
+
+@unittest.skipUnless(REAL_JQ, "keel ssh reads Tailscale status with jq; none on PATH")
+class TailscaleResolutionTests(KeelTestCase):
+    def setUp(self):
+        super().setUp()
+        self.use_real_jq()
+        (self.scratch / "nodes.json").write_text(json.dumps(NODES))
+
+    def peer(self, hostname, ips, online=True):
+        return {
+            "HostName": hostname,
+            "TailscaleIPs": ips,
+            "Online": online,
+        }
+
+    def write_tailscale_status(self, peers=None, backend_state="Running"):
+        status = {
+            "BackendState": backend_state,
+            "Peer": peers if peers is not None else {},
+        }
+        (self.scratch / "tailscale-status.json").write_text(json.dumps(status))
+
+    def path_without_tailscale(self):
+        """Build a PATH directory with the tools keel ssh needs, minus tailscale."""
+        isolated_bin = self.scratch / "no-tailscale-bin"
+        isolated_bin.mkdir()
+        for stub in self.bin_dir.iterdir():
+            if stub.name != "tailscale":
+                (isolated_bin / stub.name).symlink_to(stub)
+        system_tools = (
+            "bash", "env", "dirname", "basename", "readlink",
+            "mkdir", "chmod", "cmp", "mktemp", "mv", "rm",
+        )
+        for name in system_tools:
+            target = shutil.which(name, path=f"/usr/bin{os.pathsep}/bin")
+            self.assertIsNotNone(target, f"missing system tool {name}")
+            (isolated_bin / name).symlink_to(target)
+        self.assertIsNone(shutil.which("tailscale", path=str(isolated_bin)))
+        return str(isolated_bin)
+
+    def test_online_peer_prefers_ipv4_and_matches_hostname_case_insensitively(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer(
+                "BUILDER-1", ["fd7a:115c:a1e0::1", "100.64.0.10", "100.64.0.11"]
+            ),
+        })
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("falling back", result.stderr)
+        self.assertEqual(self.only_call("tailscale")["args"], ["status", "--json"])
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@100.64.0.10"])
+
+    def test_online_peer_connects_even_when_public_ip_is_absent(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer("booting", ["100.64.0.20"]),
+        })
+
+        result = self.keel("ssh", "booting")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@100.64.0.20"])
+
+    def test_ipv6_only_online_peer_uses_first_tailscale_ip(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer(
+                "builder-1", ["fd7a:115c:a1e0::42", "fd7a:115c:a1e0::43"]
+            ),
+        })
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@fd7a:115c:a1e0::42"])
+
+    def test_offline_matching_peer_falls_back_to_public_ip(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer("builder-1", ["100.64.0.10"], online=False),
+        })
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("falling back to public_ip", result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_stale_offline_peer_does_not_conflict_with_online_peer(self):
+        self.write_tailscale_status({
+            "nodekey:old": self.peer("builder-1", ["100.64.0.9"], online=False),
+            "nodekey:new": self.peer("builder-1", ["100.64.0.10"], online=True),
+        })
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@100.64.0.10"])
+
+    def test_missing_tailscale_binary_falls_back_to_public_ip(self):
+        self.environment["PATH"] = self.path_without_tailscale()
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("falling back to public_ip", result.stderr)
+        self.assertEqual(self.calls("tailscale"), [])
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_nonzero_tailscale_exit_falls_back_to_public_ip(self):
+        (self.scratch / "tailscale-exit.txt").write_text("1\n")
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("falling back to public_ip", result.stderr)
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_non_running_backend_state_falls_back_to_public_ip(self):
+        for state in ("Stopped", "NeedsLogin", "NoState"):
+            with self.subTest(backend_state=state):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                self.write_tailscale_status(
+                    {"nodekey:1": self.peer("builder-1", ["100.64.0.10"])},
+                    backend_state=state,
+                )
+
+                result = self.keel("ssh", "builder-1")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "")
+                self.assertIn("falling back to public_ip", result.stderr)
+                self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_duplicate_online_peers_fail_without_running_ssh(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer("builder-1", ["100.64.0.10"]),
+            "nodekey:2": self.peer("BUILDER-1", ["100.64.0.11"]),
+        })
+
+        result = self.keel("ssh", "builder-1")
+
+        self.assert_fails(result, "2 online Tailscale peers match builder-1")
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_bootstrap_forces_public_ip_and_skips_tailscale_lookup(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer("builder-1", ["100.64.0.10"]),
+        })
+
+        result = self.keel("ssh", "builder-1", "--bootstrap")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertNotIn("falling back", result.stderr)
+        self.assertEqual(self.calls("tailscale"), [])
+        self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10"])
+
+    def test_bootstrap_fails_when_public_ip_is_missing_even_with_online_peer(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer("booting", ["100.64.0.20"]),
+        })
+
+        result = self.keel("ssh", "booting", "--bootstrap")
+
+        self.assert_fails(result, "node booting in . has no public_ip")
+        self.assertEqual(self.calls("tailscale"), [])
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_node_without_tailscale_peer_or_public_ip_fails(self):
+        self.write_tailscale_status({})
+
+        result = self.keel("ssh", "booting")
+
+        self.assert_fails(result, "node booting in . has no public_ip")
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_tailscale_and_bootstrap_preserve_keys_user_and_passthrough(self):
+        key = self.scratch / "keys/root/alex.pub"
+        key.parent.mkdir(parents=True)
+        key.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test@example\n")
+        self.write_tailscale_status({
+            "nodekey:1": self.peer("builder-1", ["100.64.0.10"]),
+        })
+
+        tailscale_result = self.keel("ssh", "builder-1", "--user", "root", "--", "-A", "uptime")
+        self.assertEqual(tailscale_result.returncode, 0, tailscale_result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", "./keys/root/alex.pub",
+                "root@100.64.0.10",
+                "-A", "uptime",
+            ],
+        )
+
+        (self.scratch / "calls.jsonl").unlink()
+        bootstrap_result = self.keel(
+            "ssh", "builder-1", "--user", "root", "--bootstrap", "--", "-A", "uptime"
+        )
+        self.assertEqual(bootstrap_result.returncode, 0, bootstrap_result.stderr)
+        self.assertEqual(
+            self.only_call("ssh")["args"],
+            [
+                "-o", "IdentitiesOnly=yes",
+                "-i", "./keys/root/alex.pub",
+                "root@198.51.100.10",
+                "-A", "uptime",
+            ],
+        )
+
+    def test_resolve_node_address_reports_tailscale_and_bootstrap_modes(self):
+        self.write_tailscale_status({
+            "nodekey:1": self.peer("builder-1", ["100.64.0.10"]),
+        })
+        nodes_json = json.dumps(NODES)
+        script = textwrap.dedent("""\
+            set -euo pipefail
+            JQ="$1"
+            helper="$2"
+            nodes="$3"
+            node="$4"
+            bootstrap="$5"
+            fleet="."
+            die() { printf 'keel: %s\\n' "$1" >&2; exit 1; }
+            source "$helper"
+            resolve_node_address "$nodes" "$node" "$bootstrap"
+            printf '%s %s\\n' "$resolved_node_address" "$resolved_node_mode"
+        """)
+
+        def run_resolver(node_name, force_bootstrap):
+            return subprocess.run(
+                [
+                    "bash", "-c", script, "_",
+                    str(self.tools / "bin/jq"),
+                    str(ROOT / "keel/lib/tailscale.sh"),
+                    nodes_json,
+                    node_name,
+                    force_bootstrap,
+                ],
+                env=self.environment,
+                capture_output=True,
+                text=True,
+            )
+
+        online = run_resolver("builder-1", "false")
+        self.assertEqual(online.returncode, 0, online.stderr)
+        self.assertEqual(online.stdout.strip(), "100.64.0.10 tailscale")
+
+        forced = run_resolver("builder-1", "true")
+        self.assertEqual(forced.returncode, 0, forced.stderr)
+        self.assertEqual(forced.stdout.strip(), "198.51.100.10 bootstrap")
+
+        self.write_tailscale_status({})
+        fallback = run_resolver("builder-1", "false")
+        self.assertEqual(fallback.returncode, 0, fallback.stderr)
+        self.assertEqual(fallback.stdout.strip(), "198.51.100.10 bootstrap")
 
 
 class FleetTemplateTests(unittest.TestCase):

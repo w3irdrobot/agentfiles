@@ -1,0 +1,123 @@
+"""Offline checks for the keel Ansible playbook, roles, and templates.
+
+The syntax-check test runs the real pinned ansible-playbook when one is
+available via KEEL_TOOLS or PATH. The rest check rendered config, run task
+scripts against stubs, or compare tasks that must agree with each other.
+"""
+
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ANSIBLE_DIR = ROOT / "keel" / "ansible"
+FIXTURE_INVENTORY = ROOT / "tests" / "fixtures" / "ansible_inventory.json"
+
+
+def real_tool(name):
+    tools = os.environ.get("KEEL_TOOLS")
+    if tools:
+        binary = Path(tools) / "bin" / name
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return binary.resolve()
+    return shutil.which(name)
+
+
+REAL_ANSIBLE_PLAYBOOK = real_tool("ansible-playbook")
+
+
+def load_yaml(relative_path):
+    with open(ANSIBLE_DIR / relative_path) as handle:
+        return yaml.safe_load(handle)
+
+
+def all_text(relative_path):
+    return (ANSIBLE_DIR / relative_path).read_text()
+
+
+@unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
+                     "ansible-playbook not available via KEEL_TOOLS or PATH")
+class SyntaxCheckTest(unittest.TestCase):
+    def test_site_yml_passes_syntax_check(self):
+        env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+        result = subprocess.run(
+            [str(REAL_ANSIBLE_PLAYBOOK), "-i", str(FIXTURE_INVENTORY),
+             "--syntax-check", "keel/ansible/site.yml"],
+            cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+
+
+class AutomaticConfTest(unittest.TestCase):
+    def test_template_pins_dnf5_automatic_behavior(self):
+        text = all_text("roles/base/templates/automatic.conf.j2")
+        self.assertRegex(text, r"(?m)^\[commands\]\s*$")
+        for setting in ("upgrade_type = default", "download_updates = yes",
+                        "apply_updates = yes", "reboot = never"):
+            self.assertRegex(text, r"(?m)^" + re.escape(setting) + r"\s*$")
+
+
+class BtrfsRoleTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tasks = load_yaml("roles/base/tasks/btrfs.yml")
+        cls.defaults = load_yaml("roles/base/defaults/main.yml")
+
+    def task_named(self, name):
+        return next(t for t in self.tasks if t.get("name") == name)
+
+    def test_mount_points_are_created_with_their_final_owner(self):
+        # The ownership task runs after the mount on every run. If it set a
+        # different owner from the create task, each rerun would change the
+        # mount point and notify restorecon.
+        create = self.task_named("Create the subvolume mount points")
+        chown = self.task_named("Set the owner of the mounted subvolumes")
+        self.assertEqual(create["loop"], chown["loop"])
+        for field in ("owner", "group"):
+            self.assertEqual(create["ansible.builtin.file"][field],
+                             chown["ansible.builtin.file"][field])
+
+        for item in self.defaults["keel_subvolumes"]:
+            expected = "root" if item["path"] == "/nix" else "{{ keel_exec_user }}"
+            self.assertEqual(item["owner"], expected, item["path"])
+
+    def test_root_disk_resolution_strips_btrfs_subvolume_suffix(self):
+        script = self.task_named(
+            "Resolve the disk backing the root filesystem")["ansible.builtin.shell"]
+        script = script.replace(
+            "{{ keel_root_source.stdout | trim }}",
+            "/dev/mapper/agent--system-root[/@rootfs]")
+        with tempfile.TemporaryDirectory() as tmp:
+            bindir = Path(tmp) / "bin"
+            bindir.mkdir()
+            stub = bindir / "lsblk"
+            stub.write_text(
+                "#!/bin/bash\n"
+                "case \"${!#}\" in\n"
+                "  /dev/mapper/agent--system-root) echo nvme0n1p3 ;;\n"
+                "  /dev/nvme0n1p3) echo nvme0n1 ;;\n"
+                "  /dev/nvme0n1) ;;\n"
+                "esac\n")
+            stub.chmod(0o755)
+            env = dict(os.environ, PATH=f"{bindir}{os.pathsep}{os.environ['PATH']}")
+            out = subprocess.run(["bash", "-c", script], env=env,
+                                 capture_output=True, text=True)
+        self.assertEqual(out.returncode, 0, msg=out.stderr)
+        self.assertEqual(out.stdout, "nvme0n1")
+
+
+class TailscaleRoleTest(unittest.TestCase):
+    def test_role_never_runs_tailscale_up(self):
+        # keel configure runs the interactive Tailscale login itself, after
+        # the playbook, so it can wait for the node and verify SSH.
+        self.assertNotIn("tailscale up", all_text("roles/tailscale/tasks/main.yml"))
+
+
+if __name__ == "__main__":
+    unittest.main()
