@@ -119,5 +119,93 @@ class TailscaleRoleTest(unittest.TestCase):
         self.assertNotIn("tailscale up", all_text("roles/tailscale/tasks/main.yml"))
 
 
+@unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
+                     "ansible-playbook not available via KEEL_TOOLS or PATH")
+class ServiceAfterInstallTest(unittest.TestCase):
+    """The service tasks wait until their package is really in place.
+
+    On a fresh node's --check run the package task only reports that it
+    would install, so the unit file does not exist yet and enabling the
+    service fails. Each play runs a role's package and service tasks with
+    the modules stubbed out: the package task keeps its register and
+    reports the scenario's install outcome, and the service task keeps
+    the `when` the role ships.
+    """
+
+    # (label, check mode, package install reports changed, service task runs)
+    SCENARIOS = [
+        ("fresh node check run", True, True, False),
+        ("configured node check run", True, False, True),
+        ("fresh node real run", False, True, True),
+    ]
+
+    def test_dnf5_automatic_timer_waits_for_its_package(self):
+        self.run_service_play("roles/base/tasks/updates.yml",
+                              "Install dnf5-plugin-automatic",
+                              "Enable and start dnf5-automatic.timer")
+
+    def test_tailscaled_waits_for_its_package(self):
+        self.run_service_play("roles/tailscale/tasks/main.yml",
+                              "Install tailscale",
+                              "Enable and start tailscaled")
+
+    def task_named(self, tasks, name):
+        return next(t for t in tasks if t.get("name") == name)
+
+    def run_service_play(self, tasks_path, package_name, service_name):
+        tasks = load_yaml(tasks_path)
+        package = self.task_named(tasks, package_name)
+        service = self.task_named(tasks, service_name)
+
+        for label, check_mode, package_changed, service_runs in self.SCENARIOS:
+            with self.subTest(label):
+                play = self.service_play(package, service,
+                                         package_changed, service_runs)
+                self.run_play(play, check_mode)
+
+    def service_play(self, package, service, package_changed, service_runs):
+        package_task = {
+            "name": package["name"],
+            "ansible.builtin.debug": {"msg": "install task ran"},
+            "changed_when": package_changed,
+            "register": package["register"],
+        }
+        service_task = {
+            "name": service["name"],
+            "ansible.builtin.debug": {"msg": "service task ran"},
+            "register": "service_task_result",
+            "when": service["when"],
+        }
+        expected = ("the service task to be skipped" if not service_runs
+                    else "the service task to run")
+        condition = ("service_task_result is skipped" if not service_runs
+                     else "not (service_task_result is skipped)")
+        return [{
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "tasks": [
+                package_task,
+                service_task,
+                {"name": f"Expect {expected}",
+                 "ansible.builtin.assert": {"that": condition}},
+            ],
+        }]
+
+    def run_play(self, play, check_mode):
+        with tempfile.TemporaryDirectory() as tmp:
+            playbook = Path(tmp) / "service-after-install.yml"
+            playbook.write_text(yaml.safe_dump(play))
+            command = [str(REAL_ANSIBLE_PLAYBOOK),
+                       "-i", "localhost,", "-c", "local"]
+            if check_mode:
+                command.append("--check")
+            command.append(str(playbook))
+            env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+            result = subprocess.run(command, cwd=ROOT, env=env,
+                                    capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()
