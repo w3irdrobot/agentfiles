@@ -125,8 +125,10 @@ nodes:
 ```
 
 Supported keys (all optional): `nix_max_jobs` (`2`), `nix_cores` (`4`),
-`nix_min_free` (`"10737418240"`), `nix_max_free` (`"21474836480"`), `podman`
-(`true`), `kache` (`true`), `kache_max_size` (`"50GiB"`), `cargo_jobs` (`4`),
+`nix_min_free` (`"10737418240"`), `nix_max_free` (`"21474836480"`) (plain byte
+counts, an integer or a digit string; Nix rejects size suffixes such as
+`"10GiB"`), `podman` (`true`), `kache` (`true`), `kache_max_size` (`"50GiB"`),
+`cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
 (`true`), `codex` (`true`), `agy` (`true`), `capstan` (`true`), and
 `agentfiles_pull_timer` (`true`). Both `keel configure` and `keel verify` parse

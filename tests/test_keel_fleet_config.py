@@ -127,15 +127,15 @@ class DefaultsTests(FleetConfigTestCase):
         self.assertEqual(second["keel_cargo_jobs"], 2)
         self.assertFalse(second["keel_enable_kache"])
 
-    def test_byte_settings_accept_integers_and_strings(self):
+    def test_byte_settings_accept_integers_and_digit_strings(self):
         hostvars = self.assert_hostvars(self.run_config(config="""
             defaults:
               nix_min_free: 1073741824
-              nix_max_free: 20GiB
+              nix_max_free: "21474836480"
         """))
 
         self.assertEqual(hostvars["builder-1"]["keel_nix_min_free"], 1073741824)
-        self.assertEqual(hostvars["builder-1"]["keel_nix_max_free"], "20GiB")
+        self.assertEqual(hostvars["builder-1"]["keel_nix_max_free"], "21474836480")
 
 
 class ValidationTests(FleetConfigTestCase):
@@ -239,6 +239,15 @@ class ValidationTests(FleetConfigTestCase):
                 )
 
                 self.assert_invalid(result, "defaults.nix_min_free", "byte count")
+
+    def test_byte_settings_reject_size_strings(self):
+        for value in ("20GiB", "10GB", "10 GB", "1e3", "", "١٢٣"):
+            with self.subTest(value=value):
+                result = self.run_config(
+                    config=f"defaults:\n  nix_max_free: {value!r}\n"
+                )
+
+                self.assert_invalid(result, "defaults.nix_max_free", "byte count")
 
     def test_invalid_nodes_json_fails_cleanly(self):
         result = subprocess.run(

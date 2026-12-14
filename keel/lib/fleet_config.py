@@ -169,14 +169,21 @@ def validate_value(setting, value, where):
         if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
             raise ConfigError(f"{where} must be a positive integer")
     elif setting.kind == "bytes":
-        # Ansible takes either a byte count or a size string such as "20GiB".
+        # Nix's min-free/max-free only accept a plain byte count; a size
+        # string such as "20GiB" is rejected and silently replaced with the
+        # default, so fail here instead.
         is_byte_count = (
             not isinstance(value, bool) and isinstance(value, int) and value >= 0
         )
-        is_size_string = isinstance(value, str) and bool(value)
-        if not (is_byte_count or is_size_string):
+        is_digit_string = (
+            isinstance(value, str)
+            and value.isascii()
+            and value.isdigit()
+        )
+        if not (is_byte_count or is_digit_string):
             raise ConfigError(
-                f"{where} must be a byte count or a non-empty size string"
+                f"{where} must be a non-negative integer byte count "
+                "(an integer or a string of digits)"
             )
     elif setting.kind == "string":
         if not isinstance(value, str):

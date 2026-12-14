@@ -395,7 +395,6 @@ class RenderedTomlTemplatesTest(unittest.TestCase):
                     "auto_clean_idle_targets_days": 0,
                     "auto_clean_unused_units_days": 0,
                     "auto_clean_superseded_executables": 0,
-                    "auto_clean_outdated_units": False,
                     "auto_recover_targets": False,
                     "auto_share_target_files": False,
                     "scheduler": False,

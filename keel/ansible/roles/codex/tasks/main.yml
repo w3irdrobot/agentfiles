@@ -43,4 +43,5 @@
         state: link
         owner: "{{ keel_exec_user }}"
         group: "{{ keel_exec_user }}"
+        follow: false
       loop: "{{ keel_codex_bin.files | map(attribute='path') | map('basename') | sort }}"

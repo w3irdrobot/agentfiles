@@ -39,4 +39,5 @@
         state: link
         owner: "{{ keel_exec_user }}"
         group: "{{ keel_exec_user }}"
+        follow: false
       when: keel_claude_out_link_stat.stat.exists or not ansible_check_mode

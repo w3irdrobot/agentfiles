@@ -131,6 +131,37 @@ class BtrfsRoleTest(unittest.TestCase):
         self.assertEqual(out.stdout, "nvme0n1")
 
 
+class LinkTaskFollowTest(unittest.TestCase):
+    """A `state: link` task that sets owner/group must set `follow: false`.
+
+    Otherwise Ansible chowns the link target instead of the symlink; for
+    links into the Nix store that target is a read-only root-owned store
+    path, so a rerun reports changed (or fails) instead of 0 changes.
+    """
+
+    def test_every_link_task_with_owner_sets_follow_false(self):
+        def link_tasks(tasks):
+            for task in tasks:
+                if "block" in task:
+                    yield from link_tasks(task["block"])
+                    continue
+                file_args = task.get("ansible.builtin.file")
+                if (
+                    isinstance(file_args, dict)
+                    and file_args.get("state") == "link"
+                    and ("owner" in file_args or "group" in file_args)
+                ):
+                    yield task["name"], file_args
+
+        found = []
+        for path in sorted(ANSIBLE_DIR.glob("roles/*/tasks/*.yml")):
+            found.extend(link_tasks(load_yaml(path.relative_to(ANSIBLE_DIR))))
+
+        self.assertTrue(found, "expected at least one link task with owner/group")
+        for name, file_args in found:
+            self.assertIs(file_args.get("follow"), False, msg=name)
+
+
 class TailscaleRoleTest(unittest.TestCase):
     def test_role_never_runs_tailscale_up(self):
         # keel configure runs the interactive Tailscale login itself, after
