@@ -1,0 +1,28 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+# link.py's --tools selection. maple is always included: it owns
+# ~/.agents/AGENTS.md and ~/.agents/skills, which every provider reads.
+keel_agentfiles_tools: >-
+  {{ ['maple']
+     + (['claude'] if keel_enable_claude | bool else [])
+     + (['codex'] if keel_enable_codex | bool else [])
+     + (['antigravity'] if keel_enable_agy | bool else []) }}
+
+# Shared by the role's link.py task and the pull timer's relink, so both
+# link the same set.
+keel_agentfiles_link_args: >-
+  {{ ['--home', keel_exec_home, '--tools', keel_agentfiles_tools | join(',')]
+     + (['--capstan'] if keel_enable_capstan | bool else []) }}
+
+keel_agentfiles_sync_lock: "{{ keel_exec_home }}/.local/state/keel/agentfiles-sync.lock"
+keel_agentfiles_sync_script: "{{ keel_exec_home }}/.local/libexec/keel-agentfiles-sync"
+keel_agentfiles_user_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+
+# The execution user's systemd manager, reached from Ansible's become session,
+# which has no login session of its own. Needs the getent lookup in main.yml.
+keel_exec_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_exec_user_bus: "{{ keel_exec_runtime_dir }}/bus"
+keel_exec_user_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_exec_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_exec_user_bus }}"

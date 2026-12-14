@@ -1,0 +1,12 @@
+# Written by Keel's agentfiles role.
+[Unit]
+Description=Update the agentfiles checkout hourly
+
+[Timer]
+OnBootSec=15m
+OnUnitActiveSec=1h
+RandomizedDelaySec=5m
+Persistent=true
+
+[Install]
+WantedBy=timers.target

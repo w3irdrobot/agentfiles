@@ -1,0 +1,583 @@
+"""Behavior checks for the keel agentfiles role.
+
+Templates are rendered by the real pinned ansible-playbook (via KEEL_TOOLS or
+PATH) from hostvars that keel/lib/fleet_config.py produces, then executed or
+inspected. The rendered keel-agentfiles-sync runs against stub commands and a
+real bare Git remote in temporary directories.
+"""
+
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import textwrap
+import unittest
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+ANSIBLE_DIR = ROOT / "keel" / "ansible"
+ROLE_DIR = ANSIBLE_DIR / "roles" / "agentfiles"
+FLEET_CONFIG = ROOT / "keel" / "lib" / "fleet_config.py"
+
+NODE_NAME = "builder-1"
+EXEC_USER = "agent"
+TEMPLATES = (
+    "node.md",
+    "keel-agentfiles-sync.sh",
+    "keel-agentfiles-sync.service",
+    "keel-agentfiles-sync.timer",
+)
+ALL_TOOLS = "maple,claude,codex,antigravity"
+
+
+def real_tool(name):
+    tools = os.environ.get("KEEL_TOOLS")
+    if tools:
+        binary = Path(tools) / "bin" / name
+        if binary.is_file() and os.access(binary, os.X_OK):
+            return binary.resolve()
+    return shutil.which(name)
+
+
+REAL_ANSIBLE_PLAYBOOK = real_tool("ansible-playbook")
+SHELLCHECK = shutil.which("shellcheck")
+needs_ansible = unittest.skipUnless(
+    REAL_ANSIBLE_PLAYBOOK, "ansible-playbook not available via KEEL_TOOLS or PATH")
+
+
+def load_tasks(name):
+    with open(ROLE_DIR / "tasks" / name) as handle:
+        return yaml.safe_load(handle)
+
+
+def task_named(tasks, name):
+    return next(task for task in tasks if task.get("name") == name)
+
+
+def fleet_hostvars(keel_yml=None):
+    """Hostvars for one node as keel configure builds them."""
+    nodes = {NODE_NAME: {"public_ip": "198.51.100.10", "admin_user": "fedora",
+                         "exec_user": EXEC_USER}}
+    with tempfile.TemporaryDirectory() as fleet:
+        if keel_yml:
+            (Path(fleet) / "keel.yml").write_text(keel_yml)
+        result = subprocess.run(
+            [sys.executable, str(FLEET_CONFIG), "--fleet", fleet],
+            input=json.dumps(nodes), capture_output=True, text=True, check=True)
+    hostvars = json.loads(result.stdout)[NODE_NAME]
+    hostvars.update(keel_node_name=NODE_NAME, keel_exec_user=EXEC_USER)
+    return hostvars
+
+
+def run_playbook(play, extra_vars, check_mode=False):
+    """Run a play on localhost with the role's defaults and vars loaded."""
+    with tempfile.TemporaryDirectory() as tmp:
+        playbook = Path(tmp) / "play.yml"
+        playbook.write_text(yaml.safe_dump(play))
+        vars_file = Path(tmp) / "vars.json"
+        vars_file.write_text(json.dumps(extra_vars))
+        command = [str(REAL_ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local",
+                   "-e", f"@{vars_file}"]
+        if check_mode:
+            command.append("--check")
+        command.append(str(playbook))
+        env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"),
+                   ANSIBLE_STDOUT_CALLBACK="json")
+        # link.py refuses custom provider homes; the role's tasks never set them.
+        for name in ("XDG_CONFIG_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+            env.pop(name, None)
+        return subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
+                              text=True)
+
+
+def local_play(tasks):
+    return [{
+        "hosts": "localhost",
+        "gather_facts": False,
+        "vars_files": [str(ROLE_DIR / "defaults/main.yml"),
+                       str(ROLE_DIR / "vars/main.yml")],
+        "tasks": tasks,
+    }]
+
+
+def task_results(result):
+    """{task name: localhost result} from the json callback's output."""
+    report = json.loads(result.stdout)
+    return {task["task"]["name"]: task["hosts"]["localhost"]
+            for play in report["plays"] for task in play["tasks"]}
+
+
+def render(out_dir, home, keel_yml=None):
+    """Render every role template into out_dir for a node whose home is `home`."""
+    Path(out_dir).mkdir(parents=True, exist_ok=True)
+    extra_vars = fleet_hostvars(keel_yml)
+    extra_vars.update(keel_exec_home=str(home),
+                      keel_agentfiles_dest=str(home / "checkout"))
+    template = {
+        "name": "Render",
+        "ansible.builtin.template": {
+            "src": str(ROLE_DIR / "templates" / "{{ item }}.j2"),
+            "dest": f"{out_dir}/{{{{ item }}}}",
+        },
+        "loop": list(TEMPLATES),
+    }
+    result = run_playbook(local_play([template]), extra_vars)
+    if result.returncode != 0:
+        raise AssertionError(result.stdout + result.stderr)
+    return {name: Path(out_dir) / name for name in TEMPLATES}
+
+
+def git(cwd, *args):
+    return subprocess.run(["git", *args], cwd=cwd, env=GIT_ENV, capture_output=True,
+                          text=True, check=True).stdout.strip()
+
+
+# Temporary repositories ignore the machine's Git config, such as signing.
+GIT_ENV = dict(
+    os.environ,
+    GIT_CONFIG_GLOBAL=os.devnull,
+    GIT_CONFIG_NOSYSTEM="1",
+    GIT_AUTHOR_NAME="Test",
+    GIT_AUTHOR_EMAIL="test@example.com",
+    GIT_COMMITTER_NAME="Test",
+    GIT_COMMITTER_EMAIL="test@example.com",
+)
+
+
+@needs_ansible
+class SyntaxCheckTest(unittest.TestCase):
+    def test_play_loading_the_role_passes_syntax_check(self):
+        play = [{"hosts": "all", "become": True,
+                 "roles": [{"role": "agentfiles", "tags": ["agentfiles"]}]}]
+        with tempfile.TemporaryDirectory() as tmp:
+            playbook = Path(tmp) / "agentfiles.yml"
+            playbook.write_text(yaml.safe_dump(play))
+            env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+            result = subprocess.run(
+                [str(REAL_ANSIBLE_PLAYBOOK), "-i", "localhost,", "--syntax-check",
+                 str(playbook)],
+                cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+
+
+class SyncScriptFixture(unittest.TestCase):
+    """A temporary home with rendered templates and a log for stub calls."""
+
+    KEEL_YML = None
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.checkout = self.home / "checkout"
+        self.calls = self.tmp / "calls.log"
+        self.rendered = render(self.tmp / "rendered", self.home, self.KEEL_YML)
+        self.script = self.rendered["keel-agentfiles-sync.sh"]
+        self.script.chmod(0o755)
+        self.lock_file = self.home / ".local/state/keel/agentfiles-sync.lock"
+
+    def run_sync(self, path_prefix=None):
+        env = dict(GIT_ENV, CALLS_LOG=str(self.calls))
+        if path_prefix:
+            env["PATH"] = f"{path_prefix}{os.pathsep}{env['PATH']}"
+        return subprocess.run([str(self.script)], env=env, capture_output=True,
+                              text=True)
+
+    def logged_calls(self):
+        if not self.calls.exists():
+            return []
+        return self.calls.read_text().splitlines()
+
+    def hold_lock(self):
+        self.lock_file.parent.mkdir(parents=True, exist_ok=True)
+        holder = open(self.lock_file, "w")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+
+
+@needs_ansible
+class CapstanSyncScriptTest(SyncScriptFixture):
+    def setUp(self):
+        super().setUp()
+        stub = self.home / ".local/bin/capstan-sync"
+        stub.parent.mkdir(parents=True)
+        # Records its arguments and whether the sync lock was still held.
+        stub.write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            if flock --nonblock {self.lock_file} true; then lock=free; else lock=held; fi
+            echo "capstan-sync $* lock=$lock" >> "$CALLS_LOG"
+            """))
+        stub.chmod(0o755)
+
+    @unittest.skipUnless(SHELLCHECK, "shellcheck not installed")
+    def test_rendered_script_passes_shellcheck(self):
+        result = subprocess.run([SHELLCHECK, str(self.script)], capture_output=True,
+                                text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout)
+
+    def test_delegates_to_capstan_sync_pull_while_holding_the_lock(self):
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(self.logged_calls(), ["capstan-sync --pull lock=held"])
+
+    def test_exits_quietly_when_another_sync_holds_the_lock(self):
+        self.hold_lock()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(result.stdout + result.stderr, "")
+        self.assertEqual(self.logged_calls(), [])
+
+
+@needs_ansible
+class StandaloneSyncScriptTest(SyncScriptFixture):
+    """capstan: false — the script fast-forwards main and reruns link.py itself."""
+
+    KEEL_YML = "defaults:\n  capstan: false\n"
+
+    def setUp(self):
+        super().setUp()
+        self.remote = self.tmp / "remote.git"
+        git(self.tmp, "init", "--quiet", "--bare", "--initial-branch=main",
+            str(self.remote))
+        self.upstream = self.tmp / "upstream"
+        git(self.tmp, "clone", "--quiet", str(self.remote), str(self.upstream))
+        # The stub stands in for link.py and records its arguments.
+        (self.upstream / "link.py").write_text(textwrap.dedent("""\
+            import os, sys
+            with open(os.environ["CALLS_LOG"], "a") as log:
+                print("link.py", *sys.argv[1:], file=log)
+            """))
+        self.commit_upstream("Add link.py")
+        git(self.tmp, "clone", "--quiet", str(self.remote), str(self.checkout))
+        self.new_head = self.commit_upstream("Update instructions",
+                                             ("AGENTS.md", "new"))
+
+    def commit_upstream(self, message, change=None):
+        if change:
+            name, text = change
+            (self.upstream / name).write_text(text)
+        git(self.upstream, "add", "--all")
+        git(self.upstream, "commit", "--quiet", "-m", message)
+        git(self.upstream, "push", "--quiet", "origin", "main")
+        return git(self.upstream, "rev-parse", "HEAD")
+
+    def checkout_head(self):
+        return git(self.checkout, "rev-parse", "HEAD")
+
+    @unittest.skipUnless(SHELLCHECK, "shellcheck not installed")
+    def test_rendered_script_passes_shellcheck(self):
+        result = subprocess.run([SHELLCHECK, str(self.script)], capture_output=True,
+                                text=True)
+        self.assertEqual(result.returncode, 0, msg=result.stdout)
+
+    def test_fast_forwards_clean_main_and_relinks(self):
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(self.checkout_head(), self.new_head)
+        self.assertEqual(self.logged_calls(),
+                         [f"link.py --home {self.home} --tools {ALL_TOOLS}"])
+
+    def test_refuses_a_checkout_with_local_changes(self):
+        before = self.checkout_head()
+        edited = self.checkout / "link.py"
+        edited.write_text(edited.read_text() + "# local work\n")
+        (self.checkout / "notes.txt").write_text("untracked work\n")
+
+        result = self.run_sync()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("local changes", result.stderr)
+        self.assertEqual(self.checkout_head(), before)
+        self.assertTrue(edited.read_text().endswith("# local work\n"))
+        self.assertEqual((self.checkout / "notes.txt").read_text(), "untracked work\n")
+        self.assertEqual(self.logged_calls(), [])
+
+    def test_refuses_a_checkout_on_another_branch(self):
+        git(self.checkout, "switch", "--quiet", "--create", "work")
+        before = self.checkout_head()
+
+        result = self.run_sync()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is on work, not main", result.stderr)
+        self.assertEqual(git(self.checkout, "branch", "--show-current"), "work")
+        self.assertEqual(self.checkout_head(), before)
+        self.assertEqual(self.logged_calls(), [])
+
+    def test_refuses_when_the_branch_changes_during_the_fetch(self):
+        # A git wrapper that switches the checkout to another branch as soon
+        # as the real fetch finishes, as an operator might mid-sync.
+        wrapper_dir = self.tmp / "git-wrapper"
+        wrapper_dir.mkdir()
+        wrapper = wrapper_dir / "git"
+        wrapper.write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            {shutil.which("git")} "$@" || exit
+            if [[ " $* " == *" fetch "* ]]; then
+                {shutil.which("git")} -C {self.checkout} switch --quiet --create work
+            fi
+            """))
+        wrapper.chmod(0o755)
+        before = self.checkout_head()
+
+        result = self.run_sync(path_prefix=wrapper_dir)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is on work, not main", result.stderr)
+        self.assertEqual(git(self.checkout, "rev-parse", "work"), before)
+        self.assertEqual(git(self.checkout, "rev-parse", "main"), before)
+        self.assertEqual(self.logged_calls(), [])
+
+    def test_exits_quietly_when_another_sync_holds_the_lock(self):
+        before = self.checkout_head()
+        self.hold_lock()
+        result = self.run_sync()
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(self.checkout_head(), before)
+        self.assertEqual(self.logged_calls(), [])
+
+
+@needs_ansible
+class LinkToolSelectionTest(unittest.TestCase):
+    def link_args(self, keel_yml):
+        with tempfile.TemporaryDirectory() as tmp:
+            rendered = render(Path(tmp), Path(tmp) / "home", keel_yml)
+            script = rendered["keel-agentfiles-sync.sh"].read_text()
+        return re.search(r"(?m)^readonly LINK_ARGS=\((.*)\)$", script).group(1)
+
+    def test_maple_is_always_linked_and_providers_follow_their_toggles(self):
+        args = self.link_args("defaults:\n  capstan: false\n  codex: false\n"
+                              "  agy: false\n")
+        self.assertRegex(args, r"--tools maple,claude$")
+        self.assertNotIn("--capstan", args)
+
+    def test_no_providers_still_links_maple(self):
+        args = self.link_args("defaults:\n  capstan: false\n  claude: false\n"
+                              "  codex: false\n  agy: false\n")
+        self.assertRegex(args, r"--tools maple$")
+
+
+@needs_ansible
+class RenderedUnitsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        cls.home = Path(tmp.name) / "home"
+        rendered = render(Path(tmp.name), cls.home)
+        cls.service = rendered["keel-agentfiles-sync.service"].read_text()
+        cls.timer = rendered["keel-agentfiles-sync.timer"].read_text()
+
+    def test_timer_runs_hourly_after_boot_with_randomized_delay(self):
+        for setting in ("OnBootSec=15m", "OnUnitActiveSec=1h",
+                        "RandomizedDelaySec=5m", "Persistent=true",
+                        "WantedBy=timers.target"):
+            self.assertRegex(self.timer, r"(?m)^" + re.escape(setting) + r"$")
+
+    def test_service_runs_the_installed_sync_script(self):
+        script = self.home / ".local/libexec/keel-agentfiles-sync"
+        self.assertRegex(self.service, r"(?m)^Type=oneshot$")
+        self.assertRegex(self.service, r"(?m)^ExecStart=" + re.escape(str(script)) + "$")
+
+
+@needs_ansible
+class NodeGuidanceTest(unittest.TestCase):
+    # Every value node.md.j2 may print; none of them is a secret.
+    ALLOWED_VARIABLES = {
+        "keel_node_name", "keel_exec_user", "keel_exec_home",
+        "keel_agentfiles_dest", "keel_agentfiles_branch", "keel_agentfiles_tools",
+        "keel_enable_agentfiles_pull_timer", "keel_enable_capstan",
+        "keel_nix_max_jobs", "keel_nix_cores", "keel_cargo_jobs",
+        "keel_enable_kache", "keel_kache_max_size", "keel_enable_podman",
+        "keel_enable_git_signing",
+    }
+
+    def render_node_md(self, keel_yml=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            extra = fleet_hostvars(keel_yml)
+            template = {
+                "name": "Render node.md",
+                "ansible.builtin.template": {
+                    "src": str(ROLE_DIR / "templates/node.md.j2"),
+                    "dest": f"{tmp}/node.md",
+                },
+            }
+            result = run_playbook(local_play([template]), extra)
+            self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+            return (Path(tmp) / "node.md").read_text()
+
+    def test_records_the_nodes_user_paths_and_settings(self):
+        text = self.render_node_md()
+        self.assertIn("# This execution node: builder-1", text)
+        self.assertIn("Tasks execute as\n  agent, home /home/agent", text)
+        self.assertIn("Checkout root: /home/agent/projects", text)
+        self.assertIn("/home/agent/projects/github.com/w3irdrobot/agentfiles", text)
+        self.assertIn("maple, claude, codex, antigravity", text)
+        self.assertIn("/srv/agent-data", text)
+        self.assertIn("2 derivations at a time with 4\n  cores each", text)
+        self.assertIn("Its local-only store is ~/.cache/kache\n  with a 50GiB budget", text)
+        self.assertIn("through capstan-sync --pull", text)
+
+    def test_knowledge_base_is_disabled(self):
+        self.assertRegex(self.render_node_md(), r"## Knowledge base\n\nDisabled\.")
+
+    def test_follows_disabled_toggles(self):
+        text = self.render_node_md("defaults:\n  kache: false\n  podman: false\n"
+                                   "  agentfiles_pull_timer: false\n")
+        self.assertIn("No Rust compiler cache is configured.", text)
+        self.assertNotIn("Podman", text)
+        self.assertIn("Nothing updates that checkout automatically.", text)
+
+    def test_has_no_workstation_paths(self):
+        text = self.render_node_md()
+        self.assertNotIn("/home/w3irdrobot", text)
+        self.assertNotIn("agent-node", text)
+
+    def test_prints_only_non_secret_variables(self):
+        source = (ROLE_DIR / "templates/node.md.j2").read_text()
+        used = set(re.findall(r"\bkeel_\w+", source))
+        self.assertLessEqual(used, self.ALLOWED_VARIABLES)
+
+
+class TaskContractTest(unittest.TestCase):
+    def test_node_md_never_replaces_operator_edits(self):
+        task = task_named(load_tasks("main.yml"), "Write the node guidance for agents")
+        self.assertIs(task["ansible.builtin.template"]["force"], False)
+
+    def test_existing_checkout_is_never_updated(self):
+        task = task_named(load_tasks("main.yml"), "Clone agentfiles")
+        command = task["ansible.builtin.command"]
+        self.assertEqual(command["argv"][:2], ["git", "clone"])
+        self.assertEqual(command["creates"], "{{ keel_agentfiles_dest }}")
+
+    def test_user_timer_tasks_reach_the_users_systemd_bus(self):
+        enable = task_named(load_tasks("sync_timer.yml"),
+                            "Enable and start keel-agentfiles-sync.timer")
+        disable = task_named(load_tasks("sync_timer_off.yml"),
+                             "Stop and disable keel-agentfiles-sync.timer")
+        with open(ROLE_DIR / "vars/main.yml") as handle:
+            role_vars = yaml.safe_load(handle)
+        self.assertEqual(role_vars["keel_exec_user_systemd_env"], {
+            "XDG_RUNTIME_DIR": "{{ keel_exec_runtime_dir }}",
+            "DBUS_SESSION_BUS_ADDRESS": "unix:path={{ keel_exec_user_bus }}",
+        })
+        self.assertEqual(role_vars["keel_exec_user_bus"], "{{ keel_exec_runtime_dir }}/bus")
+        for task in (enable, disable):
+            self.assertEqual(task["ansible.builtin.systemd_service"]["scope"], "user")
+            self.assertEqual(task["become_user"], "{{ keel_exec_user }}")
+            self.assertEqual(task["environment"], "{{ keel_exec_user_systemd_env }}")
+
+
+@needs_ansible
+class LinkTaskTest(unittest.TestCase):
+    """The role's clone and link.py tasks, run as the current user.
+
+    The tasks run with become removed, against this repository's real link.py
+    and a temporary home.
+    """
+
+    TASK_NAMES = ("Check for an existing agentfiles checkout", "Clone agentfiles",
+                  "Link shared instructions and skills")
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        self.home.mkdir()
+        tasks = load_tasks("main.yml")
+        self.tasks = []
+        for name in self.TASK_NAMES:
+            task = dict(task_named(tasks, name))
+            task.pop("become", None)
+            task.pop("become_user", None)
+            self.tasks.append(task)
+
+    def run_tasks(self, dest, check_mode=False):
+        extra_vars = fleet_hostvars()
+        extra_vars.update(keel_exec_home=str(self.home), keel_agentfiles_dest=str(dest),
+                          keel_agentfiles_repo=str(self.home / "no-such-remote"))
+        result = run_playbook(local_play(self.tasks), extra_vars, check_mode)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        return task_results(result)
+
+    def link_result(self, results):
+        return results["Link shared instructions and skills"]
+
+    def test_first_run_links_and_rerun_reports_no_change(self):
+        first = self.link_result(self.run_tasks(ROOT))
+        self.assertTrue(first["changed"])
+        self.assertTrue((self.home / ".agents/AGENTS.md").is_symlink())
+
+        rerun = self.run_tasks(ROOT)
+        self.assertFalse(self.link_result(rerun)["changed"])
+        self.assertFalse(rerun["Clone agentfiles"]["changed"])
+
+    def test_check_run_reports_links_without_making_them(self):
+        result = self.link_result(self.run_tasks(ROOT, check_mode=True))
+        self.assertTrue(result["changed"])
+        self.assertIn("--dry-run", result["cmd"])
+        self.assertFalse(os.path.lexists(self.home / ".agents/AGENTS.md"))
+
+    def test_check_run_on_a_fresh_node_skips_linking_until_cloned(self):
+        missing = self.home / "projects/agentfiles"
+        results = self.run_tasks(missing, check_mode=True)
+        self.assertTrue(results["Clone agentfiles"]["changed"])
+        self.assertTrue(self.link_result(results)["skipped"])
+        self.assertFalse(missing.exists())
+
+
+@needs_ansible
+class TimerAfterLingerTest(unittest.TestCase):
+    """The timer task waits until the user manager and its units really exist.
+
+    The enable task keeps the `when` the role ships; the linger, unit, and bus
+    tasks are stubbed to report each scenario's outcome.
+    """
+
+    # (label, check mode, linger changed, units changed, bus exists, timer task runs)
+    SCENARIOS = [
+        ("fresh node check run", True, True, True, False, False),
+        ("timer newly turned on, check run", True, False, True, True, False),
+        ("configured node check run", True, False, False, True, True),
+        ("fresh node real run", False, True, True, True, True),
+    ]
+
+    def test_timer_start_waits_for_lingering_and_units(self):
+        enable = task_named(load_tasks("sync_timer.yml"),
+                            "Enable and start keel-agentfiles-sync.timer")
+        for label, check_mode, linger, units, bus, runs in self.SCENARIOS:
+            with self.subTest(label):
+                expected = "not (timer is skipped)" if runs else "timer is skipped"
+                tasks = [
+                    self.stub("keel_agentfiles_linger", changed=linger),
+                    self.stub("keel_agentfiles_units", changed=units),
+                    {"name": "Stub bus",
+                     "ansible.builtin.set_fact": {
+                         "keel_agentfiles_user_bus": {"stat": {"exists": bus}}}},
+                    {"name": enable["name"],
+                     "ansible.builtin.debug": {"msg": "timer task ran"},
+                     "register": "timer",
+                     "when": enable["when"]},
+                    {"name": "Expect", "ansible.builtin.assert": {"that": expected}},
+                ]
+                result = run_playbook(local_play(tasks), fleet_hostvars(), check_mode)
+                self.assertEqual(result.returncode, 0,
+                                 msg=result.stdout + result.stderr)
+
+    def stub(self, register, changed):
+        return {"name": f"Stub {register}",
+                "ansible.builtin.debug": {"msg": "stub"},
+                "changed_when": changed,
+                "register": register}
+
+
+if __name__ == "__main__":
+    unittest.main()

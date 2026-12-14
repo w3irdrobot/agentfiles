@@ -1,0 +1,73 @@
+---
+# Lingering starts the user's systemd manager at boot, so the timer runs
+# without anyone logged in.
+- name: Enable lingering for the execution user
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ keel_exec_user }}"]
+    creates: "/var/lib/systemd/linger/{{ keel_exec_user }}"
+  register: keel_agentfiles_linger
+
+- name: Create the pull timer's directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "{{ keel_exec_home }}/.local/libexec"
+    - "{{ keel_exec_home }}/.local/state"
+    - "{{ keel_exec_home }}/.local/state/keel"
+    - "{{ keel_exec_home }}/.config/systemd"
+    - "{{ keel_agentfiles_user_unit_dir }}"
+
+- name: Install keel-agentfiles-sync
+  ansible.builtin.template:
+    src: keel-agentfiles-sync.sh.j2
+    dest: "{{ keel_agentfiles_sync_script }}"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+
+- name: Install the pull timer's user units
+  ansible.builtin.template:
+    src: "{{ item }}.j2"
+    dest: "{{ keel_agentfiles_user_unit_dir }}/{{ item }}"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"
+  loop:
+    - keel-agentfiles-sync.service
+    - keel-agentfiles-sync.timer
+  register: keel_agentfiles_units
+
+# The user manager creates its bus shortly after lingering starts it.
+- name: Wait for the execution user's systemd bus
+  ansible.builtin.wait_for:
+    path: "{{ keel_exec_user_bus }}"
+    timeout: 30
+  when: not ansible_check_mode
+
+- name: Check for the execution user's systemd bus
+  ansible.builtin.stat:
+    path: "{{ keel_exec_user_bus }}"
+  register: keel_agentfiles_user_bus
+
+# In --check the user manager may not be running yet (lingering would only
+# just be enabled) or may not know the units yet; the first real run starts
+# the timer.
+- name: Enable and start keel-agentfiles-sync.timer
+  ansible.builtin.systemd_service:
+    name: keel-agentfiles-sync.timer
+    scope: user
+    enabled: true
+    state: started
+    daemon_reload: "{{ keel_agentfiles_units is changed }}"
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment: "{{ keel_exec_user_systemd_env }}"
+  when: >-
+    not (ansible_check_mode
+         and (keel_agentfiles_linger is changed
+              or keel_agentfiles_units is changed
+              or not keel_agentfiles_user_bus.stat.exists))

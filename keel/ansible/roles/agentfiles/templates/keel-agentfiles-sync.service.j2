@@ -1,0 +1,11 @@
+# Written by Keel's agentfiles role.
+[Unit]
+Description=Update the agentfiles checkout and its links
+
+[Service]
+Type=oneshot
+# The user manager's default PATH lacks ~/.local/bin, where capstan-sync and
+# the Nix-built tools link.
+Environment=PATH={{ keel_exec_home }}/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NIX_REMOTE=daemon
+ExecStart={{ keel_agentfiles_sync_script }}

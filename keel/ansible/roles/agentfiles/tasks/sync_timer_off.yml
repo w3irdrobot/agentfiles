@@ -1,0 +1,22 @@
+---
+- name: Check for an installed pull timer
+  ansible.builtin.stat:
+    path: "{{ keel_agentfiles_user_unit_dir }}/keel-agentfiles-sync.timer"
+  register: keel_agentfiles_timer_unit
+
+- name: Check for the execution user's systemd bus
+  ansible.builtin.stat:
+    path: "{{ keel_exec_user_bus }}"
+  register: keel_agentfiles_user_bus
+
+# The unit files stay; only the schedule stops.
+- name: Stop and disable keel-agentfiles-sync.timer
+  ansible.builtin.systemd_service:
+    name: keel-agentfiles-sync.timer
+    scope: user
+    enabled: false
+    state: stopped
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment: "{{ keel_exec_user_systemd_env }}"
+  when: keel_agentfiles_timer_unit.stat.exists and keel_agentfiles_user_bus.stat.exists
