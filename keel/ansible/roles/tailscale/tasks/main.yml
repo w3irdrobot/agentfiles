@@ -14,9 +14,13 @@
   ansible.builtin.dnf:
     name: tailscale
     state: present
+  register: keel_tailscale_install
 
+# In --check tailscale is not installed, so the service unit does not exist
+# yet; the first real run enables it.
 - name: Enable and start tailscaled
   ansible.builtin.systemd_service:
     name: tailscaled.service
     enabled: true
     state: started
+  when: not (ansible_check_mode and keel_tailscale_install is changed)
