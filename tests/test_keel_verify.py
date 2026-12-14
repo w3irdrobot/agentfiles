@@ -521,6 +521,21 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("missing local_store", result.stdout)
         self.assertIn("missing rustc-wrapper", result.stdout)
 
+    def test_kache_settings_with_suffixed_paths_fail(self):
+        home = self.node_home
+        (home / ".config/kache/config.toml").write_text(
+            f'[cache]\nlocal_store = "{home}/.cache/kache-old"\n'
+        )
+        (home / ".cargo/config.toml").write_text(
+            f'[build]\njobs = 4\nrustc-wrapper = "{home}/.local/bin/kache-old"\n'
+        )
+
+        result = self.keel("verify", "builder-1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] kache:", result.stdout)
+        self.assertIn("missing local_store", result.stdout)
+        self.assertIn("missing rustc-wrapper", result.stdout)
+
     def test_ssh_connection_failure_exits_nonzero(self):
         self.ssh_config["fail_addresses"] = ["100.64.0.10"]
         self.save_ssh_config()

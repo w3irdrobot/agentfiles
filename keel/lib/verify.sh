@@ -401,11 +401,20 @@ trim() {
 	printf '%s' "${text%"$trailing"}"
 }
 
-# Succeeds when an uncommented `key = ...` line in a TOML file contains value.
+# Succeeds when an uncommented `key = "value"` line in a TOML file sets value
+# exactly (a longer value that merely contains it does not count).
 toml_setting_has() {
-	local file="$1" key="$2" value="$3"
+	local file="$1" key="$2" value="$3" line
 	[[ -r "$file" ]] || return 1
-	sed -e 's/#.*//' "$file" | grep -E "^[[:space:]]*${key}[[:space:]]*=" | grep -Fq "$value"
+	while IFS= read -r line || [[ -n "$line" ]]; do
+		line="${line%%#*}"
+		if [[ "$line" =~ ^[[:space:]]*"$key"[[:space:]]*=[[:space:]]*\"([^\"]*)\"[[:space:]]*$ ]]; then
+			if [[ "${BASH_REMATCH[1]}" == "$value" ]]; then
+				return 0
+			fi
+		fi
+	done <"$file"
+	return 1
 }
 
 git_name="$(trim "$git_name")"
