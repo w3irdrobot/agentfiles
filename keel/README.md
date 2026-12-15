@@ -359,8 +359,8 @@ on EC2.
    keel version
    ```
 
-2. Create a trial fleet with `keel init`, add a `keel.yaml` setting `git_name`,
-   `git_email`, `git_signing: true`, and all core tools enabled, then run
+2. Create a trial fleet with `keel init`, accepting the Git name, email, and
+   signing prompts with signing on, enable all core tools in `keel.yaml`, then run
    `keel plan --bootstrap-ssh` and `keel apply`.
 3. Run `keel configure -- --check --diff` over bootstrap SSH and confirm **0
    failed tasks** on the fresh node.

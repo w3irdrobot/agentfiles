@@ -531,7 +531,7 @@ ensure_fleet_config() {
 		esac
 	done
 
-	if ! "$PYTHON" - "$config_path" "$git_name" "$git_email" "$git_signing" <<'PY'; then
+	"$PYTHON" - "$config_path" "$git_name" "$git_email" "$git_signing" <<'PY' || die "couldn't write $config_path"
 import sys
 
 import yaml
@@ -547,8 +547,6 @@ with open(path, "x", encoding="utf-8") as handle:
     yaml.safe_dump({"defaults": defaults}, handle,
                    sort_keys=False, allow_unicode=True)
 PY
-		die "couldn't write $config_path"
-	fi
 	printf 'keel: wrote %s\n' "$config_path"
 }
 
