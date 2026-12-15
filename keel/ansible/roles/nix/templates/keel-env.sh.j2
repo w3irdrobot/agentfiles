@@ -1,0 +1,17 @@
+# Managed by Ansible (keel nix role). Prepend ~/.local/bin to PATH exactly
+# once for login and non-interactive Bash shells, and use the system Nix
+# daemon. Non-Bash login shells keep their PATH.
+if [ -n "${BASH_VERSION:-}" ]; then
+  # Strip every existing ~/.local/bin entry, then put it back in front.
+  # Bash replaces one match per substitution, so loop until none remain.
+  _keel_path=":${PATH:-}:"
+  while [[ $_keel_path == *":$HOME/.local/bin:"* ]]; do
+    _keel_path="${_keel_path/":$HOME/.local/bin:"/:}"
+  done
+  _keel_path="${_keel_path#:}"
+  _keel_path="${_keel_path%:}"
+  PATH="$HOME/.local/bin${_keel_path:+:$_keel_path}"
+  unset _keel_path
+  export PATH
+fi
+export NIX_REMOTE=daemon

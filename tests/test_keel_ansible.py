@@ -54,6 +54,25 @@ class SyntaxCheckTest(unittest.TestCase):
                          msg=result.stdout + result.stderr)
 
 
+class SitePlaybookTest(unittest.TestCase):
+    def test_wires_all_nine_roles_in_order_with_tags_and_toggles(self):
+        plays = load_yaml("site.yml")
+        self.assertEqual(len(plays), 1)
+        roles = plays[0]["roles"]
+        expected_order = [
+            "base", "tailscale", "nix", "runtime", "git",
+            "claude", "codex", "agy", "agentfiles",
+        ]
+        self.assertEqual([entry["role"] for entry in roles], expected_order)
+        for entry in roles:
+            self.assertEqual(entry["tags"], [entry["role"]])
+
+        gated = {entry["role"]: entry.get("when") for entry in roles}
+        self.assertEqual(gated["claude"], "keel_enable_claude | default(true) | bool")
+        self.assertEqual(gated["codex"], "keel_enable_codex | default(true) | bool")
+        self.assertEqual(gated["agy"], "keel_enable_agy | default(true) | bool")
+
+
 class AutomaticConfTest(unittest.TestCase):
     def test_template_pins_dnf5_automatic_behavior(self):
         text = all_text("roles/base/templates/automatic.conf.j2")
@@ -110,6 +129,37 @@ class BtrfsRoleTest(unittest.TestCase):
                                  capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, msg=out.stderr)
         self.assertEqual(out.stdout, "nvme0n1")
+
+
+class LinkTaskFollowTest(unittest.TestCase):
+    """A `state: link` task that sets owner/group must set `follow: false`.
+
+    Otherwise Ansible chowns the link target instead of the symlink; for
+    links into the Nix store that target is a read-only root-owned store
+    path, so a rerun reports changed (or fails) instead of 0 changes.
+    """
+
+    def test_every_link_task_with_owner_sets_follow_false(self):
+        def link_tasks(tasks):
+            for task in tasks:
+                if "block" in task:
+                    yield from link_tasks(task["block"])
+                    continue
+                file_args = task.get("ansible.builtin.file")
+                if (
+                    isinstance(file_args, dict)
+                    and file_args.get("state") == "link"
+                    and ("owner" in file_args or "group" in file_args)
+                ):
+                    yield task["name"], file_args
+
+        found = []
+        for path in sorted(ANSIBLE_DIR.glob("roles/*/tasks/*.yml")):
+            found.extend(link_tasks(load_yaml(path.relative_to(ANSIBLE_DIR))))
+
+        self.assertTrue(found, "expected at least one link task with owner/group")
+        for name, file_args in found:
+            self.assertIs(file_args.get("follow"), False, msg=name)
 
 
 class TailscaleRoleTest(unittest.TestCase):

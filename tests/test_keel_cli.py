@@ -8,6 +8,7 @@ missing from PATH.
 
 import json
 import os
+import platform
 import pty
 import re
 from pathlib import Path
@@ -130,8 +131,19 @@ NODES = {
 }
 
 COMMANDS = (
-    "init", "onboard", "plan", "apply", "configure", "destroy", "output",
-    "ssh", "version",
+    "init", "onboard", "plan", "apply", "configure", "verify", "destroy",
+    "output", "ssh", "version",
+)
+
+# keel refuses to run when any keel-tools binary is missing.
+PINNED_TOOLS = (
+    "tofu",
+    "jq",
+    "age",
+    "age-plugin-yubikey",
+    "bws",
+    "ansible-playbook",
+    "python3",
 )
 
 TEMPLATE_FLEET = ROOT / "keel/templates/aws-fleet"
@@ -157,12 +169,8 @@ class KeelTestCase(unittest.TestCase):
         bin_dir = self.scratch / "bin"
         (self.tools / "bin").mkdir(parents=True)
         bin_dir.mkdir()
-        self.write_stub(self.tools / "bin/tofu", "tofu")
-        self.write_stub(self.tools / "bin/jq", "jq")
-        self.write_stub(self.tools / "bin/age", "age")
-        self.write_stub(self.tools / "bin/age-plugin-yubikey", "age-plugin-yubikey")
-        self.write_stub(self.tools / "bin/bws", "bws")
-        self.write_stub(self.tools / "bin/ansible-playbook", "ansible-playbook")
+        for name in PINNED_TOOLS:
+            self.write_pinned_tool(name)
         self.write_stub(bin_dir / "curl", "curl")
         self.write_stub(bin_dir / "ssh", "ssh")
         self.write_stub(bin_dir / "tailscale", "tailscale")
@@ -191,6 +199,14 @@ class KeelTestCase(unittest.TestCase):
     def write_stub(self, path, name):
         path.write_text(f"#!{sys.executable}\n" + STUBS[name])
         path.chmod(0o755)
+
+    def write_pinned_tool(self, name):
+        """Stub a pinned tool, except python3, which runs the test's own."""
+        path = self.tools / f"bin/{name}"
+        if name == "python3":
+            path.symlink_to(sys.executable)
+        else:
+            self.write_stub(path, name)
 
     def use_real_jq(self):
         jq = self.tools / "bin/jq"
@@ -325,7 +341,7 @@ class ToolsTests(KeelTestCase):
         self.assertIn(f"nix build {ROOT}#keel-tools --out-link {self.tools}", result.stderr)
 
     def test_a_missing_binary_alone_counts_as_missing_tools(self):
-        for name in ("tofu", "jq", "age", "age-plugin-yubikey", "bws", "ansible-playbook"):
+        for name in PINNED_TOOLS:
             with self.subTest(binary=name):
                 (self.tools / f"bin/{name}").unlink()
 
@@ -336,7 +352,7 @@ class ToolsTests(KeelTestCase):
                     f"nix build {ROOT}#keel-tools --out-link {self.tools}",
                     result.stderr,
                 )
-                self.write_stub(self.tools / f"bin/{name}", name)
+                self.write_pinned_tool(name)
 
     def test_version_prints_every_pinned_tools_version(self):
         result = self.keel("version")
@@ -349,6 +365,7 @@ class ToolsTests(KeelTestCase):
             "age-plugin-yubikey-0.0-stub",
             "bws-0.0-stub",
             "ansible-playbook 0.0.0-stub",
+            f"Python {platform.python_version()}",
         ])
 
 

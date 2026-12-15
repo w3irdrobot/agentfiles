@@ -1,0 +1,70 @@
+---
+# Rootless Podman using the @containers Btrfs subvolume mounted at
+# ~/.local/share/containers by the base role.
+
+- name: Install podman and podman-compose
+  ansible.builtin.dnf:
+    name:
+      - podman
+      - podman-compose
+    state: present
+
+- name: Check whether the exec user has a subordinate UID range
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -q
+      - "^{{ keel_exec_user | regex_escape('posix_basic') }}:"
+      - /etc/subuid
+  register: keel_podman_subuid_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Allocate subordinate UIDs for the exec user
+  ansible.builtin.command:
+    argv:
+      - usermod
+      - --add-subuids
+      - 100000-165535
+      - "{{ keel_exec_user }}"
+  register: keel_podman_subuid_alloc
+  when: keel_podman_subuid_check.rc != 0
+
+- name: Check whether the exec user has a subordinate GID range
+  ansible.builtin.command:
+    argv:
+      - grep
+      - -q
+      - "^{{ keel_exec_user | regex_escape('posix_basic') }}:"
+      - /etc/subgid
+  register: keel_podman_subgid_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Allocate subordinate GIDs for the exec user
+  ansible.builtin.command:
+    argv:
+      - usermod
+      - --add-subgids
+      - 100000-165535
+      - "{{ keel_exec_user }}"
+  register: keel_podman_subgid_alloc
+  when: keel_podman_subgid_check.rc != 0
+
+# Run only when subordinate IDs changed; in --check podman may not be installed
+# yet and usermod did not run.
+- name: Migrate rootless Podman storage after subordinate ID changes
+  ansible.builtin.command:
+    argv:
+      - podman
+      - system
+      - migrate
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment:
+    HOME: "/home/{{ keel_exec_user }}"
+  when:
+    - not ansible_check_mode
+    - (keel_podman_subuid_alloc is changed) or (keel_podman_subgid_alloc is changed)

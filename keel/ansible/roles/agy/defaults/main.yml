@@ -1,0 +1,30 @@
+---
+# Fallback for the toggle fleet_config.py writes from keel.yml; it matches its
+# built-in default.
+keel_enable_agy: true
+
+# The pinned Antigravity CLI release, keyed by ansible_architecture.
+#
+# Google publishes no Linux signature or attestation for agy, so a release is
+# trusted by its hashes alone, each from a separate Google source:
+#   sha512         the archive digest in Google's updater manifest,
+#                  https://antigravity-cli-auto-updater-974169037036.us-central1.run.app/manifests/<linux_amd64|linux_arm64>.json
+#   sha256         the matching asset's digest on the GitHub release,
+#                  https://github.com/google-antigravity/antigravity-cli/releases
+#   binary_sha256  the `antigravity` executable inside that archive, which lets
+#                  a rerun confirm the installed binary without downloading.
+# To upgrade, take url and sha512 from the manifests, download the archive,
+# check its size and SHA-256 against the GitHub asset, and hash the extracted
+# executable. Pinned 2026-12-14; the manifests and GitHub agreed for 1.5.30.
+keel_agy_version: "1.5.30"
+keel_agy_releases:
+  x86_64:
+    url: https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-x64/cli_linux_x64.tar.gz
+    sha512: de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868
+    sha256: 716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060
+    binary_sha256: 54665b3dac7445b08a0c2807e6db12de03ff5872e3d3adb59f8a0a8b1ead9c78
+  aarch64:
+    url: https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-arm/cli_linux_arm64.tar.gz
+    sha512: 9d8cd240217558b6bfd78d1128f61972266e2da8461f1c0a099e211042847863c50bc9873232f3927b123901585faa8513375b614cd4318817452b41562f0e83
+    sha256: 7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192
+    binary_sha256: 6c4c301c7aaf7387d9dfd79fdee3a6807b7a65834e99b9652be7162e063c29df

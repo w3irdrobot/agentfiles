@@ -1,0 +1,87 @@
+---
+- name: Configure Kache local compiler cache
+  when: keel_enable_kache | bool
+  block:
+    # Skipped in --check: nix, the synced flake, and keel-nix-build-link may
+    # not exist yet on a fresh node, and nix build mutates the out-link.
+    - name: Build keel-kache via Nix
+      ansible.builtin.command:
+        argv:
+          - /usr/local/libexec/keel-nix-build-link
+          - "/home/{{ keel_exec_user }}/.local/state/keel/flake"
+          - keel-kache
+          - "/home/{{ keel_exec_user }}/.local/state/keel/kache"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment:
+        HOME: "/home/{{ keel_exec_user }}"
+        NIX_REMOTE: daemon
+      register: keel_kache_build
+      changed_when: "'CHANGED' in (keel_kache_build.stdout_lines | default([]))"
+      when: not ansible_check_mode
+
+    - name: Check whether the keel-kache out-link is built
+      ansible.builtin.stat:
+        path: "/home/{{ keel_exec_user }}/.local/state/keel/kache/bin/kache"
+      register: keel_kache_binary
+
+    # follow: false so Ansible updates ownership on the symlink itself rather
+    # than attempting to chown the read-only Nix store target.
+    - name: Symlink kache into ~/.local/bin
+      ansible.builtin.file:
+        src: "/home/{{ keel_exec_user }}/.local/state/keel/kache/bin/kache"
+        dest: "/home/{{ keel_exec_user }}/.local/bin/kache"
+        state: link
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        follow: false
+        force: true
+      when: not ansible_check_mode or keel_kache_binary.stat.exists
+
+    # Manage ~/.cache and ~/.config before their children so Ansible never
+    # creates either parent directory owned by root.
+    - name: Ensure Kache parent directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+      loop:
+        - "/home/{{ keel_exec_user }}/.cache"
+        - "/home/{{ keel_exec_user }}/.config"
+
+    - name: Ensure Kache cache and config directories exist
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0700"
+      loop:
+        - "/home/{{ keel_exec_user }}/.cache/kache"
+        - "/home/{{ keel_exec_user }}/.config/kache"
+
+    - name: Render ~/.config/kache/config.toml
+      ansible.builtin.template:
+        src: kache-config.toml.j2
+        dest: "/home/{{ keel_exec_user }}/.config/kache/config.toml"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0600"
+
+- name: Ensure ~/.cargo exists
+  ansible.builtin.file:
+    path: "/home/{{ keel_exec_user }}/.cargo"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+
+- name: Render ~/.cargo/config.toml
+  ansible.builtin.template:
+    src: cargo-config.toml.j2
+    dest: "/home/{{ keel_exec_user }}/.cargo/config.toml"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"

@@ -1,0 +1,80 @@
+#!/usr/bin/env bash
+# Hourly agentfiles update, run by keel-agentfiles-sync.timer. Written by
+# Keel's agentfiles role; the next `keel configure` replaces local edits.
+#
+# It updates shared instructions, skills, and links only. Provider CLIs and
+# runtime tools stay at the versions `keel configure` pinned.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+readonly LOCK_FILE={{ keel_agentfiles_sync_lock | quote }}
+{% if keel_enable_capstan | bool %}
+readonly CAPSTAN_SYNC={{ (keel_exec_home ~ '/.local/bin/capstan-sync') | quote }}
+{% else %}
+readonly CHECKOUT={{ keel_agentfiles_dest | quote }}
+readonly BRANCH={{ keel_agentfiles_branch | quote }}
+# link.py takes the comma-separated tool list as one argument.
+# shellcheck disable=SC2054
+readonly LINK_ARGS=({{ keel_agentfiles_link_args | map('quote') | join(' ') }})
+
+die() {
+	printf 'keel-agentfiles-sync: %s\n' "$1" >&2
+	exit 1
+}
+
+# Refuse rather than touch a checkout someone is working in: nothing here
+# may discard or move local work.
+check_clean_branch() {
+	local branch status
+	branch="$(git -C "$CHECKOUT" symbolic-ref --quiet --short HEAD)" ||
+		die "$CHECKOUT has a detached HEAD, not $BRANCH; not pulling"
+	if [[ "$branch" != "$BRANCH" ]]; then
+		die "$CHECKOUT is on $branch, not $BRANCH; not pulling"
+	fi
+	status="$(git -C "$CHECKOUT" status --porcelain --untracked-files=all)"
+	if [[ -n "$status" ]]; then
+		die "$CHECKOUT has local changes; not pulling over them"
+	fi
+}
+
+fast_forward() {
+	# By full ref name, so a local branch or tag named origin/main can't
+	# stand in for the fetched one.
+	local remote_ref="refs/remotes/origin/$BRANCH"
+	git -C "$CHECKOUT" fetch --quiet origin "+refs/heads/$BRANCH:$remote_ref"
+	# Again, right before touching the checkout: someone may have switched
+	# branches or started editing while the fetch ran.
+	check_clean_branch
+	# Ignored files are local work too; refuse rather than overwrite them.
+	git -C "$CHECKOUT" merge --ff-only --no-overwrite-ignore --quiet "$remote_ref"
+}
+
+relink() {
+	cd "$CHECKOUT"
+	python3 ./link.py "${LINK_ARGS[@]}"
+}
+{% endif %}
+
+main() {
+	mkdir -p "$(dirname "$LOCK_FILE")"
+	local lock_fd
+	exec {lock_fd}>"$LOCK_FILE"
+	if ! flock --nonblock "$lock_fd"; then
+		# Another sync holds the lock and will leave the checkout current.
+		exit 0
+	fi
+{% if keel_enable_capstan | bool %}
+	# capstan-sync inherits the lock, so it is held until capstan-sync exits.
+	exec "$CAPSTAN_SYNC" --pull
+{% else %}
+	export GIT_TERMINAL_PROMPT=0
+	check_clean_branch
+	fast_forward
+	relink
+{% endif %}
+}
+
+main "$@"

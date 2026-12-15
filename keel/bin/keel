@@ -24,6 +24,7 @@ AGE="$TOOLS/bin/age"
 AGE_PLUGIN_YUBIKEY="$TOOLS/bin/age-plugin-yubikey"
 BWS="$TOOLS/bin/bws"
 ANSIBLE_PLAYBOOK="$TOOLS/bin/ansible-playbook"
+PYTHON="$TOOLS/bin/python3"
 IP_URL="${KEEL_IP_URL:-https://checkip.amazonaws.com}"
 
 # Filled in by parse_args.
@@ -89,6 +90,12 @@ Commands:
                                       interactively and verifying root SSH
                                       over the tailnet. --bootstrap forces
                                       public_ip for this run.
+  verify [--fleet <dir>] [--bootstrap] [node]
+                                      Run read-only SSH checks for every
+                                      provisioned component enabled on each
+                                      node, then print the manual login
+                                      checklist without failing on pending
+                                      logins. --bootstrap forces public_ip.
   destroy [--fleet <dir>] [--yes] [-- <tofu args>]
                                       Run tofu destroy.
   output [--fleet <dir>] [-- <tofu args>]
@@ -148,6 +155,7 @@ Examples:
   keel plan --bootstrap-ssh
   keel apply
   keel configure
+  keel verify
   keel ssh personal-1
   keel ssh personal-1 --user root
   keel destroy --yes
@@ -180,7 +188,7 @@ agentfiles_root() {
 }
 
 require_tools() {
-	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" && -x "$ANSIBLE_PLAYBOOK" ]]; then
+	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" && -x "$ANSIBLE_PLAYBOOK" && -x "$PYTHON" ]]; then
 		# age finds the age-plugin-yubikey binary by searching PATH, so the
 		# pinned plugin has to come first once the tools are verified.
 		export PATH="$TOOLS/bin:$PATH"
@@ -232,7 +240,7 @@ parse_args() {
 			shift
 			;;
 		--bootstrap)
-			require_option_for "$command" "$1" ssh configure
+			require_option_for "$command" "$1" ssh configure verify
 			use_bootstrap=true
 			;;
 		--name)
@@ -343,7 +351,7 @@ require_value() {
 
 set_positional() {
 	local command="$1" argument="$2"
-	if [[ ("$command" == "ssh" || "$command" == "configure") && -z "$node" ]]; then
+	if [[ ("$command" == "ssh" || "$command" == "configure" || "$command" == "verify") && -z "$node" ]]; then
 		node="$argument"
 	else
 		usage_error "unexpected argument for keel $command: $argument"
@@ -892,6 +900,7 @@ print_versions() {
 	"$AGE_PLUGIN_YUBIKEY" --version
 	"$BWS" --version
 	"$ANSIBLE_PLAYBOOK" --version
+	"$PYTHON" --version
 }
 
 run_onboard() {
@@ -916,7 +925,7 @@ main() {
 		usage
 		return
 		;;
-	init | onboard | plan | apply | destroy | output | ssh | configure | version) ;;
+	init | onboard | plan | apply | destroy | output | ssh | configure | verify | version) ;;
 	*)
 		usage_error "unknown command: $command"
 		;;
@@ -932,6 +941,7 @@ main() {
 	version) print_versions "$@" ;;
 	ssh) ssh_to_node "$@" ;;
 	configure) configure_fleet "$@" ;;
+	verify) verify_fleet "$@" ;;
 	init) init_fleet "$@" ;;
 	onboard) run_onboard "$@" ;;
 	*) run_tofu "$command" "$@" ;;
@@ -944,5 +954,7 @@ source "$(agentfiles_root)/keel/lib/secrets.sh"
 source "$(agentfiles_root)/keel/lib/tailscale.sh"
 # shellcheck source=keel/lib/configure.sh
 source "$(agentfiles_root)/keel/lib/configure.sh"
+# shellcheck source=keel/lib/verify.sh
+source "$(agentfiles_root)/keel/lib/verify.sh"
 
 main "$@"

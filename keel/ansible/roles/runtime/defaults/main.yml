@@ -1,0 +1,17 @@
+---
+# Variables passed by `keel configure` in the generated inventory.
+# keel_exec_user: unprivileged user that owns the runtime tools and configs.
+
+# Fallbacks for the settings fleet_config.py writes from keel.yml; they match
+# its built-in defaults.
+keel_enable_podman: true
+keel_enable_kache: true
+keel_kache_max_size: "50GiB"
+keel_cargo_jobs: 4
+
+keel_node_tools_binaries:
+  - rg
+  - just
+  - shellcheck
+  - shfmt
+  - jq

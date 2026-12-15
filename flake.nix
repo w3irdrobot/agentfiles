@@ -13,12 +13,13 @@
       ];
       forEachSystem = f: nixpkgs.lib.genAttrs systems (system: f (pkgsFor system));
 
-      # bws carries Bitwarden's unfree license; allow just it through.
+      # bws and claude-code carry unfree licenses; allow just those through.
       pkgsFor =
         system:
         import nixpkgs {
           inherit system;
-          config.allowUnfreePredicate = pkg: nixpkgs.lib.getName pkg == "bws";
+          config.allowUnfreePredicate =
+            pkg: builtins.elem (nixpkgs.lib.getName pkg) [ "bws" "claude-code" ];
         };
 
       # Use upstream's patched release until nixpkgs ships the fix for CVE-2026-145650.
@@ -91,6 +92,23 @@
             pkgs.age-plugin-yubikey
             pkgs.bws
             pkgs.ansible
+            (pkgs.python3.withPackages (python: [ python.pyyaml ]))
+          ];
+        };
+
+      # Built on configured nodes by the nix/runtime/agent roles. Each role
+      # gives its package a separate out-link so a node only downloads the
+      # tools it enables.
+      keelNodeTools =
+        pkgs:
+        pkgs.buildEnv {
+          name = "keel-node-tools";
+          paths = [
+            pkgs.ripgrep
+            pkgs.just
+            pkgs.shellcheck
+            pkgs.shfmt
+            pkgs.jq
           ];
         };
     in
@@ -98,6 +116,10 @@
       packages = forEachSystem (pkgs: {
         capstan-tools = capstanTools pkgs;
         keel-tools = keelTools pkgs;
+        keel-node-tools = keelNodeTools pkgs;
+        keel-kache = pkgs.kache;
+        keel-claude-code = pkgs.claude-code;
+        keel-codex = pkgs.codex;
         default = capstanTools pkgs;
       });
 

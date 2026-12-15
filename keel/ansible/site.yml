@@ -7,3 +7,20 @@
       tags: [base]
     - role: tailscale
       tags: [tailscale]
+    - role: nix
+      tags: [nix]
+    - role: runtime
+      tags: [runtime]
+    - role: git
+      tags: [git]
+    - role: claude
+      when: keel_enable_claude | default(true) | bool
+      tags: [claude]
+    - role: codex
+      when: keel_enable_codex | default(true) | bool
+      tags: [codex]
+    - role: agy
+      when: keel_enable_agy | default(true) | bool
+      tags: [agy]
+    - role: agentfiles
+      tags: [agentfiles]

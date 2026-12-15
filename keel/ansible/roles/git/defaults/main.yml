@@ -1,0 +1,9 @@
+---
+# Variables passed by `keel configure` in the generated inventory.
+# keel_node_name: hostname of the node (used in the signing key comment).
+# keel_exec_user: unprivileged user that owns the Git config and signing key.
+
+keel_git_name: ""
+keel_git_email: ""
+keel_enable_git_signing: false
+keel_git_signing_key_path: "/home/{{ keel_exec_user }}/.ssh/id_ed25519_signing"

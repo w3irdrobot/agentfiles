@@ -2,7 +2,7 @@
 
 Keel is the CLI and infrastructure tooling I use to stand up a coding node and
 put the same tools on it every time: create the machine with OpenTofu, configure
-it with Ansible, and tell me what's left to log into. It replaces the eight
+it with Ansible, and tell me what's left to log into. It replaces the nine
 agent-driven node skills, which describe the work in prose and leave an agent to
 improvise commands on each run.
 
@@ -10,10 +10,11 @@ Status: accepted direction, rebuilding in small features proven live starting
 with AWS. `keel-aws` ran live on 2026-12-11. `keel-ux` and `keel-secrets` are
 done after their combined live AWS, YubiKey, and Bitwarden trial, and
 `keel-secrets-ux` (PR #31, merge `89e739c`) is done after its re-trial.
-`keel-base` is built and awaits its post-merge live trial. Decisions D-001–D-029
-are in the [decision log](decisions.md). D-030–D-041 live in the
-`keel-secrets` and `keel-secrets-ux` Anytype features; D-042–D-048 live in
-`keel-base`.
+`keel-base` (PR #32) passed its live trial on 2026-12-14, followed by
+`keel-checkmode` (PR #33). `keel-tooling` is built and awaits its post-merge
+live trial (D-060). Decisions D-001–D-029 are in the [decision log](decisions.md).
+D-030–D-041 live in the `keel-secrets` and `keel-secrets-ux` Anytype features;
+D-042–D-052 live in `keel-base`; D-053–D-060 live in `keel-tooling`.
 
 ## The problem
 
@@ -53,6 +54,7 @@ fleets/
     outputs.tf         # the nodes map `keel ssh` and `keel configure` read
     versions.tf
     terraform.tfvars   # fleet_name, aws_region, instance_type
+    keel.yml           # optional non-secret Ansible defaults and per-node overrides (D-055)
     keys/
       root/alex.pub    # keys allowed in as root
       agent/alex.pub   # keys allowed in as the agent user
@@ -64,7 +66,10 @@ fleets/
 There is no custom YAML schema or compiler in front of OpenTofu: OpenTofu's own
 `.tf` files are the source of truth for non-secret machine specs (region,
 instance type, disk sizes, execution username), and the `keys/` folders are the
-source of truth for who can log in.
+source of truth for who can log in. Non-secret Ansible-only toggles and settings
+(Git identity, SSH signing, Nix/Cargo/Kache tuning, optional roles) live in an
+optional `keel.yml` beside the `.tf` files so toggling a tool never touches
+encrypted OpenTofu state (D-055).
 
 Fleet commands work on the current directory unless `--fleet <dir>` points them
 elsewhere ([D-023](decisions.md#d-023--commands-work-on-the-current-directory)).
@@ -74,16 +79,13 @@ mkdir -p ~/projects/fleets/personal && cd ~/projects/fleets/personal
 keel init
 keel plan --bootstrap-ssh
 keel apply
-keel configure                     # base + Tailscale; prints the close-port reminder
+keel configure                     # base, tailscale, nix, runtime, git, agents, agentfiles
 keel plan && keel apply            # close bootstrap port 22
+keel verify                        # check provisioned state + print manual login checklist
 keel ssh personal-1                # agent over Tailscale
 keel ssh personal-1 --user root    # root over Tailscale
 keel destroy --yes
 ```
-
-`keel configure [node]` is now part of the stand-up flow above. Step 5 adds
-`keel verify [node]` to check versions and services and print the manual login
-checklist.
 
 ## Boundaries and trust
 
@@ -115,11 +117,11 @@ QA and the Final Reviewer hold the build to this section
     public inbound traffic by default; bootstrap SSH opens port 22 only to my
     single current IP (`/32`) when explicitly requested, and closes again once
     Tailscale is up.
-  - Leaking `TF_ENCRYPTION` or `BWS_ACCESS_TOKEN` into `ansible-playbook`, its
-    temporary inventory, SSH commands, or debug traces. `keel configure` unsets
-    both after the single state read, writes the inventory as `inventory.json`
-    (`0600`) inside a private `0700` temporary directory, and removes it on
-    exit.
+  - Leaking `TF_ENCRYPTION` or `BWS_ACCESS_TOKEN` into `ansible-playbook`,
+    `fleet_config.py`, its temporary inventory, SSH commands, or debug traces.
+    Both `keel configure` and `keel verify` unset those variables after the
+    single state read; `keel configure` writes `inventory.json` (`0600`) inside
+    a private `0700` temporary directory and removes it on exit.
   - Formatting the wrong disk. The `base` role matches `data_volume_id` against
     the AWS Nitro serial, uses `data_device_name` only when the volume ID is
     empty, refuses the root disk and partitioned or non-Btrfs devices, and
@@ -131,22 +133,25 @@ QA and the Final Reviewer hold the build to this section
   (`ssh-add -L`) or from files I name, and never touches private keys. Anyone
   with a `.pub` file in a fleet's `keys/` folders gets in; the fleet repository
   being private and trusted is what controls that list.
-- **Outside the current build:** Tooling roles (`nix`, `runtime`, `git`,
-  agent CLIs, `paseo`, `agentfiles`) and `keel verify` in step 5; Proxmox,
-  adopting existing machines, and removing the old node skills in step 6;
-  in-place plaintext state migration (D-032 in Anytype); and MCP servers
+- **Outside the current build:** Step 5b (`keel-daemons` / `keel-extras`) adds
+  `paseo`, `maple-agent`, and opt-in Virtual Desktop/CUA (D-053); step 6 adds
+  Proxmox, adopting existing machines, and removing the nine old prose node
+  skills, `node-contract.md`, and `SETUP.md` (D-059); in-place plaintext state
+  migration (D-032 in Anytype); and MCP servers
   ([D-014](decisions.md#d-014--mcp-servers-are-out-of-scope)). `keel configure`
   does not run `tofu plan` or `apply`, manage Tailscale auth keys, ACLs, exit
-  nodes, or Tailscale SSH, or mutate OpenTofu state.
+  nodes, or Tailscale SSH, mutate OpenTofu state, or perform interactive
+  provider/GitHub logins (D-056).
 
 ## Current behavior
 
 The node skills Keel will eventually replace are `setup-execution-node`,
 `provision-execution-node`, `configure-node-runtime`, `configure-node-git`,
-`install-codex`, `install-claude-code`, `install-maple-agent`, and
-`deploy-agent-config`, plus the shared
+`install-codex`, `install-claude-code`, `install-maple-agent`,
+`install-antigravity`, and `deploy-agent-config`, plus the shared
 [node contract](../../../skills/provision-execution-node/references/node-contract.md)
-and `SETUP.md`. They have no tooling behind them except `link.py`.
+and `SETUP.md` (kept intact until step 6 per D-059). They have no tooling behind
+them except `link.py`.
 
 Two things in them are out of date. The contract makes a LUKS-encrypted Btrfs
 root the target for new nodes, which can't come from a cloud image and needs
@@ -193,14 +198,22 @@ Steps 2 and 3 shared a post-merge trial under D-034.
    ([D-004](decisions.md#d-004--local-opentofu-state-encrypted-and-committed),
    [D-006](decisions.md#d-006--a-yubikey-encrypted-bitwarden-token-per-fleet-per-machine)).
    The `keel-secrets-ux` re-trial passed after PR #31 (`89e739c`).
-4. **`keel-base` (built, awaiting its post-merge live trial):**
-   `keel configure`, pinned Ansible `base` and `tailscale` roles, Btrfs data
-   volume setup, automatic OS updates without reboot, interactive Tailscale
-   login, Tailscale-aware `keel ssh`, and closing the bootstrap port 22 rule.
-5. **Runtime, Git, agent tools, Paseo, and agentfiles:** Small features adding
-   Ansible roles and `keel verify` against the live node.
+4. **`keel-base` and `keel-checkmode` (done):** `keel configure`, pinned
+   Ansible `base` and `tailscale` roles, Btrfs data volume setup, automatic OS
+   updates without reboot, interactive Tailscale login, Tailscale-aware
+   `keel ssh`, closing the bootstrap port 22 rule, and check-mode service
+   guards (D-042–D-052). Live trial passed 2026-12-14.
+5. **Step 5a — `keel-tooling` (built, awaiting its post-merge live trial):**
+   Optional `keel.yml` fleet config (`fleet_config.py`, D-055), `nix`,
+   `runtime` (dev CLIs, rootless Podman, optional Kache), `git` (identity, `gh`
+   credential helper, optional node-local SSH signing, D-056), `claude`,
+   `codex`, `agy` (D-054), `agentfiles` (with optional hourly pull timer,
+   D-057), and `keel verify` (D-058, D-060).
+   **Step 5b — `keel-daemons` / `keel-extras` (next):** `paseo` (via pinned
+   `github:getpaseo/paseo` Nix flake input), `maple-agent`, and opt-in Virtual
+   Desktop/CUA (D-053).
 6. **Proxmox, adopt, and cleanup:** Add the Proxmox module and adopt flow, then
-   delete the eight old node skills, node contract, and `SETUP.md`.
+   delete the nine old prose node skills, node contract, and `SETUP.md` (D-059).
 
 ### Two repositories and pinned tools
 
@@ -216,8 +229,12 @@ or split later without changing the CLI.
 
 Keel's workstation dependencies live in `flake.nix` under `keel-tools`, parallel
 to `capstan-tools`, built into `~/.local/state/keel/tools`. `keel-tools` pins
-`tofu`, `jq`, `age`, `age-plugin-yubikey`, `bws`, and `ansible`; `keel version`
-prints all six. CI's unit test suite runs on system Python without Nix.
+`tofu`, `jq`, `age`, `age-plugin-yubikey`, `bws`, `ansible`, and `python3` with
+`pyyaml` (D-054); `keel version` prints all seven. On configured nodes,
+`flake.nix` also exposes `keel-node-tools`, `keel-kache`, `keel-claude-code`,
+and `keel-codex`, allowing `"bws"` and `"claude-code"` in `allowUnfreePredicate`
+(amending D-035 per D-054). CI's unit test suite runs on system Python without
+Nix.
 
 ### The `keel` CLI
 
@@ -231,7 +248,7 @@ Anything after `--` goes to `tofu`, `ssh`, or `ansible-playbook` unchanged.
 
 - `keel --help` / `keel help` / `keel <command> --help` — usage, without
   needing the tools built.
-- `keel version` — print the six pinned tool versions.
+- `keel version` — print the seven pinned tool versions.
 - `keel init [options] [-- ...]` — scaffold a fleet if the directory has no
   `.tf` files or state, then run `tofu init`. Existing state requires
   onboarding.
@@ -244,17 +261,28 @@ Anything after `--` goes to `tofu`, `ssh`, or `ansible-playbook` unchanged.
   ([D-027](decisions.md#d-027--apply-runs-only-a-saved-plan)). A saved plan
   applies without a prompt, so `keel plan` is where I review the change.
 - `keel configure [--fleet <dir>] [--bootstrap] [node] [-- <ansible-playbook args>]`
-  — unlock state once, build a private temporary JSON inventory from
-  `tofu output -json nodes`, and run `keel/ansible/site.yml` against every node
-  or just `[node]`. The `base` and `tailscale` roles set the hostname, Btrfs
-  data mounts, DNF5 automatic updates without reboot, and `tailscaled`. A first
-  run joins Tailscale interactively, verifies root SSH over the tailnet, and
-  prints the `keel plan && keel apply` reminder. `--bootstrap` forces
-  `public_ip`. `--check` or `-C` (including bundles like `-CD`),
-  `--syntax-check`, `--list-hosts`, `--list-tasks`, and `--list-tags` stop
-  after the playbook so a dry run skips the Tailscale join and SSH checks. Join polling
-  uses `KEEL_TAILSCALE_JOIN_TIMEOUT` (default `30` seconds) and
+  — unlock state once, merge optional `<fleet>/keel.yml` via
+  `keel/lib/fleet_config.py` (D-055), build a private temporary JSON inventory
+  from `tofu output -json nodes`, and run `keel/ansible/site.yml` against every
+  node or just `[node]`. `site.yml` runs `base`, `tailscale`, `nix`, `runtime`,
+  `git`, `claude`, `codex`, `agy`, and `agentfiles` in order (each tagged with
+  its role name). A first run joins Tailscale interactively, verifies root SSH
+  over the tailnet, and prints the `keel plan && keel apply` reminder.
+  `--bootstrap` forces `public_ip`. `--check` or `-C` (including bundles like
+  `-CD`), `--syntax-check`, `--list-hosts`, `--list-tasks`, and `--list-tags`
+  stop after the playbook so a dry run skips the Tailscale join and SSH checks.
+  Join polling uses `KEEL_TAILSCALE_JOIN_TIMEOUT` (default `30` seconds) and
   `KEEL_TAILSCALE_JOIN_INTERVAL` (default `2`).
+- `keel verify [--fleet <dir>] [--bootstrap] [node]` — unlock state once, unset
+  `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`, merge `<fleet>/keel.yml` via
+  `fleet_config.py`, and run read-only SSH probes (`root` for mounts,
+  `dnf5-automatic.timer`, `nix-daemon`, reboot note, and Tailscale status;
+  `exec_user` for `node-tools`, enabled `podman`/`kache`, `git`/`gh`/signing,
+  enabled `claude`/`codex`/`agy`, and `agentfiles`/pull timer). Exits non-zero
+  on any failed provisioned check or SSH error, reports reboot status as
+  `[note]` without failing (D-011), and prints a manual login checklist
+  (including `~/.ssh/id_ed25519_signing.pub` when `git_signing: true`) without
+  failing on pending logins (D-058).
 - `keel destroy [--yes] [-- ...]` — run `tofu destroy`; `--yes` (`-y`) adds
   `-auto-approve`.
 - `keel output [-- ...]` — run `tofu output`.
@@ -282,8 +310,8 @@ With neither, the variable stays unset and port 22 stays closed. These flags
 belong to `plan` only, because the saved plan carries the value into `apply`.
 
 As Keel grows, `keel/bin/keel` stays the single user-facing binary and
-dispatches subcommands to focused helper scripts under `keel/` (`configure`
-and, later, `verify`).
+dispatches subcommands to focused helper libraries under `keel/lib/`
+(`secrets.sh`, `tailscale.sh`, `configure.sh`, `verify.sh`, `fleet_config.py`).
 
 ### Writing a new fleet with `keel init`
 
@@ -371,18 +399,52 @@ serial. Fleets scaffolded before `keel-base` need
 `outputs.tf`; the role uses `data_device_name` only when the volume ID is empty
 and fails if a set ID doesn't match.
 
-### Later features (steps 5–6)
+### Core coding-node roles (`keel-tooling`, step 5a)
 
-The remaining features build on `keel-base`:
+After `base` and `tailscale`, `keel/ansible/site.yml` configures the rest of
+the core coding node using defaults and per-node overrides from optional
+`<fleet>/keel.yml` (D-054–D-057):
 
-- **Tooling roles (`nix`, `runtime`, `git`, agent CLIs, `paseo`, `agentfiles`):**
-  Nix where reasonable with verified vendor installs where needed
-  ([D-013](decisions.md#d-013--tools-come-from-nix-where-reasonable)), full
-  `agentfiles` install with optional pull timer
-  ([D-012](decisions.md#d-012--agentfiles-is-installed-with-an-optional-pull-timer)),
-  and `keel verify` for the manual login checklist.
-- **Proxmox and adopt:** Add the Proxmox OpenTofu module and adopt flow for
-  existing machines, then retire the eight old node skills and `SETUP.md`.
+- **`nix`:** Installs Fedora's `nix` and `nix-daemon`, renders `/etc/nix/nix.conf`
+  (flakes, sandbox, `exec_user` allowed but untrusted, job/core/GC limits),
+  installs `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs
+  `flake.nix` + `flake.lock` to `~/.local/state/keel/flake/`, and installs
+  `/usr/local/libexec/keel-nix-build-link` for idempotent per-role out-links.
+- **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
+  `jq`) into `~/.local/state/keel/node-tools` and links them into `~/.local/bin`;
+  installs rootless `podman` + `podman-compose` with subuid/subgid ranges when
+  `podman: true`; builds `keel-kache` into `~/.local/state/keel/kache` and
+  renders `~/.config/kache/config.toml` + `~/.cargo/config.toml` when
+  `kache: true` (always writing Cargo `jobs`).
+- **`git`:** Installs `git` and `gh`, sets global `user.name`/`user.email` when
+  configured, includes the `gh` HTTPS credential helper without logging in, and
+  when `git_signing: true` generates a node-local `~/.ssh/id_ed25519_signing`
+  key (`0600`, never overwritten) with SSH signing and `allowed_signers` (D-056).
+- **`claude`, `codex`, `agy`:** Opt-in via `keel_enable_*`. `claude` and `codex`
+  build `keel-claude-code` and `keel-codex` from the synced flake (linking every
+  binary in `codex`'s `bin/`, including `codex-code-mode-host` and
+  `logs_client`). `agy` downloads a pinned, SHA-512 + SHA-256 verified release
+  into `~/.local/share/agy/versions/<version>/agy` with a wrapper at
+  `~/.local/bin/agy` setting `AGY_CLI_DISABLE_AUTO_UPDATE=true` (D-054).
+- **`agentfiles`:** Clones `agentfiles` on `main` only if absent, runs
+  `link.py` for enabled providers (plus `--capstan` when enabled), renders
+  `~/.config/agent-config/node.md` once (`force: false`), and when
+  `agentfiles_pull_timer: true` enables user lingering and installs an hourly
+  `keel-agentfiles-sync.timer` (amending D-012 per D-057). Its sync script uses
+  a non-blocking `flock` on `~/.local/state/keel/agentfiles-sync.lock` to
+  serialize overlapping timer runs (`capstan-sync` itself does not take that
+  lock, so manual `capstan-sync --pull --all-hosts` runs are not coordinated by
+  it).
+
+### Later features (steps 5b–6)
+
+- **Step 5b (`keel-daemons` / `keel-extras`, D-053):** Add `paseo` (via pinned
+  `github:getpaseo/paseo` Nix flake input and user service), `maple-agent`
+  (Minisign-verified AppRun bundle and user service), and opt-in Virtual
+  Desktop and CUA Driver.
+- **Step 6 (Proxmox, adopt, and cleanup, D-059):** Add the Proxmox OpenTofu
+  module and adopt flow for existing machines, then retire the nine old prose
+  node skills, `node-contract.md`, and `SETUP.md`.
 
 ## Tradeoffs
 
@@ -424,8 +486,9 @@ None block the next feature. These remain:
 - **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
   fleet contract test match HCL with regular expressions. Harmless refactors can break them.
   Revisit if they start getting in the way.
-- **Paseo, `agy`, Maple, and Kache S3 details:** Install paths, service setup,
-  and instance-profile support. Blocks those later Ansible role features.
+- **Paseo, Maple, Virtual Desktop/CUA, and Kache S3 details:** Install paths,
+  user service setup, and instance-profile support. Blocks step 5b
+  (`keel-daemons` / `keel-extras`, D-053).
 - **Proxmox provider & macOS adopt:** Provider choice and non-Fedora adoption.
   Blocks the Proxmox/adopt feature.
 

@@ -66,6 +66,23 @@ with open(scratch / "calls.jsonl", "a") as log:
     log.write(json.dumps(call) + "\\n")
 """
 
+
+def python_wrapper(real_python):
+    """Run the real helper while recording whether secrets reached it."""
+    return textwrap.dedent(f"""\
+        #!{real_python}
+        import json, os, sys
+        from pathlib import Path
+        scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
+        call = {{"command": "python3", "args": sys.argv[1:],
+                "has_encryption": "TF_ENCRYPTION" in os.environ,
+                "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ}}
+        with open(scratch / "calls.jsonl", "a") as log:
+            log.write(json.dumps(call) + "\\n")
+        os.execv({str(real_python)!r}, [{str(real_python)!r}, *sys.argv[1:]])
+        """)
+
+
 STUBS = {
     "tofu": RECORD_CALL + textwrap.dedent("""\
         if sys.argv[1:] == ["version"]:
@@ -171,6 +188,8 @@ class ConfigureTestCase(unittest.TestCase):
                      "ansible-playbook"):
             self.write_stub(self.tools / f"bin/{name}", name)
         (self.tools / "bin/jq").symlink_to(REAL_JQ)
+        (self.tools / "bin/python3").write_text(python_wrapper(sys.executable))
+        (self.tools / "bin/python3").chmod(0o755)
         self.write_stub(self.bin_dir / "ssh", "ssh")
         self.write_stub(self.bin_dir / "tailscale", "tailscale")
         (self.scratch / "main.tf").write_text("# existing fleet\n")
@@ -318,6 +337,23 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(
             first["keel_data_volume_id"], "vol-0123456789abcdef0"
         )
+        self.assertEqual(first["keel_agentfiles_root"], str(ROOT))
+        self.assertTrue(first["keel_enable_podman"])
+        self.assertTrue(first["keel_enable_kache"])
+        self.assertFalse(first["keel_enable_git_signing"])
+        self.assertEqual(first["keel_nix_max_jobs"], 2)
+        self.assertEqual(first["keel_nix_cores"], 4)
+        self.assertEqual(first["keel_nix_min_free"], "10737418240")
+        self.assertEqual(first["keel_nix_max_free"], "21474836480")
+        self.assertEqual(first["keel_kache_max_size"], "50GiB")
+        self.assertEqual(first["keel_cargo_jobs"], 4)
+        self.assertEqual(first["keel_git_name"], "")
+        self.assertEqual(first["keel_git_email"], "")
+        self.assertTrue(first["keel_enable_claude"])
+        self.assertTrue(first["keel_enable_codex"])
+        self.assertTrue(first["keel_enable_agy"])
+        self.assertTrue(first["keel_enable_capstan"])
+        self.assertTrue(first["keel_enable_agentfiles_pull_timer"])
         mode = (self.scratch / "inventory-mode.txt").read_text()
         self.assertEqual(stat.S_IMODE(int(mode, 8)), 0o600)
         dir_mode = (self.scratch / "inventory-dir-mode.txt").read_text()
@@ -332,6 +368,59 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.inventory()["all"]["hosts"]), {"builder-2"})
         self.assertEqual(self.host("builder-2")["ansible_host"], "100.64.0.11")
+
+    def test_keel_yml_defaults_and_node_overrides_reach_the_inventory(self):
+        (self.scratch / "keel.yml").write_text(textwrap.dedent("""\
+            defaults:
+              git_name: Alex
+              git_email: alex@example.com
+              git_signing: true
+              kache: false
+            nodes:
+              builder-2:
+                agy: false
+                nix_cores: 8
+            """))
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = self.host("builder-1")
+        self.assertEqual(first["keel_git_name"], "Alex")
+        self.assertEqual(first["keel_git_email"], "alex@example.com")
+        self.assertTrue(first["keel_enable_git_signing"])
+        self.assertFalse(first["keel_enable_kache"])
+        self.assertTrue(first["keel_enable_agy"])
+        self.assertEqual(first["keel_nix_cores"], 4)
+
+        second = self.host("builder-2")
+        self.assertEqual(second["keel_git_name"], "Alex")
+        self.assertFalse(second["keel_enable_agy"])
+        self.assertEqual(second["keel_nix_cores"], 8)
+        self.assertFalse(second["keel_enable_kache"])
+
+    def test_invalid_keel_yml_fails_before_ansible(self):
+        (self.scratch / "keel.yml").write_text(
+            "nodes:\n  ghost:\n    agy: false\n"
+        )
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "ghost")
+        self.assert_fails(result, "not in the tofu nodes output")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+        self.assertFalse((self.scratch / "inventory.json").exists())
+
+    def test_keel_yml_wrong_type_fails_before_ansible(self):
+        (self.scratch / "keel.yml").write_text(
+            "defaults:\n  nix_max_jobs: true\n"
+        )
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "defaults.nix_max_jobs")
+        self.assert_fails(result, "positive integer")
+        self.assertEqual(self.calls("ansible-playbook"), [])
 
     def test_unknown_node_fails_before_running_ansible(self):
         result = self.keel("configure", "builder-9")
@@ -497,6 +586,11 @@ class SecretIsolationTests(ConfigureTestCase):
         self.assertTrue(self.only_call("tofu")["has_encryption"])
         self.assertFalse(self.ansible_call()["has_encryption"])
         self.assertFalse(self.ansible_call()["has_bws_token"])
+        python_calls = self.calls("python3")
+        self.assertTrue(python_calls)
+        for call in python_calls:
+            self.assertFalse(call["has_encryption"])
+            self.assertFalse(call["has_bws_token"])
         self.assertTrue(self.calls("ssh"))
         for call in self.calls("ssh"):
             self.assertFalse(call["has_encryption"])

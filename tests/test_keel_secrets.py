@@ -168,6 +168,7 @@ class OnboardTestCase(unittest.TestCase):
             self.write_stub(name)
         # The passphrase check is jq logic worth running for real.
         (self.tools / "bin/jq").symlink_to(REAL_JQ)
+        (self.tools / "bin/python3").symlink_to(sys.executable)
 
         self.tmp = self.scratch / "tmp"
         self.tmp.mkdir()

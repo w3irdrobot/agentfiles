@@ -1,0 +1,83 @@
+---
+# The Antigravity CLI from a pinned, hash-verified vendor archive. Google
+# publishes no Linux signature for it; see defaults/main.yml. Sign-in stays a
+# manual step on the node.
+
+- name: Install the Antigravity CLI
+  when: keel_enable_agy | bool
+  block:
+    - name: Require a pinned agy release for this architecture
+      ansible.builtin.assert:
+        that: ansible_architecture in keel_agy_releases
+        fail_msg: >-
+          No agy {{ keel_agy_version }} release is pinned for
+          {{ ansible_architecture }}; pinned: {{ keel_agy_releases.keys() | join(', ') }}.
+        quiet: true
+
+    - name: Ensure /usr/local/libexec exists
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the keel-install-agy helper
+      ansible.builtin.copy:
+        src: keel-install-agy
+        dest: "{{ keel_agy_installer }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Check the installed agy binary
+      ansible.builtin.stat:
+        path: "{{ keel_agy_binary }}"
+        checksum_algorithm: sha256
+      register: keel_agy_binary_stat
+
+    # The command module skips itself in --check, where nothing may be
+    # downloaded. Real runs always call the helper, which re-hashes the
+    # installed binary and prints UNCHANGED when it is the pinned one.
+    - name: Install the pinned agy release
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_agy_installer }}"
+          - --version
+          - "{{ keel_agy_version }}"
+          - --url
+          - "{{ keel_agy_release.url }}"
+          - --sha512
+          - "{{ keel_agy_release.sha512 }}"
+          - --sha256
+          - "{{ keel_agy_release.sha256 }}"
+          - --binary-sha256
+          - "{{ keel_agy_release.binary_sha256 }}"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_agy_install
+      changed_when: keel_agy_install.stdout == "CHANGED"
+
+    - name: Report that a real run would install agy
+      ansible.builtin.debug:
+        msg: "A real run downloads and installs agy {{ keel_agy_version }}."
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - keel_agy_binary_stat.stat.checksum | default('') != keel_agy_release.binary_sha256
+
+    - name: Ensure ~/.local/bin exists
+      ansible.builtin.file:
+        path: "{{ keel_exec_home }}/.local/bin"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Install the agy wrapper
+      ansible.builtin.template:
+        src: agy-wrapper.sh.j2
+        dest: "{{ keel_exec_home }}/.local/bin/agy"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"

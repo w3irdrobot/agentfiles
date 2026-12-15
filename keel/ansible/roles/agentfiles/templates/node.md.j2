@@ -1,0 +1,64 @@
+# This execution node: {{ keel_node_name }}
+
+Written once by Keel's agentfiles role. Later `keel configure` runs leave this
+file alone, so edit it here when the node changes.
+
+## Execution and paths
+
+- Fedora node provisioned and configured by Keel. Tasks execute as
+  {{ keel_exec_user }}, home {{ keel_exec_home }}, without root or sudo. Root is
+  for Keel's own administration.
+- Checkout root: {{ keel_exec_home }}/projects; use
+  <root>/<host>/<owner>/<repository>. Reuse existing checkouts.
+- Shared agent instructions and skills come from {{ keel_agentfiles_dest }} on
+  branch {{ keel_agentfiles_branch }}, linked by link.py for
+  {{ keel_agentfiles_tools | join(', ') }}. Changing that checkout changes live
+  instructions.
+{% if keel_enable_agentfiles_pull_timer | bool %}
+- keel-agentfiles-sync.timer fast-forwards that checkout hourly{{ ' through capstan-sync --pull' if keel_enable_capstan | bool else '' }}
+  and relinks. It refuses a dirty or non-{{ keel_agentfiles_branch }} checkout, so
+  do task work in other checkouts or worktrees.
+{% else %}
+- Nothing updates that checkout automatically.
+{% endif %}
+
+## Storage and runtime
+
+- A separate Btrfs data volume is mounted at /srv/agent-data (top-level
+  subvolume). Its subvolumes are mounted at {{ keel_exec_home }}/projects (@projects),
+  {{ keel_exec_home }}/.cache (@cache), {{ keel_exec_home }}/.cargo (@cargo),
+  {{ keel_exec_home }}/.local/share/containers (@containers), and /nix (@nix).
+  Build outputs and caches share that filesystem, so reflinks work between them.
+- Nix uses Fedora's nix-daemon; {{ keel_exec_user }} is an untrusted client.
+  It runs {{ keel_nix_max_jobs }} derivations at a time with {{ keel_nix_cores }}
+  cores each. Use each project's pinned Nix environment rather than global
+  toolchains.
+- Cargo runs {{ keel_cargo_jobs }} jobs by default (~/.cargo/config.toml).
+{% if keel_enable_kache | bool %}
+- Kache is the Rust compiler wrapper. Its local-only store is ~/.cache/kache
+  with a {{ keel_kache_max_size }} budget; automatic build-output cleanup is
+  disabled. Do not stack sccache with Kache.
+{% else %}
+- No Rust compiler cache is configured.
+{% endif %}
+{% if keel_enable_podman | bool %}
+- Containers use rootless Podman and podman-compose, storing data under
+  ~/.local/share/containers. There is no Docker daemon.
+{% endif %}
+- Keel pins the provider CLIs and node tools and turns off their self-updates.
+  Upgrades come from the operator's `keel configure`, not from the node.
+
+## Git
+
+- git and gh come from Fedora's repositories. gh is the HTTPS credential helper
+  for GitHub; the operator logs gh in on the node.
+{% if keel_enable_git_signing | bool %}
+- Commits are signed with the node-local SSH key ~/.ssh/id_ed25519_signing.
+{% endif %}
+- Do not change Git identity, credentials, or signing to clear a blocker; report
+  it to the operator instead.
+
+## Knowledge base
+
+Disabled. Do not clone, copy, or sync the operator's personal knowledge
+checkout. Use the current repository's own instructions, source, and CI.

@@ -1,0 +1,47 @@
+---
+# Codex from the synced flake. The package ships helpers such as
+# codex-code-mode-host beside codex, and codex looks for them next to itself,
+# so every executable in its bin/ is linked, not just codex.
+
+- name: Install Codex
+  when: keel_enable_codex | bool
+  block:
+    # The command module skips itself in --check, where nothing may be built.
+    - name: Build codex
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_nix_build_link }}"
+          - "{{ keel_nix_flake_dir }}"
+          - keel-codex
+          - "{{ keel_codex_out_link }}"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_codex_build
+      changed_when: keel_codex_build.stdout == "CHANGED"
+
+    # Empty on a fresh node's --check run, which has no out-link yet.
+    - name: Find the codex executables
+      ansible.builtin.find:
+        paths: "{{ keel_codex_out_link }}/bin"
+        file_type: any
+      register: keel_codex_bin
+
+    - name: Ensure ~/.local/bin exists
+      ansible.builtin.file:
+        path: "{{ keel_exec_home }}/.local/bin"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    # Linked through the out-link, not the store path find reports, so a
+    # rebuild moves every link at once.
+    - name: Link the codex executables into ~/.local/bin
+      ansible.builtin.file:
+        src: "{{ keel_codex_out_link }}/bin/{{ item }}"
+        dest: "{{ keel_exec_home }}/.local/bin/{{ item }}"
+        state: link
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        follow: false
+      loop: "{{ keel_codex_bin.files | map(attribute='path') | map('basename') | sort }}"

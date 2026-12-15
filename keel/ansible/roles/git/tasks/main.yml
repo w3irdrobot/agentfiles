@@ -1,0 +1,172 @@
+---
+- name: Install git and gh
+  ansible.builtin.dnf:
+    name:
+      - git
+      - gh
+    state: present
+  register: keel_git_install
+
+# Create .config before .config/git so Ansible does not create .config owned by root.
+- name: Ensure Git config directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "/home/{{ keel_exec_user }}/.config"
+    - "/home/{{ keel_exec_user }}/.config/git"
+
+# Keep the empty-reset + gh credential-helper pair in a managed include file so
+# reruns stay idempotent and unrelated user settings in ~/.gitconfig stay intact.
+- name: Install Keel GitHub credential helper config
+  ansible.builtin.copy:
+    src: keel-credentials.gitconfig
+    dest: "/home/{{ keel_exec_user }}/.config/git/keel-credentials.gitconfig"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"
+
+# In --check git may not be installed yet, so git_config cannot run; the first
+# real run applies the settings.
+- name: Include Keel GitHub credential helper config
+  community.general.git_config:
+    name: include.path
+    value: "~/.config/git/keel-credentials.gitconfig"
+    scope: global
+    add_mode: add
+    state: present
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment:
+    HOME: "/home/{{ keel_exec_user }}"
+  when: not (ansible_check_mode and keel_git_install is changed)
+
+- name: Set Git user.name
+  community.general.git_config:
+    name: user.name
+    value: "{{ keel_git_name | trim }}"
+    scope: global
+    state: present
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment:
+    HOME: "/home/{{ keel_exec_user }}"
+  when:
+    - not (ansible_check_mode and keel_git_install is changed)
+    - keel_git_name | trim | length > 0
+
+- name: Set Git user.email
+  community.general.git_config:
+    name: user.email
+    value: "{{ keel_git_email | trim }}"
+    scope: global
+    state: present
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment:
+    HOME: "/home/{{ keel_exec_user }}"
+  when:
+    - not (ansible_check_mode and keel_git_install is changed)
+    - keel_git_email | trim | length > 0
+
+- name: Configure node-local SSH commit signing
+  when: keel_enable_git_signing | bool
+  block:
+    - name: Ensure the SSH directory exists
+      ansible.builtin.file:
+        path: "{{ keel_git_signing_key_path | dirname }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0700"
+
+    - name: Generate the node-local SSH commit-signing key
+      ansible.builtin.command:
+        argv:
+          - ssh-keygen
+          - -t
+          - ed25519
+          - -N
+          - ""
+          - -C
+          - "keel-{{ keel_node_name }}"
+          - -f
+          - "{{ keel_git_signing_key_path }}"
+        creates: "{{ keel_git_signing_key_path }}"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+
+    - name: Check whether the signing private key exists
+      ansible.builtin.stat:
+        path: "{{ keel_git_signing_key_path }}"
+      register: keel_git_signing_private_key_stat
+
+    - name: Check whether the signing public key exists
+      ansible.builtin.stat:
+        path: "{{ keel_git_signing_key_path }}.pub"
+      register: keel_git_signing_public_key_stat
+
+    - name: Enforce permissions on the signing private key
+      ansible.builtin.file:
+        path: "{{ keel_git_signing_key_path }}"
+        state: file
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0600"
+      when: keel_git_signing_private_key_stat.stat.exists
+
+    - name: Enforce permissions on the signing public key
+      ansible.builtin.file:
+        path: "{{ keel_git_signing_key_path }}.pub"
+        state: file
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      when: keel_git_signing_public_key_stat.stat.exists
+
+    - name: Configure Git SSH commit signing
+      community.general.git_config:
+        name: "{{ item.name }}"
+        value: "{{ item.value }}"
+        scope: global
+        state: present
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment:
+        HOME: "/home/{{ keel_exec_user }}"
+      loop:
+        - name: gpg.format
+          value: ssh
+        - name: user.signingkey
+          value: "{{ keel_git_signing_key_path }}.pub"
+        - name: commit.gpgsign
+          value: "true"
+        - name: gpg.ssh.allowedSignersFile
+          value: "/home/{{ keel_exec_user }}/.config/git/allowed_signers"
+      loop_control:
+        label: "{{ item.name }}"
+      when: not (ansible_check_mode and keel_git_install is changed)
+
+    - name: Read the signing public key
+      ansible.builtin.slurp:
+        src: "{{ keel_git_signing_key_path }}.pub"
+      register: keel_git_signing_public_key
+      when:
+        - keel_git_email | trim | length > 0
+        - keel_git_signing_public_key_stat.stat.exists
+
+    - name: Write Git allowed_signers for the node signing key
+      ansible.builtin.copy:
+        dest: "/home/{{ keel_exec_user }}/.config/git/allowed_signers"
+        content: |
+          {{ keel_git_email | trim }} namespaces="git" {{
+          keel_git_signing_public_key.content | b64decode | trim }}
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      when:
+        - keel_git_email | trim | length > 0
+        - keel_git_signing_public_key_stat.stat.exists

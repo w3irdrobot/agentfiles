@@ -1,0 +1,84 @@
+---
+- name: Create the agentfiles checkout's parent directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "{{ keel_exec_home }}/projects/github.com"
+    - "{{ keel_exec_home }}/projects/github.com/w3irdrobot"
+
+- name: Check for an existing agentfiles checkout
+  ansible.builtin.stat:
+    path: "{{ keel_agentfiles_dest }}"
+  register: keel_agentfiles_checkout
+
+# A plain clone guarded by `creates` rather than the git module: an existing
+# checkout may hold local work and is never fetched, reset, or switched here,
+# and on a fresh node's --check run git is not installed yet.
+- name: Clone agentfiles
+  ansible.builtin.command:
+    argv:
+      - git
+      - clone
+      - --branch
+      - "{{ keel_agentfiles_branch }}"
+      - "{{ keel_agentfiles_repo }}"
+      - "{{ keel_agentfiles_dest }}"
+    creates: "{{ keel_agentfiles_dest }}"
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment:
+    GIT_TERMINAL_PROMPT: "0"
+
+# Runs in --check as well, as a dry run, so the check reports what it would
+# link. A fresh node's --check run has no checkout to run it from yet.
+- name: Link shared instructions and skills
+  ansible.builtin.command:
+    argv: "{{ ['python3', './link.py'] + keel_agentfiles_link_args + (['--dry-run'] if ansible_check_mode else []) }}"
+    chdir: "{{ keel_agentfiles_dest }}"
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  check_mode: false
+  register: keel_agentfiles_link
+  changed_when: >-
+    keel_agentfiles_link.stdout is search(
+    '^(Linked|Removed stale link|Would link|Would remove stale link):',
+    multiline=True)
+  when: keel_agentfiles_checkout.stat.exists or not ansible_check_mode
+
+- name: Create ~/.config/agent-config
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "{{ keel_exec_home }}/.config"
+    - "{{ keel_exec_home }}/.config/agent-config"
+
+# force: false so guidance the operator edited on the node is never replaced.
+- name: Write the node guidance for agents
+  ansible.builtin.template:
+    src: node.md.j2
+    dest: "{{ keel_exec_home }}/.config/agent-config/node.md"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"
+    force: false
+
+- name: Look up the execution user's UID
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ keel_exec_user }}"
+
+- name: Set up the hourly agentfiles pull timer
+  ansible.builtin.import_tasks: sync_timer.yml
+  when: keel_enable_agentfiles_pull_timer | bool
+
+- name: Turn off the hourly agentfiles pull timer
+  ansible.builtin.import_tasks: sync_timer_off.yml
+  when: not (keel_enable_agentfiles_pull_timer | bool)

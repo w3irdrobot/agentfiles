@@ -1,0 +1,9 @@
+# Managed by Ansible (keel nix role). Re-rendered on every configure run.
+experimental-features = nix-command flakes
+sandbox = true
+allowed-users = root {{ keel_exec_user }}
+trusted-users = root
+max-jobs = {{ keel_nix_max_jobs }}
+cores = {{ keel_nix_cores }}
+min-free = {{ keel_nix_min_free }}
+max-free = {{ keel_nix_max_free }}

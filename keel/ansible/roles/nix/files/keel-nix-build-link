@@ -1,0 +1,28 @@
+#!/bin/bash
+# Build a flake output to an out-link and report whether it moved.
+#
+# Roles use this so a rerun of `keel configure` reports no change once the
+# out-link points at the current store path. Prints CHANGED or UNCHANGED.
+set -euo pipefail
+
+if [[ $# -ne 3 ]]; then
+	echo "usage: keel-nix-build-link <flake_dir> <attr> <out_link>" >&2
+	exit 2
+fi
+
+flake_dir="$1"
+attr="$2"
+out_link="$3"
+
+previous="$(readlink -f "$out_link" 2>/dev/null || true)"
+
+nix build "${flake_dir}#${attr}" --out-link "$out_link"
+
+current="$(readlink -f "$out_link")"
+
+if [[ "$current" != "$previous" ]]; then
+	echo CHANGED
+	exit 0
+fi
+
+echo UNCHANGED
