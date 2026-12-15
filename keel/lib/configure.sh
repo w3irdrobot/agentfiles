@@ -5,7 +5,8 @@
 
 # keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, PYTHON, fleet, node,
 # use_bootstrap, die, resolve_fleet_name, load_tf_encryption,
-# resolve_node_address, ssh_key_options, and agentfiles_root.
+# resolve_node_address, ssh_key_options, fleet_public_keys, and
+# agentfiles_root.
 # shellcheck disable=SC2154
 
 # Filled in by configure_fleet. The inventory holds no secrets, but it is
@@ -14,6 +15,8 @@ configure_inventory_dir=""
 configure_target_nodes=()
 configure_target_addresses=()
 configure_target_modes=()
+configure_root_keys=""
+configure_agent_keys=""
 configure_root_ssh_options=()
 configure_join_timeout_seconds=30
 configure_join_interval_seconds=2
@@ -70,12 +73,31 @@ configure_fleet_hostvars() {
 		--fleet "$fleet" <<<"$nodes_json"
 }
 
+# The fleet's login keys, read and validated once per run: the inventory
+# ships them to the base role, and a fleet without a valid key in both
+# folders never reaches ansible-playbook (D-066). fleet_public_keys has
+# already printed the error, so only the exit status is left to handle.
+configure_load_login_keys() {
+	if ! configure_root_keys="$(fleet_public_keys root)"; then
+		exit 1
+	fi
+	if ! configure_agent_keys="$(fleet_public_keys agent)"; then
+		exit 1
+	fi
+}
+
+# A newline-joined key list as a JSON array of key lines.
+configure_keys_json() {
+	local keys="$1"
+	printf '%s\n' "$keys" | "$JQ" -Rsc 'split("\n") | map(select(length > 0))'
+}
+
 configure_inventory_host() {
 	local nodes_json="$1" node_name="$2" address="$3" fleet_name="$4" common_args="$5"
-	local hostvars_json="$6" agentfiles_checkout="$7"
+	local hostvars_json="$6" agentfiles_checkout="$7" root_keys="$8" agent_keys="$9"
 
-	# $nodes, $node, $address, $fleet, $common, $hostvars, and
-	# $agentfiles_checkout are jq variables.
+	# $nodes, $node, $address, $fleet, $common, $hostvars, $agentfiles_checkout,
+	# $root_keys, and $agent_keys are jq variables.
 	# shellcheck disable=SC2016
 	"$JQ" -nc \
 		--argjson nodes "$nodes_json" \
@@ -84,7 +106,9 @@ configure_inventory_host() {
 		--arg fleet "$fleet_name" \
 		--arg common "$common_args" \
 		--argjson hostvars "$hostvars_json" \
-		--arg agentfiles_checkout "$agentfiles_checkout" '
+		--arg agentfiles_checkout "$agentfiles_checkout" \
+		--argjson root_keys "$root_keys" \
+		--argjson agent_keys "$agent_keys" '
 		$nodes[$node] as $target
 		| ($hostvars[$node] // {}) as $fleet_hostvars
 		| {
@@ -97,7 +121,9 @@ configure_inventory_host() {
 				keel_exec_user: ($target.exec_user // ""),
 				keel_data_device_name: ($target.data_device_name // ""),
 				keel_data_volume_id: ($target.data_volume_id // ""),
-				keel_agentfiles_root: $agentfiles_checkout
+				keel_agentfiles_root: $agentfiles_checkout,
+				keel_root_ssh_public_keys: $root_keys,
+				keel_agent_ssh_public_keys: $agent_keys
 			} + $fleet_hostvars)
 		}'
 }
@@ -162,6 +188,7 @@ configure_resolve_targets() {
 configure_build_inventory() {
 	local nodes_json="$1" fleet_name="$2"
 	local common_args host_json hosts_json fleet_hostvars checkout
+	local root_keys_json agent_keys_json
 	local -a host_entries=()
 	local index
 
@@ -170,6 +197,8 @@ configure_build_inventory() {
 	fi
 	checkout="$(agentfiles_root)"
 	common_args="$(configure_ansible_ssh_common_args)"
+	root_keys_json="$(configure_keys_json "$configure_root_keys")"
+	agent_keys_json="$(configure_keys_json "$configure_agent_keys")"
 	for ((index = 0; index < ${#configure_target_nodes[@]}; index++)); do
 		host_json="$(configure_inventory_host \
 			"$nodes_json" \
@@ -178,7 +207,9 @@ configure_build_inventory() {
 			"$fleet_name" \
 			"$common_args" \
 			"$fleet_hostvars" \
-			"$checkout")"
+			"$checkout" \
+			"$root_keys_json" \
+			"$agent_keys_json")"
 		host_entries+=("$host_json")
 	done
 
@@ -330,6 +361,9 @@ configure_fleet() {
 	configure_validate_targets "$nodes"
 	configure_resolve_targets "$nodes"
 
+	# Both key lists are validated before the inventory or the playbook run,
+	# so a bad fleet never reaches a node's authorized_keys.
+	configure_load_login_keys
 	# Ansible's yaml/json inventory plugin only accepts YAML- and JSON-named
 	# files; an extensionless mktemp file falls through to the ini plugin.
 	# mktemp -d is portable (no GNU-only --suffix) and makes it mode 0700.

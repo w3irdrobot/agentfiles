@@ -1,14 +1,16 @@
 """keel verify against stub tofu, age, bws, tailscale, and ssh.
 
 For root@ probes the stub ssh returns configurable probe records (since the
-real root probe inspects host /etc and mount points). For exec_user@ probes
-the stub ssh executes the actual Bash probe script keel sends on stdin against
-a temporary fake node $HOME and stubbed node binaries (plus real git), so the
-real user-side checks run end to end.
+real root probe inspects host /etc and mount points), except the
+authorized_keys probe, which runs for real against fake authorized_keys
+files. For exec_user@ probes the stub ssh executes the actual Bash probe
+script keel sends on stdin against a temporary fake node $HOME and stubbed
+node binaries (plus real git), so the real user-side checks run end to end.
 """
 
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -45,6 +47,17 @@ NODES = {
         "exec_user": "agent",
     },
 }
+
+# Real throwaway ed25519 public keys: `keel verify` validates every key file
+# in keys/ with ssh-keygen, the same check `keel init` runs.
+FLEET_KEY_A = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEviS/fXQC+TwTTpTsj6Zc4e/CRAz5WlDCD/V9Dsn6Vm"
+    " fixture-a@example"
+)
+FLEET_KEY_B = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGR8iRDiPApHwnPHbHcqwgDkumS1eQMC10k9B/c+nYBt"
+    " fixture-b@example"
+)
 
 DEFAULT_ROOT_LINES = [
     "OK\tbtrfs mounts (/srv/agent-data, /nix, projects, .cache, .cargo, .local/share/containers)",
@@ -131,6 +144,7 @@ STUBS = {
         sys.stdout.write(status.read_text())
         """),
     "ssh": RECORD_CALL + textwrap.dedent("""\
+        import re
         import subprocess
         args = sys.argv[1:]
         destination = next((arg for arg in args if "@" in arg), "")
@@ -143,6 +157,26 @@ STUBS = {
             sys.exit(255)
 
         if user == "root":
+            if "authorized_keys" in remote_cmd:
+                # The authorized_keys probe runs for real; point the two file
+                # arguments at the fake files instead of /root and /home.
+                remote_cmd = remote_cmd.replace(
+                    "/root/.ssh/authorized_keys",
+                    config["root_authorized_keys"],
+                )
+                remote_cmd = re.sub(
+                    r"/home/[^']*\\.ssh/authorized_keys",
+                    config["exec_authorized_keys"],
+                    remote_cmd,
+                )
+                result = subprocess.run(
+                    ["bash", "-c", remote_cmd],
+                    input=probe_script,
+                    env={"PATH": "/usr/bin:/bin"},
+                    text=True,
+                )
+                sys.exit(result.returncode)
+
             root_by_addr = config.get("root_lines", {})
             lines = root_by_addr.get(address, config.get("default_root_lines", []))
             for line in lines:
@@ -209,6 +243,17 @@ class VerifyTestCase(unittest.TestCase):
         self.node_bin = self.root / "fake-node-bin"
         self.setup_healthy_node(self.node_home, self.node_bin)
 
+        # Fake authorized_keys matching the fleet's keys; the ssh stub points
+        # the authorized_keys probe at these instead of /root and /home.
+        self.root_authorized_keys = (
+            self.root / "fake-root-home" / ".ssh" / "authorized_keys"
+        )
+        self.exec_authorized_keys = self.node_home / ".ssh" / "authorized_keys"
+        for authorized_keys in (self.root_authorized_keys,
+                                 self.exec_authorized_keys):
+            authorized_keys.parent.mkdir(parents=True, exist_ok=True)
+            authorized_keys.write_text(FLEET_KEY_A + "\n")
+
         self.ssh_config = {
             "default_root_lines": list(DEFAULT_ROOT_LINES),
             "root_lines": {},
@@ -218,6 +263,8 @@ class VerifyTestCase(unittest.TestCase):
             "default_node_bin": str(self.node_bin),
             "node_homes": {},
             "node_bins": {},
+            "root_authorized_keys": str(self.root_authorized_keys),
+            "exec_authorized_keys": str(self.exec_authorized_keys),
         }
         self.save_ssh_config()
 
@@ -239,10 +286,10 @@ class VerifyTestCase(unittest.TestCase):
     def write_nodes(self, nodes):
         (self.scratch / "nodes.json").write_text(json.dumps(nodes))
 
-    def write_key(self, relative_path):
+    def write_key(self, relative_path, line=FLEET_KEY_A + "\n"):
         path = self.scratch / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test@example\n")
+        path.write_text(line)
 
     def write_local_tailscale(self, peers=(), backend_state="Running"):
         status = {
@@ -427,6 +474,10 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] agy: 1.5.30 (auto-update disabled)", out)
         self.assertIn("[ok] agentfiles checkout, links, node.md, keel-agentfiles-sync.timer active", out)
         self.assertIn("[note] reboot required: no", out)
+        self.assertIn(
+            "[ok] authorized_keys hold exactly the fleet's keys (root and agent)",
+            out,
+        )
 
         self.assertIn("Manual checklist for builder-1:", out)
         self.assertIn("[done] Tailscale: Running (100.64.0.10)", out)
@@ -442,17 +493,23 @@ class VerifyTestCase(unittest.TestCase):
 
         # Verify SSH options and fleet key separation.
         ssh_calls = self.calls("ssh")
-        self.assertEqual(len(ssh_calls), 2)
-        root_args = ssh_calls[0]["args"]
-        agent_args = ssh_calls[1]["args"]
-        for args in (root_args, agent_args):
+        self.assertEqual(len(ssh_calls), 3)
+        root_calls = [call["args"] for call in ssh_calls
+                      if "root@100.64.0.10" in call["args"]]
+        agent_calls = [call["args"] for call in ssh_calls
+                       if "agent@100.64.0.10" in call["args"]]
+        self.assertEqual(len(root_calls), 2)
+        self.assertEqual(len(agent_calls), 1)
+        for args in (*root_calls, *agent_calls):
             self.assertIn("BatchMode=yes", args)
             self.assertIn("ConnectTimeout=10", args)
             self.assertIn("StrictHostKeyChecking=accept-new", args)
             self.assertIn("IdentitiesOnly=yes", args)
-        self.assertIn("root@100.64.0.10", root_args)
-        self.assertTrue(any(a.endswith("keys/root/alex.pub") for a in root_args))
-        self.assertIn("agent@100.64.0.10", agent_args)
+        for args in root_calls:
+            self.assertTrue(
+                any(a.endswith("keys/root/alex.pub") for a in args), args
+            )
+        agent_args = agent_calls[0]
         self.assertTrue(any(a.endswith("keys/agent/alex.pub") for a in agent_args))
 
     def test_secrets_unset_before_fleet_config_and_ssh(self):
@@ -607,8 +664,10 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn("keel verify: builder-1 (198.51.100.10)", result.stdout)
         ssh_calls = self.calls("ssh")
+        self.assertEqual(len(ssh_calls), 3)
         self.assertIn("root@198.51.100.10", ssh_calls[0]["args"])
-        self.assertIn("agent@198.51.100.10", ssh_calls[1]["args"])
+        self.assertIn("root@198.51.100.10", ssh_calls[1]["args"])
+        self.assertIn("agent@198.51.100.10", ssh_calls[2]["args"])
 
     def test_omitting_node_verifies_all_nodes_in_sorted_order(self):
         result = self.keel("verify")
@@ -643,6 +702,82 @@ class VerifyTestCase(unittest.TestCase):
         result = self.keel("verify", "--", "--extra")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("takes no arguments after --", result.stderr)
+
+    def test_extra_key_on_the_node_fails_verify(self):
+        self.root_authorized_keys.write_text(
+            FLEET_KEY_A + "\n"
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIhandaddedkey hand-added@example\n"
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] authorized_keys:", result.stdout)
+        self.assertIn("does not hold exactly the fleet's keys", result.stdout)
+
+    def test_missing_key_on_the_node_fails_verify(self):
+        self.exec_authorized_keys.write_text("")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] authorized_keys:", result.stdout)
+        self.assertIn("does not hold exactly the fleet's keys", result.stdout)
+
+    def test_missing_authorized_keys_file_fails_verify(self):
+        self.exec_authorized_keys.unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] authorized_keys:", result.stdout)
+        self.assertIn("is missing or unreadable", result.stdout)
+
+    def test_key_match_ignores_comments_and_order(self):
+        self.write_key("keys/root/zulu.pub", FLEET_KEY_B + "\n")
+        self.write_key("keys/agent/zulu.pub", FLEET_KEY_B + "\n")
+        # Both files hold the same two keys as the fleet, in the opposite
+        # order and with unrelated comments.
+        reversed_keys = "".join(
+            f"ssh-ed25519 {key.split()[1]} node-{index}@example\n"
+            for index, key in enumerate((FLEET_KEY_B, FLEET_KEY_A))
+        )
+        self.root_authorized_keys.write_text(reversed_keys)
+        self.exec_authorized_keys.write_text(reversed_keys)
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn(
+            "[ok] authorized_keys hold exactly the fleet's keys (root and agent)",
+            result.stdout,
+        )
+
+    def test_key_file_without_a_trailing_newline_keeps_verify_accurate(self):
+        # A newline-less .pub that sorts first must not merge into the next
+        # key: the node holds both root keys as separate lines, and verify
+        # still matches them.
+        self.write_key("keys/root/aaron.pub", FLEET_KEY_B)
+        self.root_authorized_keys.write_text(
+            FLEET_KEY_B + "\n" + FLEET_KEY_A + "\n"
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn(
+            "[ok] authorized_keys hold exactly the fleet's keys (root and agent)",
+            result.stdout,
+        )
+
+    def test_invalid_fleet_key_file_fails_verify_before_ssh(self):
+        self.write_key("keys/root/alex.pub", "not a key\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("is not an OpenSSH public key", result.stderr)
+        self.assertEqual(self.calls("ssh"), [])
 
 
 if __name__ == "__main__":

@@ -835,6 +835,57 @@ ssh_key_options() {
 	)
 }
 
+# Print the fleet's login keys for <root|agent>, one key line per line of
+# output: every .pub in keys/<folder> in sorted order, each validated with
+# the same rules `keel init` applies to a key file. Dies when the folder is
+# missing or holds no valid key, so a bad fleet can never empty a node's
+# authorized_keys (D-066). `keel configure` ships the lines to Ansible and
+# `keel verify` compares them with the node's authorized_keys.
+fleet_public_keys() {
+	local folder="$1" key_dir key_file content
+	case "$folder" in
+	root | agent) ;;
+	*) die "unknown keys folder: $folder" ;;
+	esac
+	key_dir="${fleet%/}/keys/$folder"
+	if [[ ! -d "$key_dir" ]]; then
+		die "no keys/$folder directory in $fleet; run keel init"
+	fi
+
+	local -a key_files=()
+	local count=0
+	while IFS= read -r -d '' key_file; do
+		key_files+=("$key_file")
+		count=$((count + 1))
+	done < <(
+		# The glob runs in this subshell so nullglob stays local; sort -z
+		# gives the same C-locale order ssh_key_options uses for the -i
+		# options. Each match prints its own NUL, so an empty folder prints
+		# nothing (a bare printf format would emit one empty field).
+		{
+			shopt -s nullglob
+			for key_file in "$key_dir"/*.pub; do
+				if [[ -f "$key_file" ]]; then
+					printf '%s\0' "$key_file"
+				fi
+			done
+		} | LC_ALL=C sort -z
+	)
+
+	if ((count == 0)); then
+		die "keys/$folder in $fleet holds no public keys"
+	fi
+	for key_file in "${key_files[@]}"; do
+		check_public_key_file "keys/$folder" "$key_file"
+	done
+	# One line per file, like read_public_key: a .pub saved without a
+	# trailing newline must not merge with the next file's key.
+	for key_file in "${key_files[@]}"; do
+		content="$(<"$key_file")"
+		printf '%s\n' "$content"
+	done
+}
+
 ssh_to_node() {
 	parse_args ssh "$@"
 	shift "$parsed_count"

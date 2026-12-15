@@ -21,6 +21,13 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
 
+# A real throwaway ed25519 public key: `keel configure` validates every key
+# file with ssh-keygen, the same check `keel init` runs on a key file.
+FLEET_KEY = (
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEviS/fXQC+TwTTpTsj6Zc4e/CRAz5WlDCD/V9Dsn6Vm"
+    " fixture-a@example\n"
+)
+
 
 def real_tool(name):
     tools = os.environ.get("KEEL_TOOLS")
@@ -194,6 +201,8 @@ class ConfigureTestCase(unittest.TestCase):
         self.write_stub(self.bin_dir / "tailscale", "tailscale")
         (self.scratch / "main.tf").write_text("# existing fleet\n")
         self.write_nodes(NODES)
+        self.write_key("keys/root/alex.pub")
+        self.write_key("keys/agent/alex.pub")
         self.environment = {
             "HOME": str(self.scratch),
             "PATH": f"{self.bin_dir}{os.pathsep}/usr/bin{os.pathsep}/bin",
@@ -213,10 +222,10 @@ class ConfigureTestCase(unittest.TestCase):
     def write_nodes(self, nodes):
         (self.scratch / "nodes.json").write_text(json.dumps(nodes))
 
-    def write_key(self, relative_path):
+    def write_key(self, relative_path, line=FLEET_KEY):
         path = self.scratch / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test@example\n")
+        path.write_text(line)
         return path
 
     def peer(self, hostname, ips, online=True):
@@ -328,7 +337,8 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(first["ansible_user"], "fedora")
         self.assertEqual(
             first["ansible_ssh_common_args"],
-            "-o StrictHostKeyChecking=accept-new",
+            "-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
+            " -i './keys/root/alex.pub'",
         )
         self.assertEqual(first["keel_node_name"], "builder-1")
         self.assertEqual(first["keel_fleet_name"], "personal")
@@ -338,6 +348,23 @@ class InventoryTests(ConfigureTestCase):
             first["keel_data_volume_id"], "vol-0123456789abcdef0"
         )
         self.assertEqual(first["keel_agentfiles_root"], str(ROOT))
+        self.assertEqual(
+            first["keel_root_ssh_public_keys"],
+            [FLEET_KEY.strip()],
+        )
+        self.assertEqual(
+            first["keel_agent_ssh_public_keys"],
+            [FLEET_KEY.strip()],
+        )
+        second = self.host("builder-2")
+        self.assertEqual(
+            second["keel_root_ssh_public_keys"],
+            first["keel_root_ssh_public_keys"],
+        )
+        self.assertEqual(
+            second["keel_agent_ssh_public_keys"],
+            first["keel_agent_ssh_public_keys"],
+        )
         self.assertTrue(first["keel_enable_podman"])
         self.assertTrue(first["keel_enable_kache"])
         self.assertFalse(first["keel_enable_git_signing"])
@@ -463,6 +490,7 @@ class InventoryTests(ConfigureTestCase):
         (fleet / "terraform.tfvars").write_text('fleet_name = "personal"\n')
         first = self.write_key("my fleet/keys/root/first key.pub")
         second = self.write_key("my fleet/keys/root/second key.pub")
+        self.write_key("my fleet/keys/agent/first key.pub")
 
         result = self.keel(
             "configure", "--fleet", str(fleet), "--", "--check"
@@ -487,6 +515,7 @@ class InventoryTests(ConfigureTestCase):
         fleet.mkdir()
         (fleet / "terraform.tfvars").write_text('fleet_name = "personal"\n')
         key = self.write_key("fleet/keys/root/odd'key.pub")
+        self.write_key("fleet/keys/agent/odd'key.pub")
 
         result = self.keel(
             "configure", "--fleet", str(fleet), "--", "--check"
@@ -833,7 +862,6 @@ class ModeTests(ConfigureTestCase):
         self.assertNotIn("keel plan && keel apply", result.stdout)
 
     def test_bootstrap_inventory_uses_public_ip_and_root_keys(self):
-        self.write_key("keys/root/alex.pub")
         self.write_remote_states({"198.51.100.10": "Running"})
         self.write_local_tailscale([
             self.peer("builder-1", ["100.64.0.10"]),
@@ -851,6 +879,127 @@ class ModeTests(ConfigureTestCase):
                 "-i", "./keys/root/alex.pub",
             ],
         )
+
+
+@unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
+class KeySyncTests(ConfigureTestCase):
+    """The inventory carries the fleet's keys, and a bad fleet stops the run.
+
+    Key validation needs a real ssh-keygen, the same binary `keel init` uses
+    to check a key file.
+    """
+
+    ROOT_KEY_ALPHA = (
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGR8iRDiPApHwnPHbHcqwgDkumS1eQMC10k9B/c+nYBt"
+        " fixture-b@example\n"
+    )
+    ROOT_KEY_ZULU = (
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKdFuX1NdiFrDgyRYo4fZ8So22+AEtGsHic/IZ3ucG62"
+        " fixture-c@example\n"
+    )
+    AGENT_KEY_ZULU = (
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAaoWZiZzzSuWsVweTNDmj6R0od47xTU2cb1/VU3Y07K"
+        " fixture-d@example\n"
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.write_local_tailscale([
+            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("builder-2", ["100.64.0.11"]),
+        ])
+
+    def test_key_lists_are_sorted_by_file_name_for_every_host(self):
+        self.write_key("keys/root/alpha.pub", self.ROOT_KEY_ALPHA)
+        self.write_key("keys/root/zulu.pub", self.ROOT_KEY_ZULU)
+        self.write_key("keys/agent/zulu.pub", self.AGENT_KEY_ZULU)
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("builder-1", "builder-2"):
+            host = self.host(name)
+            self.assertEqual(
+                host["keel_root_ssh_public_keys"],
+                [FLEET_KEY.strip(),
+                 self.ROOT_KEY_ALPHA.strip(),
+                 self.ROOT_KEY_ZULU.strip()],
+            )
+            self.assertEqual(
+                host["keel_agent_ssh_public_keys"],
+                [FLEET_KEY.strip(), self.AGENT_KEY_ZULU.strip()],
+            )
+
+    def test_key_file_without_a_trailing_newline_stays_its_own_entry(self):
+        # `pbpaste > aaron.pub` writes no trailing newline; the first key must
+        # not merge with the next file's line in the inventory.
+        (self.scratch / "keys/root/alex.pub").unlink()
+        self.write_key("keys/root/aaron.pub", self.ROOT_KEY_ALPHA.rstrip("\n"))
+        self.write_key("keys/root/zulu.pub", self.ROOT_KEY_ZULU)
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("builder-1", "builder-2"):
+            self.assertEqual(
+                self.host(name)["keel_root_ssh_public_keys"],
+                [self.ROOT_KEY_ALPHA.strip(), self.ROOT_KEY_ZULU.strip()],
+            )
+
+    def test_missing_keys_folder_fails_before_ansible(self):
+        shutil.rmtree(self.scratch / "keys/root")
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "no keys/root directory")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+
+    def test_empty_root_keys_fails_before_ansible(self):
+        (self.scratch / "keys/root/alex.pub").unlink()
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "keys/root")
+        self.assert_fails(result, "holds no public keys")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+        self.assertFalse((self.scratch / "inventory.json").exists())
+
+    def test_empty_agent_keys_fails_before_ansible(self):
+        (self.scratch / "keys/agent/alex.pub").unlink()
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "keys/agent")
+        self.assert_fails(result, "holds no public keys")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+
+    def test_private_key_file_fails_before_ansible(self):
+        (self.scratch / "keys/root/alex.pub").write_text(
+            "-----BEGIN OPENSSH PRIVATE KEY-----\nMATERIAL\n-----END OPENSSH PRIVATE KEY-----\n"
+        )
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "holds a private key")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+
+    def test_multi_line_key_file_fails_before_ansible(self):
+        self.write_key(
+            "keys/root/alex.pub", self.ROOT_KEY_ALPHA + self.ROOT_KEY_ZULU
+        )
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "holds 2 key lines")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+
+    def test_non_key_file_fails_before_ansible(self):
+        self.write_key("keys/agent/alex.pub", "not a key\n")
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "is not an OpenSSH public key")
+        self.assertEqual(self.calls("ansible-playbook"), [])
 
 
 if __name__ == "__main__":

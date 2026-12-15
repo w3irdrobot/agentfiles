@@ -5,8 +5,8 @@
 
 # keel/bin/keel defines TOFU, JQ, PYTHON, fleet, node, use_bootstrap,
 # parsed_count, parse_args, die, usage_error, resolve_fleet_name,
-# load_tf_encryption, resolve_node_address, ssh_key_options, and
-# agentfiles_root.
+# load_tf_encryption, resolve_node_address, ssh_key_options,
+# fleet_public_keys, and agentfiles_root.
 # shellcheck disable=SC2154
 
 verify_target_nodes=()
@@ -16,6 +16,8 @@ verify_checklist_lines=()
 verify_checklist_count=0
 verify_node_failed=false
 verify_probe_had_result=false
+verify_root_keys=""
+verify_agent_keys=""
 
 # POSIX single-quote a value for SSH's remote command string, which the remote
 # login shell splits on whitespace.
@@ -144,6 +146,79 @@ verify_parse_probe_output() {
 			;;
 		esac
 	done <<<"$output"
+}
+
+# One check per node: root's and the execution user's authorized_keys hold
+# exactly the fleet's keys, comparing key type and base64 so comments and
+# order don't matter (D-066). Runs as root because only root reads both
+# files.
+verify_run_keys_probe() {
+	local address="$1" exec_user="$2" root_keys="$3" agent_keys="$4"
+	local remote_cmd output=""
+	verify_load_ssh_options root
+	remote_cmd="bash -s --"
+	remote_cmd+=" $(verify_shell_quote /root/.ssh/authorized_keys)"
+	remote_cmd+=" $(verify_shell_quote "/home/$exec_user/.ssh/authorized_keys")"
+	remote_cmd+=" $(verify_shell_quote "$root_keys")"
+	remote_cmd+=" $(verify_shell_quote "$agent_keys")"
+
+	# $remote_cmd is built client-side with every argument single-quoted.
+	# shellcheck disable=SC2029
+	if ! output="$(
+		ssh "${verify_ssh_options[@]}" "root@$address" "$remote_cmd" <<'EOF'
+set -u
+
+root_file="$1"
+exec_file="$2"
+root_expected="$3"
+exec_expected="$4"
+
+emit() {
+	printf '%s\t%s\n' "$1" "$2"
+}
+
+# Key type and base64, one per line, sorted: comments and order are ignored.
+key_ids() {
+	awk 'NF && $1 !~ /^#/ {print $1, $2}' "$1" 2>/dev/null | sort
+}
+
+expected_ids() {
+	printf '%s\n' "$1" | awk 'NF && $1 !~ /^#/ {print $1, $2}' | sort
+}
+
+keys_errors=()
+check_login_keys() {
+	local file="$1" expected="$2" actual wanted
+	if [[ ! -r "$file" ]]; then
+		keys_errors+=("$file is missing or unreadable")
+		return
+	fi
+	actual="$(key_ids "$file")"
+	wanted="$(expected_ids "$expected")"
+	if [[ "$actual" != "$wanted" ]]; then
+		keys_errors+=("$file does not hold exactly the fleet's keys")
+	fi
+}
+check_login_keys "$root_file" "$root_expected"
+check_login_keys "$exec_file" "$exec_expected"
+
+if ((${#keys_errors[@]} == 0)); then
+	emit OK "authorized_keys hold exactly the fleet's keys (root and agent)"
+else
+	keys_message=""
+	for keys_error in "${keys_errors[@]}"; do
+		keys_message+="${keys_message:+; }$keys_error"
+	done
+	emit FAIL "authorized_keys: $keys_message"
+fi
+EOF
+	)"; then
+		printf '  [fail] ssh root@%s failed\n' "$address"
+		verify_node_failed=true
+		return
+	fi
+
+	verify_parse_probe_output "$output"
 }
 
 verify_run_root_probe() {
@@ -697,6 +772,8 @@ verify_one_node() {
 
 	printf 'keel verify: %s (%s)\n' "$target" "$address"
 	verify_run_root_probe "$address" "$exec_user"
+	verify_run_keys_probe "$address" "$exec_user" \
+		"$verify_root_keys" "$verify_agent_keys"
 	verify_run_exec_probe "$address" "$exec_user" \
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
@@ -729,6 +806,11 @@ verify_fleet() {
 	verify_select_targets "$nodes"
 	verify_validate_targets "$nodes"
 	verify_resolve_targets "$nodes"
+
+	# The expected key lines come from the same validated read `keel configure`
+	# ships to Ansible, so a fleet without valid keys stops verify too.
+	verify_root_keys="$(fleet_public_keys root)"
+	verify_agent_keys="$(fleet_public_keys agent)"
 
 	local index overall_failed=false
 	for ((index = 0; index < ${#verify_target_nodes[@]}; index++)); do

@@ -9,6 +9,9 @@
 - name: Configure automatic updates
   ansible.builtin.import_tasks: updates.yaml
 
+- name: Sync the login keys from the fleet's keys/ directories
+  ansible.builtin.import_tasks: keys.yaml
+
 # The relabel of the Btrfs mount points must land before the nix, runtime,
 # and agent roles write into them, not at the end of the play.
 - name: Flush handlers before the next role

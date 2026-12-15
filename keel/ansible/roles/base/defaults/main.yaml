@@ -20,3 +20,21 @@ keel_subvolumes:
   - { name: "@cargo", path: "/home/{{ keel_exec_user }}/.cargo", owner: "{{ keel_exec_user }}" }
   - { name: "@containers", path: "/home/{{ keel_exec_user }}/.local/share/containers", owner: "{{ keel_exec_user }}" }
   - { name: "@nix", path: "/nix", owner: root }
+
+# Login keys from the fleet's keys/root/ and keys/agent/, passed by
+# `keel configure`. Empty defaults make a playbook run without them refuse
+# to touch authorized_keys rather than empty them (D-066).
+keel_root_ssh_public_keys: []
+keel_agent_ssh_public_keys: []
+
+# The logins whose authorized_keys the role syncs. The homes are variables
+# so the tasks can run against a scratch home.
+keel_key_logins:
+  - login: root
+    user: root
+    home: /root
+    keys: "{{ keel_root_ssh_public_keys }}"
+  - login: "{{ keel_exec_user }}"
+    user: "{{ keel_exec_user }}"
+    home: "/home/{{ keel_exec_user }}"
+    keys: "{{ keel_agent_ssh_public_keys }}"

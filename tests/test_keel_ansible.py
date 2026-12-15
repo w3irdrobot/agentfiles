@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import textwrap
@@ -147,6 +148,160 @@ class BaseRoleTest(unittest.TestCase):
         # handlers pending until the end of the play.
         tasks = load_yaml("roles/base/tasks/main.yaml")
         self.assertEqual(tasks[-1].get("ansible.builtin.meta"), "flush_handlers")
+
+    def test_main_imports_the_key_tasks(self):
+        tasks = load_yaml("roles/base/tasks/main.yaml")
+        keys_import = next(
+            task for task in tasks
+            if task.get("ansible.builtin.import_tasks") == "keys.yaml"
+        )
+        self.assertEqual(
+            keys_import["name"], "Sync the login keys from the fleet's keys/ directories"
+        )
+
+
+@unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
+                     "ansible-playbook not available via KEEL_TOOLS or PATH")
+class BaseKeysRoleTest(unittest.TestCase):
+    """keys.yaml sets each login's authorized_keys to exactly the fleet's keys.
+
+    The tasks run against a scratch home: keel_key_logins normally points at
+    /root and the execution user's home, and the test overrides both to
+    directories the current user owns, with the same task file the role
+    ships.
+    """
+
+    ROOT_KEYS = [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEviS/fXQC+TwTTpTsj6Zc4e/CRAz5WlDCD/V9Dsn6Vm fixture-a@example",
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKdFuX1NdiFrDgyRYo4fZ8So22+AEtGsHic/IZ3ucG62 fixture-c@example",
+    ]
+    AGENT_KEYS = [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGR8iRDiPApHwnPHbHcqwgDkumS1eQMC10k9B/c+nYBt fixture-b@example",
+    ]
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.root_home = self.home / "root"
+        self.agent_home = self.home / "agent"
+
+    def logins(self, root_keys=None, agent_keys=None):
+        return [
+            {
+                "login": "root",
+                "user": getpass.getuser(),
+                "home": str(self.root_home),
+                "keys": self.ROOT_KEYS if root_keys is None else root_keys,
+            },
+            {
+                "login": "agent",
+                "user": getpass.getuser(),
+                "home": str(self.agent_home),
+                "keys": self.AGENT_KEYS if agent_keys is None else agent_keys,
+            },
+        ]
+
+    def run_keys_tasks(self, logins, check_mode=False, extra_env=None):
+        play = [{
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "vars": {"keel_key_logins": logins},
+            "tasks": load_yaml("roles/base/tasks/keys.yaml"),
+        }]
+        playbook = self.home / "keys-play.yaml"
+        playbook.write_text(yaml.safe_dump(play))
+        command = [str(REAL_ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local"]
+        if check_mode:
+            command.append("--check")
+        command.append(str(playbook))
+        env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(command, cwd=ROOT, env=env,
+                               capture_output=True, text=True)
+
+    def authorized_keys(self, home):
+        return (home / ".ssh/authorized_keys").read_text()
+
+    def test_writes_exactly_the_listed_keys_with_modes_and_owners(self):
+        result = self.run_keys_tasks(self.logins())
+
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        for home, keys in ((self.root_home, self.ROOT_KEYS),
+                           (self.agent_home, self.AGENT_KEYS)):
+            ssh_dir = home / ".ssh"
+            keys_file = ssh_dir / "authorized_keys"
+            self.assertEqual(keys_file.read_text(), "\n".join(keys) + "\n")
+            self.assertEqual(stat.S_IMODE(ssh_dir.stat().st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(keys_file.stat().st_mode), 0o600)
+            self.assertEqual(keys_file.owner(), getpass.getuser())
+
+    def test_removes_a_key_that_is_no_longer_listed(self):
+        self.run_keys_tasks(self.logins())
+        stale = self.root_home / ".ssh/authorized_keys"
+        stale.write_text(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAaoWZiZzzSuWsVweTNDmj6R0od47xTU2cb1/VU3Y07K hand-added@example\n"
+            + stale.read_text()
+        )
+
+        result = self.run_keys_tasks(self.logins())
+
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        self.assertEqual(self.authorized_keys(self.root_home),
+                         "\n".join(self.ROOT_KEYS) + "\n")
+
+    def test_rerun_with_unchanged_keys_reports_no_changes(self):
+        self.run_keys_tasks(self.logins())
+
+        result = self.run_keys_tasks(self.logins())
+
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        self.assertIn("changed=0", result.stdout)
+
+    def test_fresh_home_check_mode_passes_and_writes_nothing(self):
+        result = self.run_keys_tasks(self.logins(), check_mode=True)
+
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        self.assertFalse(self.root_home.exists())
+        self.assertFalse(self.agent_home.exists())
+
+    def test_empty_key_list_fails_the_play(self):
+        result = self.run_keys_tasks(self.logins(agent_keys=[]))
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("refusing to overwrite", result.stdout + result.stderr)
+        self.assertFalse((self.agent_home / ".ssh/authorized_keys").exists())
+
+    def test_restorecon_runs_over_both_ssh_directories(self):
+        stub_bin = self.home / "bin"
+        stub_bin.mkdir()
+        calls = self.home / "restorecon-calls"
+        write_executable(
+            stub_bin / "restorecon",
+            f'#!/bin/sh\necho "restorecon $*" >> "{calls}"\nexit 0\n',
+        )
+
+        result = self.run_keys_tasks(
+            self.logins(),
+            extra_env={"PATH": f"{stub_bin}{os.pathsep}{os.environ['PATH']}"},
+        )
+
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        logged = calls.read_text().splitlines()
+        self.assertEqual(
+            logged,
+            [
+                f"restorecon -R {self.root_home}/.ssh",
+                f"restorecon -R {self.agent_home}/.ssh",
+            ],
+        )
 
 
 @unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,

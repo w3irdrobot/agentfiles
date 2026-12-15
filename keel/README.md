@@ -140,9 +140,11 @@ types, and unknown node names.
 `keel configure [--fleet <dir>] [--bootstrap] [node] [-- <ansible-playbook args>]`
 configures every node in `tofu output -json nodes`, or just the named node. It
 unlocks the fleet's state once, unsets `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`,
-merges optional `keel.yaml` hostvars, writes `inventory.json` in a private
-temporary directory (removed on exit), and runs the pinned `ansible-playbook`
-against `keel/ansible/site.yaml` from this checkout.
+merges optional `keel.yaml` hostvars, validates the fleet's `keys/` (both
+folders must hold a valid public key, or the run stops before Ansible), writes
+`inventory.json` in a private temporary directory (removed on exit), and runs
+the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
+checkout.
 
 `site.yaml` runs nine roles in order (each tagged with its role name):
 
@@ -150,7 +152,9 @@ against `keel/ansible/site.yaml` from this checkout.
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
   `data_device_name` only when `data_volume_id` is empty, and refusing the root
   disk, partitioned disks, or non-Btrfs filesystems), mounts `/srv/agent-data`,
-  `@projects`, `@cache`, `@cargo`, `@containers`, and `@nix`, and configures
+  `@projects`, `@cache`, `@cargo`, `@containers`, and `@nix`, syncs root's and
+  the execution user's `authorized_keys` to exactly the fleet's `keys/`
+  (`0700` `.ssh`, `0600` file, D-066), and configures
   `dnf5-automatic.timer` in `/etc/dnf/automatic.conf` (`upgrade_type = default`,
   `apply_updates = yes`, `reboot = never`).
 - **`tailscale`:** Installs Tailscale and starts `tailscaled`.
@@ -229,8 +233,10 @@ runs read-only SSH probes (`keys/root/*.pub` for root checks, `keys/agent/*.pub`
 for execution-user checks) for every enabled component (D-058):
 
 - Btrfs mounts and ownership, `dnf5-automatic.timer` (`reboot = never`),
-  `nix-daemon` (flakes enabled, execution user untrusted), and pending reboot
-  status (`[note] reboot required: yes/no`, never failing verify per D-011).
+  `nix-daemon` (flakes enabled, execution user untrusted), pending reboot
+  status (`[note] reboot required: yes/no`, never failing verify per D-011),
+  and each login's `authorized_keys` holding exactly the fleet's keys
+  (D-066).
 - `keel-node-tools`, rootless `podman` + `podman-compose`, `kache` + Cargo
   config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
   enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled), and
@@ -294,8 +300,9 @@ plaintext state.
   and `agent` logins respectively. `keel ssh` passes `-o IdentitiesOnly=yes` and
   `-i` for every `.pub` in the matching folder so an SSH agent offers only the
   fleet's keys. To add a teammate, drop their `.pub` into `keys/root/`,
-  `keys/agent/`, or both, then run `keel plan` and `keel apply` (changing keys
-  rebuilds the instance because cloud-init runs on first boot).
+  `keys/agent/`, or both, then run `keel configure`: the `base` role rewrites
+  both `authorized_keys` files to exactly the fleet's keys, with no rebuild
+  (D-066). `keel verify` checks each node's `authorized_keys` against `keys/`.
 - **Pinned module sources:** `main.tf` points each module at
   `git::https://github.com/w3irdrobot/agentfiles.git//keel/tofu/modules/<module>?ref=<commit>`,
   defaulting to your `agentfiles` checkout's `HEAD`; `keel init --ref <ref>`
