@@ -420,15 +420,21 @@ default_fleet_name() {
 	fi
 }
 
-# Read one value on a terminal, or print the default without one. read -p
-# writes its prompt to stderr, so command substitution captures only the value.
+# Read one value on a terminal, or print the default without one. $3
+# overrides how the default renders in the prompt (for example "Y/n"), and
+# an empty default renders no brackets. read -p writes its prompt to stderr,
+# so command substitution captures only the value.
 prompt_value() {
-	local prompt="$1" default="$2" value
+	local prompt="$1" default="$2" display="${3:-$2}" value
 	if [[ ! -t 0 ]]; then
 		printf '%s' "$default"
 		return
 	fi
-	if ! read -r -p "$prompt [$default]: " value; then
+	local prompt_text="$prompt: "
+	if [[ -n "$display" ]]; then
+		prompt_text="$prompt [$display]: "
+	fi
+	if ! read -r -p "$prompt_text" value; then
 		die "couldn't read $prompt"
 	fi
 	if [[ -z "$value" ]]; then
@@ -484,6 +490,66 @@ choose_ssh_key() {
 		fi
 		printf 'keel: choose a number from 1 to %d\n' "${#ssh_agent_keys[@]}" >&2
 	done
+}
+
+# Ask for the Git identity and the signing choice, then write a minimal
+# keel.yaml. keel.yaml holds only what has no useful built-in default; role
+# toggles are edited by hand. Does nothing when keel.yaml already exists or
+# stdin isn't a terminal, so callers can run it unconditionally. Defaults
+# come from the workstation's global Git config, blank when unset. The file
+# is written through python3's yaml.safe_dump so any name round-trips, and
+# with O_EXCL so an existing file is never overwritten.
+ensure_fleet_config() {
+	local config_path="${fleet%/}/keel.yaml"
+	if [[ -e "$config_path" || -L "$config_path" ]]; then
+		return
+	fi
+	if [[ ! -t 0 ]]; then
+		return
+	fi
+
+	local default_name default_email git_name git_email answer lower_answer git_signing
+	default_name="$(git config --global user.name 2>/dev/null || true)"
+	default_email="$(git config --global user.email 2>/dev/null || true)"
+	git_name="$(prompt_value "Git name" "$default_name")"
+	git_email="$(prompt_value "Git email" "$default_email")"
+	while true; do
+		answer="$(prompt_value "Generate a commit signing key on each node?" "Y" "Y/n")"
+		lower_answer="$(printf '%s' "$answer" | tr '[:upper:]' '[:lower:]')"
+		case "$lower_answer" in
+		y | yes)
+			git_signing=true
+			break
+			;;
+		n | no)
+			git_signing=false
+			break
+			;;
+		*)
+			printf 'keel: answer yes or no\n' >&2
+			;;
+		esac
+	done
+
+	if ! "$PYTHON" - "$config_path" "$git_name" "$git_email" "$git_signing" <<'PY'; then
+import sys
+
+import yaml
+
+path, name, email, signing = sys.argv[1:5]
+defaults = {}
+if name:
+    defaults["git_name"] = name
+if email:
+    defaults["git_email"] = email
+defaults["git_signing"] = signing == "true"
+with open(path, "x", encoding="utf-8") as handle:
+    yaml.safe_dump({"defaults": defaults}, handle,
+                   sort_keys=False, allow_unicode=True)
+PY
+		die "couldn't write $config_path"
+	fi
+	printf 'keel: wrote %s\n' "$config_path"
 }
 
 # A key file passed to --root-key or --agent-key must hold exactly one
@@ -698,6 +764,10 @@ init_fleet() {
 		fleet_name="$init_name"
 		scaffolded=true
 	fi
+
+	# After the existing questions; writes nothing without a terminal or
+	# when keel.yaml already exists.
+	ensure_fleet_config
 
 	# An already-onboarded fleet behaves as it always has: load encryption,
 	# then tofu init with TF_ENCRYPTION.

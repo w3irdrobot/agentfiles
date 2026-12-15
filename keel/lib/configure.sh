@@ -5,8 +5,8 @@
 
 # keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, PYTHON, fleet, node,
 # use_bootstrap, die, resolve_fleet_name, load_tf_encryption,
-# resolve_node_address, ssh_key_options, fleet_public_keys, and
-# agentfiles_root.
+# resolve_node_address, ssh_key_options, fleet_public_keys,
+# ensure_fleet_config, and agentfiles_root.
 # shellcheck disable=SC2154
 
 # Filled in by configure_fleet. The inventory holds no secrets, but it is
@@ -345,6 +345,10 @@ configure_read_poll_settings() {
 configure_fleet() {
 	parse_args configure "$@"
 	shift "$parsed_count"
+
+	# Ask for the Git identity before the inventory is built; without a
+	# terminal this writes nothing and the run uses built-in defaults.
+	ensure_fleet_config
 
 	local fleet_name nodes
 	fleet_name="$(resolve_fleet_name "$fleet")"

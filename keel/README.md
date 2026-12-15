@@ -70,7 +70,8 @@ keel verify                        # verify provisioned state + manual login che
 
 - `keel init` prompts for the fleet name (default: directory name), AWS region
   (`us-east-2`), instance type (`t3.medium`), key file name (default: your login
-  name in lowercase), and root and agent SSH public keys from `ssh-add -L`.
+  name in lowercase), root and agent SSH public keys from `ssh-add -L`, and the
+  fleet's Git settings (see Fleet configuration below).
   Without a terminal, supply `--root-key <file>` and `--agent-key <file>` and
   override the other defaults as needed with `--name`, `--region`,
   `--instance-type`, or `--key-name`. On a terminal, `init` scaffolds the
@@ -101,6 +102,17 @@ Wait for cloud-init to finish before the first connection; the first node is
 named `<fleet>-1` (`personal-1` here).
 
 ### Fleet configuration (`keel.yaml`)
+
+You never have to create `keel.yaml` by hand. When it's missing and stdin is a
+terminal, `keel init` — and `keel configure`, before it builds the inventory —
+asks for `Git name` (default: `git config --global user.name`, blank if
+unset), `Git email` (default: `git config --global user.email`, blank if
+unset), and `Generate a commit signing key on each node? [Y/n]` (default yes),
+then writes a minimal `keel.yaml` with those answers under `defaults:`. Blank
+name or email answers are left out. Without a terminal, nothing is written and
+built-in defaults are used. An existing `keel.yaml` is never overwritten, and
+`keel verify` never asks. Edit `keel.yaml` by hand only to turn a role off or
+override a node.
 
 A fleet directory may include an optional non-secret `keel.yaml` beside its `.tf`
 files to override Ansible defaults or per-node toggles without touching

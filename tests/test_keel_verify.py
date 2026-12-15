@@ -19,6 +19,8 @@ import tempfile
 import textwrap
 import unittest
 
+from tests.pty_support import run_pty
+
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
 
@@ -435,6 +437,14 @@ class VerifyTestCase(unittest.TestCase):
             text=True,
         )
 
+    def run_pty(self, *args, input_bytes=b""):
+        return run_pty(
+            [KEEL, *args],
+            cwd=self.scratch,
+            env=self.environment,
+            input_bytes=input_bytes,
+        )
+
     def calls(self, command=None):
         log = self.scratch / "calls.jsonl"
         if not log.exists():
@@ -448,6 +458,13 @@ class VerifyTestCase(unittest.TestCase):
         result = self.keel("verify", "--help")
         self.assertEqual(result.returncode, 0, msg=result.stderr)
         self.assertIn("verify [--fleet <dir>] [--bootstrap] [node]", result.stdout)
+
+    def test_verify_never_prompts_for_keel_yaml(self):
+        returncode, output = self.run_pty("verify", "builder-1")
+
+        self.assertEqual(returncode, 0, output)
+        self.assertNotIn("Git name", output)
+        self.assertFalse((self.scratch / "keel.yaml").exists())
 
     def test_healthy_node_with_pending_logins_exits_zero_and_prints_checklist(self):
         (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\

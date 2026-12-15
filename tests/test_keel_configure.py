@@ -8,7 +8,6 @@ inventory is checked against the real Ansible parsers at the path keel passes.
 import json
 import os
 from pathlib import Path
-import pty
 import shlex
 import shutil
 import stat
@@ -17,6 +16,10 @@ import sys
 import tempfile
 import textwrap
 import unittest
+
+import yaml
+
+from tests.pty_support import run_pty
 
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
@@ -41,6 +44,10 @@ def real_tool(name):
 REAL_JQ = real_tool("jq")
 REAL_ANSIBLE_INVENTORY = real_tool("ansible-inventory")
 REAL_ANSIBLE_PLAYBOOK = real_tool("ansible-playbook")
+
+# Configure asks for the fleet's Git settings on a terminal when keel.yaml is
+# missing; these empty lines accept the defaults.
+ACCEPT_GIT_PROMPT_DEFAULTS = b"\n\n\n"
 
 NODES = {
     "builder-1": {
@@ -253,32 +260,15 @@ class ConfigureTestCase(unittest.TestCase):
         )
 
     def run_pty(self, *args, input_bytes=b"", env=None):
-        """Run keel with stdin on a pseudo-terminal and feed it input_bytes."""
         environment = dict(self.environment)
         if env:
             environment.update(env)
-        master, slave = pty.openpty()
-        process = subprocess.Popen(
-            [str(KEEL), *args], cwd=self.scratch, env=environment,
-            stdin=slave, stdout=slave, stderr=slave, close_fds=True,
+        return run_pty(
+            [KEEL, *args],
+            cwd=self.scratch,
+            env=environment,
+            input_bytes=input_bytes,
         )
-        os.close(slave)
-        if input_bytes:
-            try:
-                os.write(master, input_bytes)
-            except OSError:
-                pass
-        output = b""
-        while True:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            output += chunk
-        os.close(master)
-        return process.wait(), output.decode(errors="replace")
 
     def calls(self, command):
         log = self.scratch / "calls.jsonl"
@@ -692,7 +682,8 @@ class TailscaleJoinTests(ConfigureTestCase):
         }))
 
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env
+            "configure", "builder-1", env=self.join_env,
+            input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
         )
 
         self.assertEqual(returncode, 0, output)
@@ -718,7 +709,8 @@ class TailscaleJoinTests(ConfigureTestCase):
 
     def test_join_times_out_when_the_node_never_appears(self):
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env
+            "configure", "builder-1", env=self.join_env,
+            input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
         )
 
         self.assertNotEqual(returncode, 0)
@@ -730,7 +722,8 @@ class TailscaleJoinTests(ConfigureTestCase):
         (self.scratch / "join-fails.txt").write_text("yes\n")
 
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env
+            "configure", "builder-1", env=self.join_env,
+            input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
         )
 
         self.assertNotEqual(returncode, 0)
@@ -1000,6 +993,61 @@ class KeySyncTests(ConfigureTestCase):
 
         self.assert_fails(result, "is not an OpenSSH public key")
         self.assertEqual(self.calls("ansible-playbook"), [])
+
+
+@unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
+class FleetConfigPromptTests(ConfigureTestCase):
+    def setUp(self):
+        super().setUp()
+        self.write_local_tailscale([
+            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("builder-2", ["100.64.0.11"]),
+        ])
+
+    def test_without_a_terminal_writes_nothing_and_uses_defaults(self):
+        result = self.keel("configure", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.scratch / "keel.yaml").exists())
+        first = self.host("builder-1")
+        self.assertEqual(first["keel_git_name"], "")
+        self.assertEqual(first["keel_git_email"], "")
+        self.assertFalse(first["keel_enable_git_signing"])
+
+    def test_a_terminal_prompts_writes_keel_yaml_and_uses_it(self):
+        returncode, output = self.run_pty(
+            "configure", "--", "--check",
+            input_bytes=b"Alex\nalex@example.com\ny\n",
+        )
+
+        self.assertEqual(returncode, 0, output)
+        self.assertIn("keel: wrote", output)
+        written = (self.scratch / "keel.yaml").read_text()
+        self.assertEqual(
+            yaml.safe_load(written),
+            {"defaults": {
+                "git_name": "Alex",
+                "git_email": "alex@example.com",
+                "git_signing": True,
+            }},
+        )
+        first = self.host("builder-1")
+        self.assertEqual(first["keel_git_name"], "Alex")
+        self.assertEqual(first["keel_git_email"], "alex@example.com")
+        self.assertTrue(first["keel_enable_git_signing"])
+
+    def test_an_existing_keel_yaml_is_neither_overwritten_nor_prompted_about(self):
+        sentinel = "defaults:\n  git_name: Original\n"
+        (self.scratch / "keel.yaml").write_text(sentinel)
+
+        returncode, output = self.run_pty(
+            "configure", "--", "--check",
+        )
+
+        self.assertEqual(returncode, 0, output)
+        self.assertNotIn("Git name", output)
+        self.assertEqual((self.scratch / "keel.yaml").read_text(), sentinel)
+        self.assertEqual(self.host("builder-1")["keel_git_name"], "Original")
 
 
 if __name__ == "__main__":

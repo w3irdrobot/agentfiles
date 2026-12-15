@@ -9,7 +9,6 @@ missing from PATH.
 import json
 import os
 import platform
-import pty
 import re
 from pathlib import Path
 import shutil
@@ -18,6 +17,10 @@ import sys
 import tempfile
 import textwrap
 import unittest
+
+import yaml
+
+from tests.pty_support import run_pty
 
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
@@ -220,35 +223,12 @@ class KeelTestCase(unittest.TestCase):
                               capture_output=True, text=True)
 
     def run_pty(self, *args, input_bytes=b"", cwd=None):
-        """Run keel with stdin on a pseudo-terminal and feed it input_bytes."""
-        master, slave = pty.openpty()
-        process = subprocess.Popen(
-            [str(self.keel_bin), *args],
+        return run_pty(
+            [self.keel_bin, *args],
             cwd=self.scratch if cwd is None else cwd,
             env=self.environment,
-            stdin=slave,
-            stdout=slave,
-            stderr=slave,
-            close_fds=True,
+            input_bytes=input_bytes,
         )
-        os.close(slave)
-        if input_bytes:
-            try:
-                os.write(master, input_bytes)
-            except OSError:
-                pass
-        output = b""
-        while True:
-            try:
-                chunk = os.read(master, 4096)
-            except OSError:
-                break
-            if not chunk:
-                break
-            output += chunk
-        os.close(master)
-        returncode = process.wait()
-        return returncode, output.decode(errors="replace")
 
     def calls(self, command):
         log = self.scratch / "calls.jsonl"
@@ -606,6 +586,37 @@ class InitScaffoldTests(KeelTestCase):
         self.commit_all("unpushed")
         return self.git("rev-parse", "HEAD").strip()
 
+    def write_yubikey_identity(self):
+        (self.scratch / "yubikeys.txt").write_text(
+            "#       Serial: 15000001, Slot: 1\n"
+            "#         Name: keel\n"
+            "#      Created: Sat, 12 Dec 2026 12:00:00 +0000\n"
+            "#   PIN policy: Once   (A PIN is required once per session, if set)\n"
+            "# Touch policy: Always (A physical touch is required for every decryption)\n"
+            "#    Recipient: age1yubikey1qkeelone\n"
+            "AGE-PLUGIN-YUBIKEY-1QKEELONE\n"
+        )
+
+    def make_existing_fleet(self):
+        # An already-onboarded fleet: init runs no tofu-init prompts beyond
+        # the Git ones, and onboarding is already done.
+        (self.scratch / "main.tf").write_text("# existing fleet\n")
+        self.onboard_stub_fleet("personal")
+
+    def read_keel_yaml(self):
+        return yaml.safe_load((self.scratch / "keel.yaml").read_text())
+
+    def fleet_config_result(self):
+        nodes = self.scratch / "nodes.json"
+        nodes.write_text(json.dumps({
+            "builder-1": {"public_ip": "198.51.100.10", "exec_user": "agent"},
+        }))
+        return subprocess.run(
+            [sys.executable, str(ROOT / "keel/lib/fleet_config.py"),
+             "--fleet", str(self.scratch), "--nodes-file", str(nodes)],
+            capture_output=True, text=True,
+        )
+
     def test_flags_only_writes_the_fleet_and_runs_tofu_init(self):
         result = self.keel(*self.init_args())
 
@@ -909,19 +920,11 @@ class InitScaffoldTests(KeelTestCase):
         )
         fleet = self.scratch / "personal"
         fleet.mkdir()
-        (self.scratch / "yubikeys.txt").write_text(
-            "#       Serial: 15000001, Slot: 1\n"
-            "#         Name: keel\n"
-            "#      Created: Sat, 12 Dec 2026 12:00:00 +0000\n"
-            "#   PIN policy: Once   (A PIN is required once per session, if set)\n"
-            "# Touch policy: Always (A physical touch is required for every decryption)\n"
-            "#    Recipient: age1yubikey1qkeelone\n"
-            "AGE-PLUGIN-YUBIKEY-1QKEELONE\n"
-        )
+        self.write_yubikey_identity()
 
         returncode, output = self.run_pty(
             "init", "--ref", self.ref,
-            input_bytes=b"\n\n\n\n2\n1\nfixture token\n",
+            input_bytes=b"\n\n\n\n2\n1\nAlex Sears\nalex@example.com\ny\nfixture token\n",
             cwd=fleet,
         )
 
@@ -944,6 +947,98 @@ class InitScaffoldTests(KeelTestCase):
         self.assertIn('fleet_name    = "personal"', tfvars)
         self.assertIn('aws_region    = "us-east-2"', tfvars)
         self.assertIn('instance_type = "t3.medium"', tfvars)
+
+    def test_init_writes_keel_yaml_with_git_config_defaults(self):
+        self.make_existing_fleet()
+        (self.scratch / ".gitconfig").write_text(
+            "[user]\n\tname = Alex Sears\n\temail = alex@example.com\n"
+        )
+
+        returncode, output = self.run_pty("init", input_bytes=b"\n\n\n")
+
+        self.assertEqual(returncode, 0, output)
+        self.assertIn("Git name [Alex Sears]:", output)
+        self.assertIn("Git email [alex@example.com]:", output)
+        self.assertIn("Generate a commit signing key on each node? [Y/n]:", output)
+        self.assertEqual(self.read_keel_yaml(), {
+            "defaults": {
+                "git_name": "Alex Sears",
+                "git_email": "alex@example.com",
+                "git_signing": True,
+            },
+        })
+        self.assertEqual(self.fleet_config_result().returncode, 0)
+
+    def test_init_blank_git_answers_omit_name_and_email(self):
+        self.make_existing_fleet()
+        returncode, output = self.run_pty("init", input_bytes=b"\n\nn\n")
+
+        self.assertEqual(returncode, 0, output)
+        self.assertEqual(self.read_keel_yaml(), {"defaults": {"git_signing": False}})
+        self.assertEqual(self.fleet_config_result().returncode, 0)
+
+    def test_init_keel_yaml_round_trips_a_name_with_quotes_and_a_colon(self):
+        self.make_existing_fleet()
+        name = 'Ada "Ace": Lovelace'
+
+        returncode, output = self.run_pty(
+            "init", input_bytes=f'{name}\n\ny\n'.encode()
+        )
+
+        self.assertEqual(returncode, 0, output)
+        self.assertEqual(self.read_keel_yaml()["defaults"]["git_name"], name)
+        result = self.fleet_config_result()
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_init_keeps_an_existing_keel_yaml_byte_for_byte(self):
+        self.make_existing_fleet()
+        sentinel = "defaults:\n  git_name: Original\n"
+        (self.scratch / "keel.yaml").write_text(sentinel)
+
+        returncode, output = self.run_pty("init", input_bytes=b"\n\n\n")
+
+        self.assertEqual(returncode, 0, output)
+        self.assertNotIn("Git name", output)
+        self.assertEqual((self.scratch / "keel.yaml").read_text(), sentinel)
+
+    def test_init_without_a_terminal_writes_no_keel_yaml(self):
+        self.make_existing_fleet()
+        result = self.keel("init")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.scratch / "keel.yaml").exists())
+
+    def test_init_reprompts_on_an_unrecognized_signing_answer(self):
+        self.make_existing_fleet()
+        returncode, output = self.run_pty(
+            "init", input_bytes=b"\n\nmaybe\nn\n"
+        )
+
+        self.assertEqual(returncode, 0, output)
+        self.assertIn("answer yes or no", output)
+        self.assertEqual(self.read_keel_yaml()["defaults"]["git_signing"], False)
+
+    def test_init_scaffolded_fleet_gets_keel_yaml_before_onboarding(self):
+        self.write_yubikey_identity()
+
+        returncode, output = self.run_pty(
+            "init", "--name", "personal",
+            "--region", "us-east-2", "--instance-type", "t3.medium",
+            "--root-key", str(self.scratch / "r.pub"),
+            "--agent-key", str(self.scratch / "a.pub"),
+            "--key-name", "alex", "--ref", self.ref,
+            input_bytes=b"Alex Sears\nalex@example.com\ny\n1\nfixture token\n",
+        )
+
+        self.assertEqual(returncode, 0, output)
+        self.assertEqual(self.read_keel_yaml(), {
+            "defaults": {
+                "git_name": "Alex Sears",
+                "git_email": "alex@example.com",
+                "git_signing": True,
+            },
+        })
+        self.assertTrue((self.state / "tokens/personal.age").exists())
 
 
 class BootstrapSshTests(KeelTestCase):
