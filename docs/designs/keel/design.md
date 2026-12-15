@@ -14,7 +14,8 @@ done after their combined live AWS, YubiKey, and Bitwarden trial, and
 `keel-checkmode` (PR #33). `keel-tooling` is built and awaits its post-merge
 live trial (D-060). Decisions D-001–D-029 are in the [decision log](decisions.md).
 D-030–D-041 live in the `keel-secrets` and `keel-secrets-ux` Anytype features;
-D-042–D-052 live in `keel-base`; D-053–D-060 live in `keel-tooling`.
+D-042–D-052 live in `keel-base`; D-053–D-060 live in `keel-tooling`;
+D-064–D-069 live in `keel-polish`.
 
 ## The problem
 
@@ -362,7 +363,10 @@ Two small OpenTofu modules live under `keel/tofu/modules/`:
   security group:
   - Looks up the latest official Fedora Cloud AMI for the requested architecture
     (`x86_64` or `arm64`, owned by Fedora's official AWS account `125523088429`),
-    with an optional `ami_id` override.
+    with an optional `ami_id` override. The AMI is chosen when the instance is
+    created; the instance ignores later AMI changes, so a newer Fedora image
+    never plans a replacement. Updates happen in place through `dnf5-automatic`,
+    and replacing a node takes an explicit `-replace` (D-065).
   - Attaches an EBS-encrypted `gp3` root volume and a separate EBS-encrypted
     `gp3` data volume (default sizes configurable). No LUKS inside the guest
     ([D-007](decisions.md#d-007--no-luks-in-the-guest)).
@@ -374,8 +378,9 @@ Two small OpenTofu modules live under `keel/tofu/modules/`:
     (`var.exec_user`, default `agent`) with locked password, no sudo or root
     privileges, and `var.exec_ssh_public_keys`
     ([D-028](decisions.md#d-028--the-execution-user-is-agent-and-root-has-its-own-keys)).
-    A change to either list rebuilds the instance, since cloud-init only runs
-    on first boot.
+    User data, keys included, applies at first boot only: the instance ignores
+    later `user_data` changes. Later key changes reach a running node through
+    `keel configure` (D-065, D-066).
   - Names its AWS resources after the node (`<name>`, `<name>-data`,
     `<name>-kache`) and tags them `keel:node`, `keel:os = fedora`, and
     `keel:purpose` when `var.purpose` is set. AWS's own IDs keep resources
@@ -482,7 +487,9 @@ None block the next feature. These remain:
 
 - **Beta AMI selection:** The AMI lookup matches
   `Fedora-Cloud-Base-AmazonEC2.*` with `most_recent = true`, so it can pick a
-  Beta image from Fedora's account. Use `ami_id` to pin one when that matters.
+  Beta image from Fedora's account. Since existing instances ignore AMI changes
+  (D-065), the lookup only matters when a node is created. Use `ami_id` to pin
+  one when that matters.
 - **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
   fleet contract test match HCL with regular expressions. Harmless refactors can break them.
   Revisit if they start getting in the way.
