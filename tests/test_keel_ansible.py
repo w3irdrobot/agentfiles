@@ -44,11 +44,11 @@ def all_text(relative_path):
 @unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
                      "ansible-playbook not available via KEEL_TOOLS or PATH")
 class SyntaxCheckTest(unittest.TestCase):
-    def test_site_yml_passes_syntax_check(self):
+    def test_site_yaml_passes_syntax_check(self):
         env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
         result = subprocess.run(
             [str(REAL_ANSIBLE_PLAYBOOK), "-i", str(FIXTURE_INVENTORY),
-             "--syntax-check", "keel/ansible/site.yml"],
+             "--syntax-check", "keel/ansible/site.yaml"],
             cwd=ROOT, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0,
                          msg=result.stdout + result.stderr)
@@ -56,7 +56,7 @@ class SyntaxCheckTest(unittest.TestCase):
 
 class SitePlaybookTest(unittest.TestCase):
     def test_wires_all_nine_roles_in_order_with_tags_and_toggles(self):
-        plays = load_yaml("site.yml")
+        plays = load_yaml("site.yaml")
         self.assertEqual(len(plays), 1)
         roles = plays[0]["roles"]
         expected_order = [
@@ -85,8 +85,8 @@ class AutomaticConfTest(unittest.TestCase):
 class BtrfsRoleTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tasks = load_yaml("roles/base/tasks/btrfs.yml")
-        cls.defaults = load_yaml("roles/base/defaults/main.yml")
+        cls.tasks = load_yaml("roles/base/tasks/btrfs.yaml")
+        cls.defaults = load_yaml("roles/base/defaults/main.yaml")
 
     def task_named(self, name):
         return next(t for t in self.tasks if t.get("name") == name)
@@ -154,7 +154,7 @@ class LinkTaskFollowTest(unittest.TestCase):
                     yield task["name"], file_args
 
         found = []
-        for path in sorted(ANSIBLE_DIR.glob("roles/*/tasks/*.yml")):
+        for path in sorted(ANSIBLE_DIR.glob("roles/*/tasks/*.yaml")):
             found.extend(link_tasks(load_yaml(path.relative_to(ANSIBLE_DIR))))
 
         self.assertTrue(found, "expected at least one link task with owner/group")
@@ -166,7 +166,7 @@ class TailscaleRoleTest(unittest.TestCase):
     def test_role_never_runs_tailscale_up(self):
         # keel configure runs the interactive Tailscale login itself, after
         # the playbook, so it can wait for the node and verify SSH.
-        self.assertNotIn("tailscale up", all_text("roles/tailscale/tasks/main.yml"))
+        self.assertNotIn("tailscale up", all_text("roles/tailscale/tasks/main.yaml"))
 
 
 @unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
@@ -190,12 +190,12 @@ class ServiceAfterInstallTest(unittest.TestCase):
     ]
 
     def test_dnf5_automatic_timer_waits_for_its_package(self):
-        self.run_service_play("roles/base/tasks/updates.yml",
+        self.run_service_play("roles/base/tasks/updates.yaml",
                               "Install dnf5-plugin-automatic",
                               "Enable and start dnf5-automatic.timer")
 
     def test_tailscaled_waits_for_its_package(self):
-        self.run_service_play("roles/tailscale/tasks/main.yml",
+        self.run_service_play("roles/tailscale/tasks/main.yaml",
                               "Install tailscale",
                               "Enable and start tailscaled")
 
@@ -244,7 +244,7 @@ class ServiceAfterInstallTest(unittest.TestCase):
 
     def run_play(self, play, check_mode):
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "service-after-install.yml"
+            playbook = Path(tmp) / "service-after-install.yaml"
             playbook.write_text(yaml.safe_dump(play))
             command = [str(REAL_ANSIBLE_PLAYBOOK),
                        "-i", "localhost,", "-c", "local"]

@@ -54,7 +54,7 @@ fleets/
     outputs.tf         # the nodes map `keel ssh` and `keel configure` read
     versions.tf
     terraform.tfvars   # fleet_name, aws_region, instance_type
-    keel.yml           # optional non-secret Ansible defaults and per-node overrides (D-055)
+    keel.yaml          # optional non-secret Ansible defaults and per-node overrides (D-055)
     keys/
       root/alex.pub    # keys allowed in as root
       agent/alex.pub   # keys allowed in as the agent user
@@ -68,7 +68,7 @@ There is no custom YAML schema or compiler in front of OpenTofu: OpenTofu's own
 instance type, disk sizes, execution username), and the `keys/` folders are the
 source of truth for who can log in. Non-secret Ansible-only toggles and settings
 (Git identity, SSH signing, Nix/Cargo/Kache tuning, optional roles) live in an
-optional `keel.yml` beside the `.tf` files so toggling a tool never touches
+optional `keel.yaml` beside the `.tf` files so toggling a tool never touches
 encrypted OpenTofu state (D-055).
 
 Fleet commands work on the current directory unless `--fleet <dir>` points them
@@ -204,7 +204,7 @@ Steps 2 and 3 shared a post-merge trial under D-034.
    `keel ssh`, closing the bootstrap port 22 rule, and check-mode service
    guards (D-042–D-052). Live trial passed 2026-12-14.
 5. **Step 5a — `keel-tooling` (built, awaiting its post-merge live trial):**
-   Optional `keel.yml` fleet config (`fleet_config.py`, D-055), `nix`,
+   Optional `keel.yaml` fleet config (`fleet_config.py`, D-055), `nix`,
    `runtime` (dev CLIs, rootless Podman, optional Kache), `git` (identity, `gh`
    credential helper, optional node-local SSH signing, D-056), `claude`,
    `codex`, `agy` (D-054), `agentfiles` (with optional hourly pull timer,
@@ -261,10 +261,10 @@ Anything after `--` goes to `tofu`, `ssh`, or `ansible-playbook` unchanged.
   ([D-027](decisions.md#d-027--apply-runs-only-a-saved-plan)). A saved plan
   applies without a prompt, so `keel plan` is where I review the change.
 - `keel configure [--fleet <dir>] [--bootstrap] [node] [-- <ansible-playbook args>]`
-  — unlock state once, merge optional `<fleet>/keel.yml` via
+  — unlock state once, merge optional `<fleet>/keel.yaml` via
   `keel/lib/fleet_config.py` (D-055), build a private temporary JSON inventory
-  from `tofu output -json nodes`, and run `keel/ansible/site.yml` against every
-  node or just `[node]`. `site.yml` runs `base`, `tailscale`, `nix`, `runtime`,
+  from `tofu output -json nodes`, and run `keel/ansible/site.yaml` against every
+  node or just `[node]`. `site.yaml` runs `base`, `tailscale`, `nix`, `runtime`,
   `git`, `claude`, `codex`, `agy`, and `agentfiles` in order (each tagged with
   its role name). A first run joins Tailscale interactively, verifies root SSH
   over the tailnet, and prints the `keel plan && keel apply` reminder.
@@ -274,7 +274,7 @@ Anything after `--` goes to `tofu`, `ssh`, or `ansible-playbook` unchanged.
   Join polling uses `KEEL_TAILSCALE_JOIN_TIMEOUT` (default `30` seconds) and
   `KEEL_TAILSCALE_JOIN_INTERVAL` (default `2`).
 - `keel verify [--fleet <dir>] [--bootstrap] [node]` — unlock state once, unset
-  `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`, merge `<fleet>/keel.yml` via
+  `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`, merge `<fleet>/keel.yaml` via
   `fleet_config.py`, and run read-only SSH probes (`root` for mounts,
   `dnf5-automatic.timer`, `nix-daemon`, reboot note, and Tailscale status;
   `exec_user` for `node-tools`, enabled `podman`/`kache`, `git`/`gh`/signing,
@@ -401,9 +401,9 @@ and fails if a set ID doesn't match.
 
 ### Core coding-node roles (`keel-tooling`, step 5a)
 
-After `base` and `tailscale`, `keel/ansible/site.yml` configures the rest of
+After `base` and `tailscale`, `keel/ansible/site.yaml` configures the rest of
 the core coding node using defaults and per-node overrides from optional
-`<fleet>/keel.yml` (D-054–D-057):
+`<fleet>/keel.yaml` (D-054–D-057):
 
 - **`nix`:** Installs Fedora's `nix` and `nix-daemon`, renders `/etc/nix/nix.conf`
   (flakes, sandbox, `exec_user` allowed but untrusted, job/core/GC limits),

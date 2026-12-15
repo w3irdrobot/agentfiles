@@ -369,8 +369,8 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(set(self.inventory()["all"]["hosts"]), {"builder-2"})
         self.assertEqual(self.host("builder-2")["ansible_host"], "100.64.0.11")
 
-    def test_keel_yml_defaults_and_node_overrides_reach_the_inventory(self):
-        (self.scratch / "keel.yml").write_text(textwrap.dedent("""\
+    def test_keel_yaml_defaults_and_node_overrides_reach_the_inventory(self):
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
             defaults:
               git_name: Alex
               git_email: alex@example.com
@@ -399,8 +399,8 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(second["keel_nix_cores"], 8)
         self.assertFalse(second["keel_enable_kache"])
 
-    def test_invalid_keel_yml_fails_before_ansible(self):
-        (self.scratch / "keel.yml").write_text(
+    def test_invalid_keel_yaml_fails_before_ansible(self):
+        (self.scratch / "keel.yaml").write_text(
             "nodes:\n  ghost:\n    agy: false\n"
         )
 
@@ -411,8 +411,8 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(self.calls("ansible-playbook"), [])
         self.assertFalse((self.scratch / "inventory.json").exists())
 
-    def test_keel_yml_wrong_type_fails_before_ansible(self):
-        (self.scratch / "keel.yml").write_text(
+    def test_keel_yaml_wrong_type_fails_before_ansible(self):
+        (self.scratch / "keel.yaml").write_text(
             "defaults:\n  nix_max_jobs: true\n"
         )
 
@@ -507,7 +507,7 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         args = self.ansible_call()["args"]
         self.assertEqual(args[0], "-i")
-        self.assertEqual(args[2], str(ROOT / "keel/ansible/site.yml"))
+        self.assertEqual(args[2], str(ROOT / "keel/ansible/site.yaml"))
         self.assertEqual(args[3:], ["--check", "--diff", "--tags", "base"])
         self.assertEqual(
             self.ansible_call()["ansible_config"],

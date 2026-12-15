@@ -60,13 +60,13 @@ def task_named(tasks, name):
     return next(task for task in tasks if task.get("name") == name)
 
 
-def fleet_hostvars(keel_yml=None):
+def fleet_hostvars(keel_yaml=None):
     """Hostvars for one node as keel configure builds them."""
     nodes = {NODE_NAME: {"public_ip": "198.51.100.10", "admin_user": "fedora",
                          "exec_user": EXEC_USER}}
     with tempfile.TemporaryDirectory() as fleet:
-        if keel_yml:
-            (Path(fleet) / "keel.yml").write_text(keel_yml)
+        if keel_yaml:
+            (Path(fleet) / "keel.yaml").write_text(keel_yaml)
         result = subprocess.run(
             [sys.executable, str(FLEET_CONFIG), "--fleet", fleet],
             input=json.dumps(nodes), capture_output=True, text=True, check=True)
@@ -78,7 +78,7 @@ def fleet_hostvars(keel_yml=None):
 def run_playbook(play, extra_vars, check_mode=False):
     """Run a play on localhost with the role's defaults and vars loaded."""
     with tempfile.TemporaryDirectory() as tmp:
-        playbook = Path(tmp) / "play.yml"
+        playbook = Path(tmp) / "play.yaml"
         playbook.write_text(yaml.safe_dump(play))
         vars_file = Path(tmp) / "vars.json"
         vars_file.write_text(json.dumps(extra_vars))
@@ -100,8 +100,8 @@ def local_play(tasks):
     return [{
         "hosts": "localhost",
         "gather_facts": False,
-        "vars_files": [str(ROLE_DIR / "defaults/main.yml"),
-                       str(ROLE_DIR / "vars/main.yml")],
+        "vars_files": [str(ROLE_DIR / "defaults/main.yaml"),
+                       str(ROLE_DIR / "vars/main.yaml")],
         "tasks": tasks,
     }]
 
@@ -113,10 +113,10 @@ def task_results(result):
             for play in report["plays"] for task in play["tasks"]}
 
 
-def render(out_dir, home, keel_yml=None):
+def render(out_dir, home, keel_yaml=None):
     """Render every role template into out_dir for a node whose home is `home`."""
     Path(out_dir).mkdir(parents=True, exist_ok=True)
-    extra_vars = fleet_hostvars(keel_yml)
+    extra_vars = fleet_hostvars(keel_yaml)
     extra_vars.update(keel_exec_home=str(home),
                       keel_agentfiles_dest=str(home / "checkout"))
     template = {
@@ -156,7 +156,7 @@ class SyntaxCheckTest(unittest.TestCase):
         play = [{"hosts": "all", "become": True,
                  "roles": [{"role": "agentfiles", "tags": ["agentfiles"]}]}]
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "agentfiles.yml"
+            playbook = Path(tmp) / "agentfiles.yaml"
             playbook.write_text(yaml.safe_dump(play))
             env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
             result = subprocess.run(
@@ -347,9 +347,9 @@ class StandaloneSyncScriptTest(SyncScriptFixture):
 
 @needs_ansible
 class LinkToolSelectionTest(unittest.TestCase):
-    def link_args(self, keel_yml):
+    def link_args(self, keel_yaml):
         with tempfile.TemporaryDirectory() as tmp:
-            rendered = render(Path(tmp), Path(tmp) / "home", keel_yml)
+            rendered = render(Path(tmp), Path(tmp) / "home", keel_yaml)
             script = rendered["keel-agentfiles-sync.sh"].read_text()
         return re.search(r"(?m)^readonly LINK_ARGS=\((.*)\)$", script).group(1)
 
@@ -400,9 +400,9 @@ class NodeGuidanceTest(unittest.TestCase):
         "keel_enable_git_signing",
     }
 
-    def render_node_md(self, keel_yml=None):
+    def render_node_md(self, keel_yaml=None):
         with tempfile.TemporaryDirectory() as tmp:
-            extra = fleet_hostvars(keel_yml)
+            extra = fleet_hostvars(keel_yaml)
             template = {
                 "name": "Render node.md",
                 "ansible.builtin.template": {
@@ -449,21 +449,21 @@ class NodeGuidanceTest(unittest.TestCase):
 
 class TaskContractTest(unittest.TestCase):
     def test_node_md_never_replaces_operator_edits(self):
-        task = task_named(load_tasks("main.yml"), "Write the node guidance for agents")
+        task = task_named(load_tasks("main.yaml"), "Write the node guidance for agents")
         self.assertIs(task["ansible.builtin.template"]["force"], False)
 
     def test_existing_checkout_is_never_updated(self):
-        task = task_named(load_tasks("main.yml"), "Clone agentfiles")
+        task = task_named(load_tasks("main.yaml"), "Clone agentfiles")
         command = task["ansible.builtin.command"]
         self.assertEqual(command["argv"][:2], ["git", "clone"])
         self.assertEqual(command["creates"], "{{ keel_agentfiles_dest }}")
 
     def test_user_timer_tasks_reach_the_users_systemd_bus(self):
-        enable = task_named(load_tasks("sync_timer.yml"),
+        enable = task_named(load_tasks("sync_timer.yaml"),
                             "Enable and start keel-agentfiles-sync.timer")
-        disable = task_named(load_tasks("sync_timer_off.yml"),
+        disable = task_named(load_tasks("sync_timer_off.yaml"),
                              "Stop and disable keel-agentfiles-sync.timer")
-        with open(ROLE_DIR / "vars/main.yml") as handle:
+        with open(ROLE_DIR / "vars/main.yaml") as handle:
             role_vars = yaml.safe_load(handle)
         self.assertEqual(role_vars["keel_exec_user_systemd_env"], {
             "XDG_RUNTIME_DIR": "{{ keel_exec_runtime_dir }}",
@@ -492,7 +492,7 @@ class LinkTaskTest(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.home = Path(tmp.name) / "home"
         self.home.mkdir()
-        tasks = load_tasks("main.yml")
+        tasks = load_tasks("main.yaml")
         self.tasks = []
         for name in self.TASK_NAMES:
             task = dict(task_named(tasks, name))
@@ -551,7 +551,7 @@ class TimerAfterLingerTest(unittest.TestCase):
     ]
 
     def test_timer_start_waits_for_lingering_and_units(self):
-        enable = task_named(load_tasks("sync_timer.yml"),
+        enable = task_named(load_tasks("sync_timer.yaml"),
                             "Enable and start keel-agentfiles-sync.timer")
         for label, check_mode, linger, units, bus, runs in self.SCENARIOS:
             with self.subTest(label):

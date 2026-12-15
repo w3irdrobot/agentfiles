@@ -1,6 +1,6 @@
 ---
 # Nix daemon build limits. min-free/max-free are byte counts; fleet_config.py
-# supplies per-node overrides from keel.yml, and these match its defaults.
+# supplies per-node overrides from keel.yaml, and these match its defaults.
 keel_nix_max_jobs: 2
 keel_nix_cores: 4
 keel_nix_min_free: "10737418240"

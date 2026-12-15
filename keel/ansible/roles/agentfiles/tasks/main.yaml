@@ -76,9 +76,9 @@
     key: "{{ keel_exec_user }}"
 
 - name: Set up the hourly agentfiles pull timer
-  ansible.builtin.import_tasks: sync_timer.yml
+  ansible.builtin.import_tasks: sync_timer.yaml
   when: keel_enable_agentfiles_pull_timer | bool
 
 - name: Turn off the hourly agentfiles pull timer
-  ansible.builtin.import_tasks: sync_timer_off.yml
+  ansible.builtin.import_tasks: sync_timer_off.yaml
   when: not (keel_enable_agentfiles_pull_timer | bool)

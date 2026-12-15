@@ -724,7 +724,7 @@ verify_fleet() {
 	verify_validate_nodes "$nodes"
 	if ! fleet_hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
 		--fleet "$fleet" <<<"$nodes")"; then
-		die "couldn't build the fleet configuration from $fleet/keel.yml"
+		die "couldn't build the fleet configuration from $fleet/keel.yaml"
 	fi
 	verify_select_targets "$nodes"
 	verify_validate_targets "$nodes"

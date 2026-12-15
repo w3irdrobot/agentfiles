@@ -138,7 +138,7 @@ class GitRoleBoundaryTest(unittest.TestCase):
                 self.assertNotIn("gh auth login", path.read_text(), msg=str(path))
 
     def test_defaults_define_expected_role_variables(self):
-        defaults = yaml.safe_load((ROLE_DIR / "defaults" / "main.yml").read_text())
+        defaults = yaml.safe_load((ROLE_DIR / "defaults" / "main.yaml").read_text())
         self.assertEqual(
             defaults,
             {
@@ -245,7 +245,7 @@ class GitRoleSyntaxCheckTest(unittest.TestCase):
             }
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "git-syntax.yml"
+            playbook = Path(tmp) / "git-syntax.yaml"
             playbook.write_text(yaml.safe_dump(play))
             env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
             result = subprocess.run(
@@ -282,8 +282,8 @@ class GitRoleExecutionTest(unittest.TestCase):
         git_signing=False,
         extra_path=None,
     ):
-        defaults = yaml.safe_load((ROLE_DIR / "defaults" / "main.yml").read_text())
-        tasks = yaml.safe_load((ROLE_DIR / "tasks" / "main.yml").read_text())
+        defaults = yaml.safe_load((ROLE_DIR / "defaults" / "main.yaml").read_text())
+        tasks = yaml.safe_load((ROLE_DIR / "tasks" / "main.yaml").read_text())
         role_vars = rewrite_value(defaults, home_dir)
         role_vars.update(
             {
@@ -304,7 +304,7 @@ class GitRoleExecutionTest(unittest.TestCase):
             }
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "git-role.yml"
+            playbook = Path(tmp) / "git-role.yaml"
             playbook.write_text(yaml.safe_dump(play))
             command = [
                 str(REAL_ANSIBLE_PLAYBOOK),

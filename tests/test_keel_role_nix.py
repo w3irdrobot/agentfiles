@@ -40,7 +40,7 @@ def render_template(name, variables):
     """Render a role template with the pinned ansible-playbook."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "rendered"
-        playbook = Path(tmp) / "render.yml"
+        playbook = Path(tmp) / "render.yaml"
         play = {
             "hosts": "localhost",
             "gather_facts": False,
@@ -90,7 +90,7 @@ def parse_ini_lines(text):
 class SyntaxCheckTest(unittest.TestCase):
     def test_nix_role_passes_syntax_check(self):
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "nix-role-check.yml"
+            playbook = Path(tmp) / "nix-role-check.yaml"
             playbook.write_text(
                 "- hosts: localhost\n"
                 "  gather_facts: false\n"
@@ -283,7 +283,7 @@ HANDLER_CHECK_MODE_GUARD = "not ansible_check_mode"
 
 class CheckModeGuardsTest(unittest.TestCase):
     def test_service_tasks_are_guarded_by_the_package_result(self):
-        tasks = load_role_yaml("tasks/main.yml")
+        tasks = load_role_yaml("tasks/main.yaml")
         service_tasks = [t for t in tasks if is_systemd_service_task(t)]
         self.assertTrue(service_tasks, "expected at least one systemd service task")
         for task in service_tasks:
@@ -291,7 +291,7 @@ class CheckModeGuardsTest(unittest.TestCase):
                              task["name"])
 
     def test_restart_handler_is_guarded_for_check_mode(self):
-        handlers = load_role_yaml("handlers/main.yml")
+        handlers = load_role_yaml("handlers/main.yaml")
         service_handlers = [t for t in handlers if is_systemd_service_task(t)]
         self.assertTrue(service_handlers, "expected a nix-daemon restart handler")
         for handler in service_handlers:
@@ -299,11 +299,11 @@ class CheckModeGuardsTest(unittest.TestCase):
                              handler["name"])
 
     def test_nix_conf_change_notifies_the_restart_handler(self):
-        tasks = load_role_yaml("tasks/main.yml")
+        tasks = load_role_yaml("tasks/main.yaml")
         render = next(t for t in tasks
                       if t.get("name") == "Render /etc/nix/nix.conf")
         self.assertIn("Restart nix-daemon", str(render.get("notify", "")))
-        handlers = load_role_yaml("handlers/main.yml")
+        handlers = load_role_yaml("handlers/main.yaml")
         handler_names = [h.get("name") for h in handlers]
         self.assertIn("Restart nix-daemon", handler_names)
 
@@ -321,7 +321,7 @@ class DirectoryOwnershipTest(unittest.TestCase):
     ]
 
     def directory_tasks(self):
-        tasks = load_role_yaml("tasks/main.yml")
+        tasks = load_role_yaml("tasks/main.yaml")
         return [task for task in tasks
                 if task.get("ansible.builtin.file", {}).get("state") == "directory"]
 

@@ -4,7 +4,7 @@
     name: "{{ keel_node_name }}"
 
 - name: Set up the Btrfs data volume
-  ansible.builtin.import_tasks: btrfs.yml
+  ansible.builtin.import_tasks: btrfs.yaml
 
 - name: Configure automatic updates
-  ansible.builtin.import_tasks: updates.yml
+  ansible.builtin.import_tasks: updates.yaml

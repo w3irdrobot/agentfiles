@@ -20,7 +20,7 @@ keel_agentfiles_sync_script: "{{ keel_exec_home }}/.local/libexec/keel-agentfile
 keel_agentfiles_user_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
 
 # The execution user's systemd manager, reached from Ansible's become session,
-# which has no login session of its own. Needs the getent lookup in main.yml.
+# which has no login session of its own. Needs the getent lookup in main.yaml.
 keel_exec_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
 keel_exec_user_bus: "{{ keel_exec_runtime_dir }}/bus"
 keel_exec_user_systemd_env:

@@ -403,7 +403,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("verify [--fleet <dir>] [--bootstrap] [node]", result.stdout)
 
     def test_healthy_node_with_pending_logins_exits_zero_and_prints_checklist(self):
-        (self.scratch / "keel.yml").write_text(textwrap.dedent("""\
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
             defaults:
               git_name: "Alex Example"
               git_email: "alex@example.com"
@@ -485,7 +485,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[fail] dnf5-automatic.timer: timer not active", result.stdout)
 
     def test_provisioned_exec_failure_exits_nonzero(self):
-        (self.scratch / "keel.yml").write_text("defaults:\n  git_signing: true\n")
+        (self.scratch / "keel.yaml").write_text("defaults:\n  git_signing: true\n")
         # Loosen signing key permissions and strip auto-update guard from agy wrapper.
         (self.node_home / ".ssh/id_ed25519_signing").chmod(0o644)
         write_exec(self.node_home / ".local/bin/agy", "#!/bin/bash\necho '1.5.30'\n")
@@ -544,8 +544,8 @@ class VerifyTestCase(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] ssh root@100.64.0.10 failed", result.stdout)
 
-    def test_disabled_roles_in_keel_yml_are_skipped(self):
-        (self.scratch / "keel.yml").write_text(textwrap.dedent("""\
+    def test_disabled_roles_in_keel_yaml_are_skipped(self):
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
             defaults:
               podman: false
               kache: false

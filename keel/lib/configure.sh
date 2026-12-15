@@ -166,7 +166,7 @@ configure_build_inventory() {
 	local index
 
 	if ! fleet_hostvars="$(configure_fleet_hostvars "$nodes_json")"; then
-		die "couldn't build the fleet configuration from $fleet/keel.yml"
+		die "couldn't build the fleet configuration from $fleet/keel.yaml"
 	fi
 	checkout="$(agentfiles_root)"
 	common_args="$(configure_ansible_ssh_common_args)"
@@ -195,7 +195,7 @@ configure_run_playbook() {
 	checkout="$(agentfiles_root)"
 	ANSIBLE_CONFIG="$checkout/keel/ansible/ansible.cfg" \
 		"$ANSIBLE_PLAYBOOK" -i "$inventory_file" \
-		"$checkout/keel/ansible/site.yml" "$@"
+		"$checkout/keel/ansible/site.yaml" "$@"
 }
 
 # True when the ansible-playbook arguments ask for a run that changes nothing:
@@ -330,7 +330,7 @@ configure_fleet() {
 	configure_validate_targets "$nodes"
 	configure_resolve_targets "$nodes"
 
-	# Ansible's yaml/json inventory plugin only accepts .yml, .yaml, and .json
+	# Ansible's yaml/json inventory plugin only accepts YAML- and JSON-named
 	# files; an extensionless mktemp file falls through to the ini plugin.
 	# mktemp -d is portable (no GNU-only --suffix) and makes it mode 0700.
 	if ! configure_inventory_dir="$(mktemp -d)"; then

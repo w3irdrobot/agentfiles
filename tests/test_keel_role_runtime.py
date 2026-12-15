@@ -57,7 +57,7 @@ def file_mode(path):
     return stat.S_IMODE(path.stat().st_mode)
 
 
-def fleet_hostvars(keel_yml=None):
+def fleet_hostvars(keel_yaml=None):
     """Per-node hostvars produced by fleet_config.py, matching keel configure."""
     nodes = {
         NODE_NAME: {
@@ -67,8 +67,8 @@ def fleet_hostvars(keel_yml=None):
         }
     }
     with tempfile.TemporaryDirectory() as fleet:
-        if keel_yml:
-            (Path(fleet) / "keel.yml").write_text(keel_yml)
+        if keel_yaml:
+            (Path(fleet) / "keel.yaml").write_text(keel_yaml)
         result = subprocess.run(
             [sys.executable, str(FLEET_CONFIG), "--fleet", fleet],
             input=json.dumps(nodes),
@@ -85,13 +85,13 @@ def render_template(name, variables):
     """Render a runtime role template with the pinned ansible-playbook."""
     with tempfile.TemporaryDirectory() as tmp:
         out = Path(tmp) / "rendered"
-        playbook = Path(tmp) / "render.yml"
+        playbook = Path(tmp) / "render.yaml"
         vars_file = Path(tmp) / "vars.json"
         vars_file.write_text(json.dumps(variables))
         play = {
             "hosts": "localhost",
             "gather_facts": False,
-            "vars_files": [str(ROLE_DIR / "defaults" / "main.yml")],
+            "vars_files": [str(ROLE_DIR / "defaults" / "main.yaml")],
             "tasks": [
                 {
                     "ansible.builtin.template": {
@@ -210,7 +210,7 @@ def write_executable(path, content):
 
 class RuntimeRoleContractTest(unittest.TestCase):
     def test_defaults_define_expected_runtime_variables(self):
-        defaults = load_yaml("defaults/main.yml")
+        defaults = load_yaml("defaults/main.yaml")
         self.assertEqual(
             defaults,
             {
@@ -223,10 +223,10 @@ class RuntimeRoleContractTest(unittest.TestCase):
         )
 
     def test_podman_installs_only_rootless_packages_and_never_mentions_docker(self):
-        podman_text = (ROLE_DIR / "tasks" / "podman.yml").read_text()
+        podman_text = (ROLE_DIR / "tasks" / "podman.yaml").read_text()
         self.assertNotIn("docker", podman_text.lower())
 
-        tasks = load_yaml("tasks/podman.yml")
+        tasks = load_yaml("tasks/podman.yaml")
         dnf_tasks = [t for t in tasks if "ansible.builtin.dnf" in t]
         self.assertEqual(len(dnf_tasks), 1)
         self.assertEqual(
@@ -242,8 +242,8 @@ class RuntimeRoleContractTest(unittest.TestCase):
             self.assertNotIn("ansible.builtin.group", task)
 
     def test_directories_under_exec_home_own_every_parent_before_children(self):
-        main_tasks = load_yaml("tasks/main.yml")
-        kache_tasks = load_yaml("tasks/kache.yml")
+        main_tasks = load_yaml("tasks/main.yaml")
+        kache_tasks = load_yaml("tasks/kache.yaml")
 
         def collect_dir_specs(tasks):
             specs = []
@@ -302,8 +302,8 @@ class RuntimeRoleContractTest(unittest.TestCase):
                     links.append((task["name"], file_args))
             return links
 
-        main_links = collect_link_tasks(load_yaml("tasks/main.yml"))
-        kache_links = collect_link_tasks(load_yaml("tasks/kache.yml"))
+        main_links = collect_link_tasks(load_yaml("tasks/main.yaml"))
+        kache_links = collect_link_tasks(load_yaml("tasks/kache.yaml"))
         link_tasks = main_links + kache_links
         self.assertEqual(len(link_tasks), 2)
         for name, file_args in link_tasks:
@@ -311,7 +311,7 @@ class RuntimeRoleContractTest(unittest.TestCase):
             self.assertIs(file_args.get("force"), True, msg=name)
 
     def test_subid_grep_command_matches_only_exact_user_prefix(self):
-        tasks = load_yaml("tasks/podman.yml")
+        tasks = load_yaml("tasks/podman.yaml")
         check_task_name = (
             "Check whether the exec user has a subordinate UID range"
         )
@@ -359,7 +359,7 @@ class RuntimeSyntaxCheckTest(unittest.TestCase):
             }
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "runtime-syntax.yml"
+            playbook = Path(tmp) / "runtime-syntax.yaml"
             playbook.write_text(yaml.safe_dump(play))
             env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
             result = subprocess.run(
@@ -544,8 +544,8 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
             "/etc/subuid": str(sandbox["subuid"]),
             "/etc/subgid": str(sandbox["subgid"]),
         }
-        defaults = load_yaml("defaults/main.yml")
-        tasks = load_yaml("tasks/main.yml")
+        defaults = load_yaml("defaults/main.yaml")
+        tasks = load_yaml("tasks/main.yaml")
         role_vars = dict(defaults)
         role_vars.update(
             {
@@ -564,7 +564,7 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
             }
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "runtime-role.yml"
+            playbook = Path(tmp) / "runtime-role.yaml"
             playbook.write_text(yaml.safe_dump(play))
             command = [
                 str(REAL_ANSIBLE_PLAYBOOK),
