@@ -1,13 +1,14 @@
 """Behavior tests for the nix role (keel/ansible/roles/nix).
 
-The syntax-check and template-render tests run the real pinned
-ansible-playbook when one is available via KEEL_TOOLS or PATH. The rest run
-the rendered shell helper in a clean bash, run the build helper against a
-stub nix, and inspect the service tasks' check-mode guards.
+The syntax-check, template-render, and labeling-play tests run the real
+pinned ansible-playbook when one is available via KEEL_TOOLS or PATH. The
+rest run the rendered shell helper in a clean bash, run the build helper
+against a stub nix, and inspect the role's task structure.
 """
 
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tempfile
@@ -272,12 +273,33 @@ def load_role_yaml(relative_path):
         return yaml.safe_load(handle)
 
 
+def write_executable(path, content):
+    path.write_text(textwrap.dedent(content))
+    path.chmod(0o755)
+    return path
+
+
+def parse_recap_counts(output):
+    match = re.search(
+        r"localhost\s+:\s+ok=(\d+)\s+changed=(\d+)\s+unreachable=(\d+)\s+failed=(\d+)",
+        output,
+    )
+    if not match:
+        raise AssertionError(f"missing PLAY RECAP in ansible output:\n{output}")
+    return {
+        "ok": int(match.group(1)),
+        "changed": int(match.group(2)),
+        "unreachable": int(match.group(3)),
+        "failed": int(match.group(4)),
+    }
+
+
 def is_systemd_service_task(task):
     return "ansible.builtin.systemd_service" in task
 
 
-SERVICE_CHECK_MODE_GUARD = (
-    "not (ansible_check_mode and keel_nix_pkg is changed)")
+# Skip in --check on a fresh node, where the packages were not installed.
+FRESH_CHECK_GUARD = "not (ansible_check_mode and keel_nix_pkg is changed)"
 HANDLER_CHECK_MODE_GUARD = "not ansible_check_mode"
 
 
@@ -287,7 +309,7 @@ class CheckModeGuardsTest(unittest.TestCase):
         service_tasks = [t for t in tasks if is_systemd_service_task(t)]
         self.assertTrue(service_tasks, "expected at least one systemd service task")
         for task in service_tasks:
-            self.assertEqual(task.get("when"), SERVICE_CHECK_MODE_GUARD,
+            self.assertEqual(task.get("when"), FRESH_CHECK_GUARD,
                              task["name"])
 
     def test_restart_handler_is_guarded_for_check_mode(self):
@@ -348,6 +370,262 @@ class DirectoryOwnershipTest(unittest.TestCase):
         self.assertEqual(len(tasks), 1, "~/.bashrc.d is not managed")
         self.assertEqual(tasks[0].get("owner"), self.EXEC_USER)
         self.assertEqual(tasks[0].get("group"), self.EXEC_USER)
+
+
+SOCKET_FCONTEXT_PATTERN = "/nix/var/nix/daemon-socket(/.*)?"
+
+
+class SelinuxLabelingTest(unittest.TestCase):
+    """The nix role labels the daemon socket directory var_run_t before the
+    socket starts (D-064), skipping cleanly when SELinux or its tools are
+    missing and on a fresh node's --check run."""
+
+    ADD_TASK = "Add the Nix daemon socket file context"
+    RELABEL_TASK = "Relabel the Nix daemon socket directory"
+    SOCKET_TASK = "Enable and start nix-daemon.socket"
+    SELINUX_PROBE_TASK = "Check whether SELinux is enabled"
+    TOOLS_PROBE_TASK = "Check whether semanage and restorecon are available"
+    FCONTEXT_PROBE_TASK = ("Check whether the Nix daemon socket file context "
+                           "already exists")
+    PROBE_TASKS = (SELINUX_PROBE_TASK, TOOLS_PROBE_TASK, FCONTEXT_PROBE_TASK)
+
+    # The fcontext probe waits for the two earlier probes; the mutations
+    # also skip a fresh node's --check run, where the packages were not
+    # installed.
+    PROBE_WHEN = ["keel_nix_selinux.rc == 0", "keel_nix_selinux_tools.rc == 0"]
+    LABELING_WHEN = [*PROBE_WHEN, FRESH_CHECK_GUARD]
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tasks = load_role_yaml("tasks/main.yaml")
+
+    def task(self, name):
+        return next(t for t in self.tasks if t.get("name") == name)
+
+    def task_index(self, name):
+        return next(i for i, t in enumerate(self.tasks) if t.get("name") == name)
+
+    def test_file_context_rule_pins_the_socket_directory_to_var_run_t(self):
+        add = self.task(self.ADD_TASK)
+        self.assertEqual(
+            add["ansible.builtin.command"],
+            f"semanage fcontext -a -t var_run_t '{SOCKET_FCONTEXT_PATTERN}'",
+        )
+
+    def test_relabel_task_reports_changed_only_when_restorecon_moves_something(self):
+        relabel = self.task(self.RELABEL_TASK)
+        self.assertEqual(
+            relabel["ansible.builtin.command"],
+            "restorecon -R -v /nix/var/nix/daemon-socket",
+        )
+        self.assertEqual(relabel["changed_when"],
+                         "keel_nix_restorecon.stdout != ''")
+
+    def test_labeling_runs_before_the_socket_starts(self):
+        socket = self.task_index(self.SOCKET_TASK)
+        self.assertLess(self.task_index(self.ADD_TASK), socket)
+        self.assertLess(self.task_index(self.RELABEL_TASK), socket)
+
+    def test_labeling_skips_without_selinux_or_tools_and_in_fresh_check_mode(self):
+        # The rule-missing condition stays last in the add task's guard:
+        # Jinja evaluates the conditions in order, so the probe's rc is only
+        # read on runs where the probe actually ran.
+        self.assertEqual(self.task(self.FCONTEXT_PROBE_TASK)["when"],
+                         self.PROBE_WHEN)
+        self.assertEqual(self.task(self.RELABEL_TASK)["when"],
+                         self.LABELING_WHEN)
+        self.assertEqual(self.task(self.ADD_TASK)["when"],
+                         [*self.LABELING_WHEN,
+                          "keel_nix_socket_fcontext.rc != 0"])
+
+    def test_the_probe_looks_for_the_rule_the_add_task_installs(self):
+        probe = self.task(self.FCONTEXT_PROBE_TASK)["ansible.builtin.shell"]
+        self.assertIn(f"grep -F '{SOCKET_FCONTEXT_PATTERN}'", probe)
+
+    def test_probes_never_fail_the_play_and_stay_read_only(self):
+        for name in self.PROBE_TASKS:
+            probe = self.task(name)
+            self.assertIs(probe["changed_when"], False, name)
+            self.assertIs(probe["failed_when"], False, name)
+            self.assertIs(probe["check_mode"], False, name)
+
+
+@unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
+                     "ansible-playbook not available via KEEL_TOOLS or PATH")
+class SelinuxLabelingExecutionTest(unittest.TestCase):
+    """Run the nix role's real install, labeling, and service tasks against
+    stubbed SELinux tools.
+
+    The stubs model the SELinux userland the role expects on Fedora: semanage
+    keeps the added rule in a file so a rerun finds it, and restorecon prints
+    a Relabeled line exactly once per added rule, the way the real tool
+    relabels files that predate the rule.
+
+    The role's file, template, and copy tasks stay out of the play: they
+    target root-owned paths a test run has no business touching, and the
+    labeling behavior does not depend on them.
+    """
+
+    SERVICE_CALLS = [
+        "systemd nix-daemon.socket started",
+        "systemd nix-daemon.service started",
+    ]
+    FULL_RUN_CALLS = [
+        "selinuxenabled",
+        "semanage fcontext -l",
+        f"semanage fcontext -a -t var_run_t {SOCKET_FCONTEXT_PATTERN}",
+        "restorecon -R -v /nix/var/nix/daemon-socket",
+        *SERVICE_CALLS,
+    ]
+
+    def make_sandbox(self, tmp, *, selinux=True, semanage=True):
+        stub_bin = tmp / "bin"
+        stub_bin.mkdir()
+        calls = tmp / "calls.log"
+        fcontexts = tmp / "fcontexts"
+        needs_relabel = tmp / "needs-relabel"
+
+        write_executable(
+            stub_bin / "selinuxenabled",
+            "#!/bin/sh\n"
+            f'echo "selinuxenabled" >> "{calls}"\n'
+            f"exit {0 if selinux else 1}\n",
+        )
+        if semanage:
+            write_executable(
+                stub_bin / "semanage",
+                f'''\
+                #!/bin/sh
+                echo "semanage $*" >> "{calls}"
+                case "$1:$2" in
+                  fcontext:-l)
+                    [ -f "{fcontexts}" ] && cat "{fcontexts}"
+                    exit 0
+                    ;;
+                  fcontext:-a)
+                    # $5 is the pattern in: semanage fcontext -a -t TYPE PATTERN
+                    echo "$5" >> "{fcontexts}"
+                    : > "{needs_relabel}"
+                    exit 0
+                    ;;
+                esac
+                echo "unexpected semanage call: $*" >&2
+                exit 2
+                ''',
+            )
+        write_executable(
+            stub_bin / "restorecon",
+            f'''\
+            #!/bin/sh
+            echo "restorecon $*" >> "{calls}"
+            if [ -e "{needs_relabel}" ]; then
+              echo "Relabeled /nix/var/nix/daemon-socket from default_t to var_run_t"
+              rm -f "{needs_relabel}"
+            fi
+            exit 0
+            ''',
+        )
+        return {"stub_bin": stub_bin, "calls": calls, "fcontexts": fcontexts}
+
+    def labeling_play(self, sandbox, *, dnf_changed):
+        """The role's real dnf, command, and service tasks, in file order."""
+        calls = sandbox["calls"]
+        play_tasks = []
+        for task in load_role_yaml("tasks/main.yaml"):
+            if "ansible.builtin.dnf" in task:
+                play_tasks.append({
+                    "name": task["name"],
+                    "ansible.builtin.debug": {"msg": "dnf stub"},
+                    "changed_when": dnf_changed,
+                    "register": task["register"],
+                })
+            elif "ansible.builtin.systemd_service" in task:
+                service = task["ansible.builtin.systemd_service"]
+                stub = {
+                    "name": task["name"],
+                    "ansible.builtin.shell": (
+                        f'echo "systemd {service["name"]} {service["state"]}"'
+                        f' >> "{calls}"'
+                    ),
+                    "changed_when": False,
+                }
+                if "when" in task:
+                    stub["when"] = task["when"]
+                play_tasks.append(stub)
+            elif ("ansible.builtin.command" in task
+                  or "ansible.builtin.shell" in task):
+                play_tasks.append(task)
+        return [{
+            "hosts": "localhost",
+            "connection": "local",
+            "gather_facts": False,
+            "tasks": play_tasks,
+        }]
+
+    def run_play(self, sandbox, *, dnf_changed, check_mode=False):
+        with tempfile.TemporaryDirectory() as tmp:
+            playbook = Path(tmp) / "nix-labeling.yaml"
+            playbook.write_text(yaml.safe_dump(
+                self.labeling_play(sandbox, dnf_changed=dnf_changed)))
+            command = [str(REAL_ANSIBLE_PLAYBOOK),
+                       "-i", "localhost,", "-c", "local"]
+            if check_mode:
+                command.extend(["--check", "--diff"])
+            command.append(str(playbook))
+            env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+            env["PATH"] = f"{sandbox['stub_bin']}{os.pathsep}{env['PATH']}"
+            result = subprocess.run(command, cwd=ROOT, env=env,
+                                     capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        counts = parse_recap_counts(result.stdout)
+        self.assertEqual(counts["failed"], 0,
+                         msg=result.stdout + result.stderr)
+        return counts
+
+    def logged_calls(self, sandbox):
+        if not sandbox["calls"].exists():
+            return []
+        return sandbox["calls"].read_text().splitlines()
+
+    def assert_labeling_skipped(self, **sandbox_kwargs):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = self.make_sandbox(Path(tmp), **sandbox_kwargs)
+            self.run_play(sandbox, dnf_changed=False)
+            self.assertEqual(self.logged_calls(sandbox),
+                             ["selinuxenabled", *self.SERVICE_CALLS])
+
+    def test_labels_before_the_socket_starts_and_a_rerun_changes_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = self.make_sandbox(Path(tmp))
+
+            first = self.run_play(sandbox, dnf_changed=True)
+            self.assertGreater(first["changed"], 0)
+            self.assertEqual(self.logged_calls(sandbox), self.FULL_RUN_CALLS)
+
+            sandbox["calls"].unlink()
+            rerun = self.run_play(sandbox, dnf_changed=False)
+            self.assertEqual(rerun["changed"], 0)
+            self.assertEqual(self.logged_calls(sandbox), [
+                "selinuxenabled",
+                "semanage fcontext -l",
+                "restorecon -R -v /nix/var/nix/daemon-socket",
+                *self.SERVICE_CALLS,
+            ])
+
+    def test_selinux_disabled_skips_labeling_and_still_starts_the_socket(self):
+        self.assert_labeling_skipped(selinux=False)
+
+    def test_missing_semanage_skips_labeling_and_the_play_still_succeeds(self):
+        self.assert_labeling_skipped(semanage=False)
+
+    def test_fresh_node_check_run_skips_labeling_and_touches_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = self.make_sandbox(Path(tmp))
+            self.run_play(sandbox, dnf_changed=True, check_mode=True)
+            self.assertEqual(self.logged_calls(sandbox),
+                             ["selinuxenabled", "semanage fcontext -l"])
+            self.assertFalse(sandbox["fcontexts"].exists())
 
 
 if __name__ == "__main__":

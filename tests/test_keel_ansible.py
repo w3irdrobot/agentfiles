@@ -1,16 +1,19 @@
 """Offline checks for the keel Ansible playbook, roles, and templates.
 
-The syntax-check test runs the real pinned ansible-playbook when one is
-available via KEEL_TOOLS or PATH. The rest check rendered config, run task
-scripts against stubs, or compare tasks that must agree with each other.
+The playbook-running tests use the real pinned ansible-playbook when one
+is available via KEEL_TOOLS or PATH. The rest check rendered config, run
+task scripts against stubs, or compare tasks that must agree with each
+other.
 """
 
+import getpass
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+import textwrap
 import unittest
 
 import yaml
@@ -39,6 +42,12 @@ def load_yaml(relative_path):
 
 def all_text(relative_path):
     return (ANSIBLE_DIR / relative_path).read_text()
+
+
+def write_executable(path, content):
+    path.write_text(textwrap.dedent(content))
+    path.chmod(0o755)
+    return path
 
 
 @unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
@@ -129,6 +138,80 @@ class BtrfsRoleTest(unittest.TestCase):
                                  capture_output=True, text=True)
         self.assertEqual(out.returncode, 0, msg=out.stderr)
         self.assertEqual(out.stdout, "nvme0n1")
+
+
+class BaseRoleTest(unittest.TestCase):
+    def test_handlers_flush_at_the_end_of_the_base_role(self):
+        # The relabel of the Btrfs mount points must run before the nix,
+        # runtime, and agent roles write into them, so base cannot leave its
+        # handlers pending until the end of the play.
+        tasks = load_yaml("roles/base/tasks/main.yaml")
+        self.assertEqual(tasks[-1].get("ansible.builtin.meta"), "flush_handlers")
+
+
+@unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
+                     "ansible-playbook not available via KEEL_TOOLS or PATH")
+class BaseHandlerFlushTest(unittest.TestCase):
+    """base's relabel handler runs before the next role's first task.
+
+    The Btrfs mount tasks that notify the handler cannot run locally, so a
+    stand-in task notifies it, then base's real flush task runs it before
+    the marker task playing the next role's first task.
+    """
+
+    def test_relabel_handler_runs_before_the_following_roles_first_task(self):
+        main_tasks = load_yaml("roles/base/tasks/main.yaml")
+        flush = next(task for task in main_tasks
+                     if task.get("ansible.builtin.meta") == "flush_handlers")
+        btrfs_tasks = load_yaml("roles/base/tasks/btrfs.yaml")
+        probe = next(task for task in btrfs_tasks
+                     if task.get("name") == "Check whether restorecon is available")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            calls = Path(tmp) / "calls.log"
+            stub_bin = Path(tmp) / "bin"
+            stub_bin.mkdir()
+            write_executable(
+                stub_bin / "restorecon",
+                f'#!/bin/sh\necho "restorecon $*" >> "{calls}"\nexit 0\n',
+            )
+            play = [{
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "vars": {"keel_exec_user": getpass.getuser()},
+                "tasks": [
+                    probe,
+                    {
+                        "name": "Stand-in for base's mount tasks",
+                        "ansible.builtin.shell": f'echo "mount-task" >> "{calls}"',
+                        "changed_when": True,
+                        "notify": "Restore SELinux file contexts",
+                    },
+                    flush,
+                    {
+                        "name": "The following role's first task",
+                        "ansible.builtin.shell": f'echo "next-role-task" >> "{calls}"',
+                        "changed_when": False,
+                    },
+                ],
+                "handlers": load_yaml("roles/base/handlers/main.yaml"),
+            }]
+            playbook = Path(tmp) / "base-handler-flush.yaml"
+            playbook.write_text(yaml.safe_dump(play))
+            env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+            env["PATH"] = f"{stub_bin}{os.pathsep}{env['PATH']}"
+            result = subprocess.run(
+                [str(REAL_ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local",
+                 str(playbook)],
+                cwd=ROOT, env=env, capture_output=True, text=True)
+            logged = calls.read_text().splitlines()
+
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        self.assertEqual(logged[0], "mount-task")
+        self.assertTrue(logged[1].startswith("restorecon -R "), logged[1])
+        self.assertEqual(logged[2], "next-role-task")
 
 
 class LinkTaskFollowTest(unittest.TestCase):

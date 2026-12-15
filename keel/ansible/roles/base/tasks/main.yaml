@@ -8,3 +8,8 @@
 
 - name: Configure automatic updates
   ansible.builtin.import_tasks: updates.yaml
+
+# The relabel of the Btrfs mount points must land before the nix, runtime,
+# and agent roles write into them, not at the end of the play.
+- name: Flush handlers before the next role
+  ansible.builtin.meta: flush_handlers
