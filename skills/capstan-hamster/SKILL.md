@@ -43,6 +43,7 @@ has one, so it shows in Paseo:
 - a blocker you can't clear: a plan error, a ticket that can't start, a host
   that stays down, a merge conflict a worker couldn't resolve
 - a ticket that fails its third QA round, with the open findings
+- approach concerns in a Ticket QA pass, with a recommendation
 - anything that needs a secret
 - a change to the plan: a new ticket, a dropped criterion, a shared cross-OS
   failure, a failed final review
@@ -112,7 +113,8 @@ on a `repo-files` plan; an external backend omits it.
    `capstan-gate <feature> <id> deslop --commit <its Commit:>`. Once the gate
    records a pass or skip, dispatch `--role ticket-qa`. Dispatch keeps QA off
    the Implementer's model family. Record whether Deslop ran or was skipped.
-4. When QA reports `pass` at the commit Deslop passed, run
+4. When QA reports `pass` at the commit Deslop passed — and once the user has
+   answered any approach concerns in the report — run
    `capstan-gate <feature> <id> qa --commit <its Commit:>`, then
    `capstan-merge <feature> <id>`. Several wip commits need
    `--message`; write it in the repository's commit style, titled for the
@@ -180,6 +182,13 @@ A report's `Result:` and `Commit:` lines decide the next step; read the rest
 before trusting them. A gate records a commit only after `capstan-gate` checks
 it against what's on origin.
 
+When a Ticket QA `pass` carries a `Should this be done differently?` section,
+bring those concerns to the user before merging that ticket. For each concern,
+recommend with your reason: fix it, record it (an open question or an accepted
+decision in the design), or drop it. Don't hold other tickets for it; keep the
+rest of the pipeline moving while you wait. Send what they chose to fix to
+the same Implementer; then it goes through Deslop and QA again before merging.
+
 ## The heartbeat
 
 While any worker of yours runs or a ticket waits for a free slot, keep exactly
@@ -218,6 +227,14 @@ When every ticket is `done`:
 Run feature checks while the tickets are still in place. Dispatch checks
 ticket statuses from the backend before it starts a worker; on `repo-files`
 those are your working-copy files, so keep them until close-out.
+
+If `origin/<default>` has moved, rebase `feat/<feature>` onto it and push
+before dispatching feature checks, so they run once. Rebasing onto a newer
+default branch voids earlier Cross-OS QA and final review results, however
+clean the rebase was — upstream can change signatures, drop dependencies, or
+add tests the feature now fails. After a later rebase, rerun Cross-OS QA as
+`qa-<os>-N` on the new tip and, if final review had already passed, rerun
+final review (`final-review-N`) too.
 
 1. Dispatch `qa-linux` and `qa-macos` together:
    `capstan-dispatch <feature> qa-<os> --role cross-os-qa`.
@@ -301,15 +318,18 @@ those are your working-copy files, so keep them until close-out.
      would duplicate the blocks. Then run `capstan-ticket close
      --feature <feature>` to mark the Feature closed.
 3. Show the user the review evidence and PR body draft and ask to open the PR.
-   Open it only on their yes, then follow the shared PR assignment instructions.
+   Open it only on their yes, record its number in `<state>/hamster.md`, and
+   follow the shared PR assignment instructions.
 4. After the PR merges, or the user closes it unmerged, run
-   `capstan-cleanup <feature>` and bring the user anything it kept. If the
-   user drops the feature before it has a PR, delete the heartbeat and run
-   `capstan-cleanup <feature> --abandon` instead.
+   `capstan-cleanup <feature> --pr <number>` and bring the user anything it
+   kept. If the user drops the feature before it has a PR, delete the
+   heartbeat and run `capstan-cleanup <feature> --abandon` instead.
 
 On resume, use the saved close-out record and check for an existing PR. If
-it merged or closed, go straight to cleanup. If it is open, finish any
-assignment step interrupted while opening it, then wait for the merge. For
+it merged or closed, go straight to cleanup using the PR number from the
+record, or from `gh pr view feat/<feature>` if it wasn't recorded. If it is
+open, record its number if missing, finish any assignment step interrupted
+while opening it, then wait for the merge. For
 `repo-files`, if there is no PR and retirement was committed,
 verify the retirement commit against the recorded reviewed parent and deleted
 paths, then push or use the already-pushed commit. If the hash was never
