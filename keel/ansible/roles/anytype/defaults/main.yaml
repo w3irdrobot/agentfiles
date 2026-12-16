@@ -1,0 +1,28 @@
+---
+# Fallback for the toggle fleet_config.py writes from keel.yaml; it matches its
+# built-in default.
+keel_enable_anytype: false
+
+# The node's CPU architecture, from gathered facts; it picks the release below.
+keel_anytype_arch: "{{ ansible_facts['architecture'] }}"
+
+# The pinned anytype-cli release, keyed by keel_anytype_arch.
+#
+# anyproto/anytype-cli ships no checksum file or signature, so a release is
+# trusted by the SHA-256 digest GitHub publishes for each release asset
+# (`gh release view v0.5.4 -R anyproto/anytype-cli --json assets`) and
+# confirmed against a local download:
+#   sha256         the archive digest published on the GitHub release
+#   binary_sha256  the `anytype` executable inside that archive, which lets
+#                  a rerun confirm the installed binary without downloading.
+# Pinned 2026-12-16 for v0.5.4.
+keel_anytype_version: "0.5.4"
+keel_anytype_releases:
+  x86_64:
+    url: https://github.com/anyproto/anytype-cli/releases/download/v0.5.4/anytype-cli-v0.5.4-linux-amd64.tar.gz
+    sha256: 511b89f04a71c71ca0721d14eb6eabf96d389f101f1da69365201aa030580458
+    binary_sha256: 90458daa57b1b91c201e7ca98dc11f69072c4b1ad6068858f804c03e51a61f29
+  aarch64:
+    url: https://github.com/anyproto/anytype-cli/releases/download/v0.5.4/anytype-cli-v0.5.4-linux-arm64.tar.gz
+    sha256: 130e76a9cd3f001ca9db77eb84971f74da2168613a85f6282e36b0d77b9bea51
+    binary_sha256: 37ff6ce0d6fe3b0e2b379f31982c20a2c8029180dee86d0d83623ec7f5d65d5b

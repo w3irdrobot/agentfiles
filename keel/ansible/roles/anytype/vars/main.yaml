@@ -1,0 +1,17 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+keel_anytype_installer: /usr/local/libexec/keel-install-anytype
+# keel-install-anytype installs here, under the exec user's ${HOME}.
+keel_anytype_binary: "{{ keel_exec_home }}/.local/bin/anytype"
+keel_anytype_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+
+# The pinned release for this node; the role asserts it exists first.
+keel_anytype_release: "{{ keel_anytype_releases[keel_anytype_arch] }}"
+
+# A become session has no login session of its own.
+keel_anytype_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_anytype_bus: "{{ keel_anytype_runtime_dir }}/bus"
+keel_anytype_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_anytype_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_anytype_bus }}"

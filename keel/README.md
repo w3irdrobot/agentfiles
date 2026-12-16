@@ -10,7 +10,7 @@ Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
   `agent` execution user).
 - `ansible/`, the `site.yaml` playbook and core coding-node roles (`base`,
   `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `paseo`,
-  `agentfiles`)
+  `anytype`, `agentfiles`)
   that `keel configure` runs.
 - `templates/aws-fleet/`, the starter fleet `keel init` writes into an empty
   directory.
@@ -133,6 +133,7 @@ defaults:
   maple: true
   paseo: true
   paseo_relay: false
+  anytype: false
   capstan: true
   agentfiles_pull_timer: true
 
@@ -148,7 +149,7 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
-`paseo_relay` (`false`), `capstan` (`true`), and
+`paseo_relay` (`false`), `anytype` (`false`), `capstan` (`true`), and
 `agentfiles_pull_timer` (`true`). Both `keel configure` and `keel verify` parse
 `keel.yaml` through `keel/lib/fleet_config.py`, which rejects unknown keys, wrong
 types, and unknown node names.
@@ -164,7 +165,7 @@ folders must hold a valid public key, or the run stops before Ansible), writes
 the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
 checkout.
 
-`site.yaml` runs eleven roles in order (each tagged with its role name):
+`site.yaml` runs twelve roles in order (each tagged with its role name):
 
 - **`base`:** Sets the hostname, formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
@@ -236,6 +237,12 @@ checkout.
     "command": ["/home/<user>/.local/bin/maple-agent", "acp"]
   }
   ```
+- **`anytype`:** Opt-in (`anytype: true`, default `false`). On x86_64 or
+  aarch64 Linux, installs a pinned, SHA-256-verified `anytype-cli` release to
+  `~/.local/bin/anytype` and runs `anytype.service` (`anytype serve`) as a user
+  service listening on `127.0.0.1:31012` (D-079). Account setup, joining the
+  Space, and writing `~/.config/capstan/anytype.yaml` stay manual — see
+  [capstan/README.md](../capstan/README.md#ticket-backends) (D-078).
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), writes `~/.config/agent-config/node.md` once (`force: false`),
@@ -296,7 +303,8 @@ for execution-user checks) for every enabled component (D-058):
   enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled),
   Maple Agent's version and user service on x86_64, Paseo's version, user
   service, `daemon.listen` against the node's Tailscale IPv4, enabled provider
-  commands, and relay state (`[note] paseo relay: on/off`), and
+  commands, and relay state (`[note] paseo relay: on/off`), opt-in Anytype's
+  version, user service, and `127.0.0.1:31012` TCP listener, and
   `agentfiles` checkout, instruction links, `node.md`, and
   `keel-agentfiles-sync.timer`.
 
@@ -304,7 +312,8 @@ for execution-user checks) for every enabled component (D-058):
 provisioned check or SSH connection fails. It ends each node with a manual
 checklist (Tailscale status, `gh auth status`, `~/.ssh/id_ed25519_signing.pub`
 when signing is enabled, login status/commands for enabled `claude`,
-`codex`, `agy`, and Maple Agent, and whether the Paseo password is set)
+`codex`, `agy`, and Maple Agent, whether the Paseo password is set, and whether
+`~/.config/capstan/anytype.yaml` exists when Anytype is enabled)
 without failing on pending logins and without ever printing private keys,
 tokens, password hashes, or auth-store contents.
 

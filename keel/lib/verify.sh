@@ -413,7 +413,7 @@ verify_run_exec_probe() {
 	local enable_podman="$3" enable_kache="$4" git_name="$5" git_email="$6"
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
 	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
-	local enable_paseo="${13}"
+	local enable_paseo="${13}" enable_anytype="${14}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -429,6 +429,7 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$enable_pull_timer")"
 	remote_cmd+=" $(verify_shell_quote "$enable_maple")"
 	remote_cmd+=" $(verify_shell_quote "$enable_paseo")"
+	remote_cmd+=" $(verify_shell_quote "$enable_anytype")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -447,6 +448,7 @@ enable_agy="$8"
 enable_pull_timer="$9"
 enable_maple="${10}"
 enable_paseo="${11}"
+enable_anytype="${12}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -714,7 +716,7 @@ verify_maple_remote() {
 	fi
 }
 
-if [[ "$enable_pull_timer" == "true" || "$enable_maple" == "true" || "$enable_paseo" == "true" ]]; then
+if [[ "$enable_pull_timer" == "true" || "$enable_maple" == "true" || "$enable_paseo" == "true" || "$enable_anytype" == "true" ]]; then
 	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 fi
@@ -852,7 +854,37 @@ if [[ "$enable_paseo" == "true" ]]; then
 	fi
 fi
 
-# 8. agentfiles checkout, instruction links, node.md, and optional pull timer
+# 8. Anytype (opt-in)
+if [[ "$enable_anytype" == "true" ]]; then
+	anytype_ver="$(anytype --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -n "$anytype_ver" ]]; then
+		emit OK "anytype: $anytype_ver"
+	else
+		emit FAIL "anytype: anytype --version failed"
+	fi
+
+	if systemctl --user is-active --quiet anytype.service 2>/dev/null; then
+		emit OK "anytype.service active"
+	else
+		emit FAIL "anytype.service not active"
+	fi
+
+	anytype_port=31012
+	if python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$anytype_port" </dev/null >/dev/null 2>&1; then
+		emit OK "anytype: listening on 127.0.0.1:$anytype_port"
+	else
+		emit FAIL "anytype: not listening on 127.0.0.1:$anytype_port"
+	fi
+
+	# Check file existence only; never read or print API keys from anytype.yaml.
+	if [[ -f "$HOME/.config/capstan/anytype.yaml" ]]; then
+		emit DONE "Anytype: ~/.config/capstan/anytype.yaml present"
+	else
+		emit TODO "Anytype: log in with the node's bot account, join the Space, and write ~/.config/capstan/anytype.yaml (see capstan/README.md)"
+	fi
+fi
+
+# 9. agentfiles checkout, instruction links, node.md, and optional pull timer
 af_errors=()
 checkout="$HOME/projects/github.com/w3irdrobot/agentfiles"
 if [[ ! -d "$checkout/.git" ]]; then
@@ -925,7 +957,7 @@ verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
-	local enable_paseo
+	local enable_paseo enable_anytype
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -939,6 +971,7 @@ verify_one_node() {
 	enable_pull_timer="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agentfiles_pull_timer)"
 	enable_maple="$(verify_hostvar "$hostvars_json" "$target" keel_enable_maple)"
 	enable_paseo="$(verify_hostvar "$hostvars_json" "$target" keel_enable_paseo)"
+	enable_anytype="$(verify_hostvar "$hostvars_json" "$target" keel_enable_anytype)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -951,7 +984,8 @@ verify_one_node() {
 	verify_run_exec_probe "$address" "$exec_user" \
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
-		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo"
+		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
+		"$enable_anytype"
 	verify_print_checklist "$target"
 }
 

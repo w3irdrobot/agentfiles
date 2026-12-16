@@ -34,6 +34,7 @@ DEFAULT_HOSTVARS = {
     "keel_enable_maple": True,
     "keel_enable_paseo": True,
     "keel_enable_paseo_relay": False,
+    "keel_enable_anytype": False,
     "keel_enable_capstan": True,
     "keel_enable_agentfiles_pull_timer": True,
     "keel_nix_max_jobs": 2,
@@ -123,12 +124,14 @@ class DefaultsTests(FleetConfigTestCase):
               kache: false
               nix_max_jobs: 8
               paseo_relay: true
+              anytype: true
             nodes:
               builder-2:
                 agy: false
                 maple: false
                 paseo: false
                 paseo_relay: false
+                anytype: false
                 cargo_jobs: 2
         """))
 
@@ -142,6 +145,7 @@ class DefaultsTests(FleetConfigTestCase):
         self.assertTrue(first["keel_enable_maple"])
         self.assertTrue(first["keel_enable_paseo"])
         self.assertTrue(first["keel_enable_paseo_relay"])
+        self.assertTrue(first["keel_enable_anytype"])
         self.assertEqual(first["keel_cargo_jobs"], 4)
 
         second = hostvars["builder-2"]
@@ -150,6 +154,7 @@ class DefaultsTests(FleetConfigTestCase):
         self.assertFalse(second["keel_enable_maple"])
         self.assertFalse(second["keel_enable_paseo"])
         self.assertFalse(second["keel_enable_paseo_relay"])
+        self.assertFalse(second["keel_enable_anytype"])
         self.assertEqual(second["keel_cargo_jobs"], 2)
         self.assertFalse(second["keel_enable_kache"])
 

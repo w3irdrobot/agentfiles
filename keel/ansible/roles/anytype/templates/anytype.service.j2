@@ -1,0 +1,11 @@
+[Unit]
+Description=Anytype CLI service
+
+[Service]
+ExecStart=%h/.local/bin/anytype serve
+UMask=0077
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -701,7 +702,8 @@ class VerifyTestCase(unittest.TestCase):
         for skipped in (
             "podman", "kache", "claude", "codex", "agy",
             "GitHub signing key", "Claude Code", "Codex", "Antigravity",
-            "maple-agent", "Maple Agent", "paseo", "Paseo", "keel-agentfiles-sync.timer",
+            "maple-agent", "Maple Agent", "paseo", "Paseo",
+            "anytype", "Anytype", "keel-agentfiles-sync.timer",
         ):
             self.assertNotIn(skipped, out)
 
@@ -922,6 +924,104 @@ class VerifyTestCase(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] paseo providers: agents.providers missing", result.stdout)
+
+    def redirect_anytype_port(self, port):
+        """Point the exec probe's 127.0.0.1:31012 TCP check at a test port."""
+        write_exec(
+            self.node_bin / "python3",
+            textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, sys
+                args = list(sys.argv[1:])
+                if args and args[-1] == "31012":
+                    args[-1] = {str(port)!r}
+                os.execv({str(sys.executable)!r}, [{str(sys.executable)!r}, *args])
+                """),
+        )
+
+    def start_tcp_listener(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        self.addCleanup(listener.close)
+        return listener.getsockname()[1]
+
+    def closed_tcp_port(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        return port
+
+    def test_anytype_is_skipped_by_default(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("anytype", result.stdout)
+        self.assertNotIn("Anytype", result.stdout)
+
+    def test_anytype_verify_checks_cli_service_port_and_todo_checklist(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        write_exec(
+            self.node_home / ".local/bin/anytype",
+            textwrap.dedent("""\
+                #!/bin/bash
+                if [[ "$1" == "--version" ]]; then
+                    echo 'anytype-cli v0.5.4 (2026-11-17 21:14:00)'
+                    echo 'https://github.com/anyproto/anytype-cli/releases/tag/v0.5.4'
+                    exit 0
+                fi
+                exit 1
+                """),
+        )
+        self.redirect_anytype_port(self.start_tcp_listener())
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] anytype: anytype-cli v0.5.4 (2026-11-17 21:14:00)", result.stdout)
+        self.assertIn("[ok] anytype.service active", result.stdout)
+        self.assertIn("[ok] anytype: listening on 127.0.0.1:31012", result.stdout)
+        self.assertIn(
+            "[todo] Anytype: log in with the node's bot account, join the Space, "
+            "and write ~/.config/capstan/anytype.yaml (see capstan/README.md)",
+            result.stdout,
+        )
+
+    def test_anytype_yaml_present_is_done_without_printing_contents(self):
+        sentinel = "ANYTYPE-API-KEY-SENTINEL-DO-NOT-PRINT"
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        write_exec(
+            self.node_home / ".local/bin/anytype",
+            "#!/bin/bash\n[[ \"$1\" == \"--version\" ]] && echo 'anytype-cli v0.5.4'\n",
+        )
+        self.redirect_anytype_port(self.start_tcp_listener())
+        anytype_yaml = self.node_home / ".config/capstan/anytype.yaml"
+        anytype_yaml.parent.mkdir(parents=True, exist_ok=True)
+        anytype_yaml.write_text(f"spaces:\n  Personal:\n    api_key: {sentinel}\n")
+        anytype_yaml.chmod(0o600)
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[done] Anytype: ~/.config/capstan/anytype.yaml present", result.stdout)
+        self.assertNotIn("[todo] Anytype", result.stdout)
+        self.assertNotIn(sentinel, result.stdout + result.stderr)
+
+    def test_anytype_missing_cli_inactive_service_and_closed_port_fail_verify(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        write_exec(
+            self.node_bin / "systemctl",
+            '#!/bin/bash\n[[ "${*: -1}" != anytype.service ]]\n',
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: anytype --version failed", result.stdout)
+        self.assertIn("[fail] anytype.service not active", result.stdout)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
 
     def test_reboot_required_prints_note_without_failing(self):
         self.ssh_config["default_root_lines"] = [

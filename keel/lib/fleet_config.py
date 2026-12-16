@@ -55,6 +55,7 @@ SETTINGS = (
     Setting("maple", "bool", True, "keel_enable_maple"),
     Setting("paseo", "bool", True, "keel_enable_paseo"),
     Setting("paseo_relay", "bool", False, "keel_enable_paseo_relay"),
+    Setting("anytype", "bool", False, "keel_enable_anytype"),
     Setting("capstan", "bool", True, "keel_enable_capstan"),
     Setting(
         "agentfiles_pull_timer",

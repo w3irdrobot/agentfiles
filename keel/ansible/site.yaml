@@ -28,5 +28,8 @@
     - role: paseo
       when: keel_enable_paseo | default(true) | bool
       tags: [paseo]
+    - role: anytype
+      when: keel_enable_anytype | default(false) | bool
+      tags: [anytype]
     - role: agentfiles
       tags: [agentfiles]

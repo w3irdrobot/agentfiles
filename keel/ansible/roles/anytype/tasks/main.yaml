@@ -1,0 +1,129 @@
+---
+# The opt-in Anytype CLI from a pinned, hash-verified GitHub release archive,
+# run as a user service on 127.0.0.1:31012 (D-079). Account setup, Space
+# joining, and ~/.config/capstan/anytype.yaml stay manual (D-078).
+
+- name: Install Anytype CLI and its user service
+  when: keel_enable_anytype | bool
+  block:
+    - name: Require a pinned anytype release for this architecture
+      ansible.builtin.assert:
+        that: keel_anytype_arch in keel_anytype_releases
+        fail_msg: >-
+          No anytype {{ keel_anytype_version }} release is pinned for
+          {{ keel_anytype_arch }}; pinned: {{ keel_anytype_releases.keys() | join(', ') }}.
+        quiet: true
+
+    - name: Ensure /usr/local/libexec exists
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the keel-install-anytype helper
+      ansible.builtin.copy:
+        src: keel-install-anytype
+        dest: "{{ keel_anytype_installer }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Ensure ~/.local/bin exists
+      ansible.builtin.file:
+        path: "{{ keel_exec_home }}/.local/bin"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Check the installed anytype binary
+      ansible.builtin.stat:
+        path: "{{ keel_anytype_binary }}"
+        checksum_algorithm: sha256
+      register: keel_anytype_binary_stat
+
+    # The command module skips itself in --check, where nothing may be
+    # downloaded. Real runs always call the helper, which re-hashes the
+    # installed binary and prints UNCHANGED when it is the pinned one.
+    - name: Install the pinned anytype release
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_anytype_installer }}"
+          - --url
+          - "{{ keel_anytype_release.url }}"
+          - --sha256
+          - "{{ keel_anytype_release.sha256 }}"
+          - --binary-sha256
+          - "{{ keel_anytype_release.binary_sha256 }}"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_anytype_install
+      changed_when: keel_anytype_install.stdout == "CHANGED"
+
+    - name: Report that a real run would install anytype
+      ansible.builtin.debug:
+        msg: "A real run downloads and installs anytype {{ keel_anytype_version }}."
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - keel_anytype_binary_stat.stat.checksum | default('') != keel_anytype_release.binary_sha256
+
+    - name: Create the Anytype user unit directory
+      ansible.builtin.file:
+        path: "{{ keel_anytype_unit_dir }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Install anytype.service
+      ansible.builtin.template:
+        src: anytype.service.j2
+        dest: "{{ keel_anytype_unit_dir }}/anytype.service"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_anytype_unit
+
+    - name: Look up the execution user's UID
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ keel_exec_user }}"
+
+    - name: Wait for the execution user's systemd bus
+      ansible.builtin.wait_for:
+        path: "{{ keel_anytype_bus }}"
+        timeout: 30
+      when: not ansible_check_mode
+
+    - name: Check for the execution user's systemd bus
+      ansible.builtin.stat:
+        path: "{{ keel_anytype_bus }}"
+      register: keel_anytype_user_bus
+      when: ansible_check_mode
+
+    - name: Manage the Anytype user service
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment: "{{ keel_anytype_systemd_env }}"
+      when: >-
+        not (ansible_check_mode
+             and (keel_anytype_unit is changed
+                  or not keel_anytype_user_bus.stat.exists))
+      vars:
+        keel_anytype_needs_restart: "{{ keel_anytype_unit is changed or keel_anytype_install is changed }}"
+      block:
+        - name: Enable anytype.service
+          ansible.builtin.systemd_service:
+            name: anytype.service
+            scope: user
+            enabled: true
+            daemon_reload: "{{ keel_anytype_unit is changed }}"
+
+        - name: Start anytype.service
+          ansible.builtin.systemd_service:
+            name: anytype.service
+            scope: user
+            state: "{{ 'restarted' if keel_anytype_needs_restart | bool else 'started' }}"
