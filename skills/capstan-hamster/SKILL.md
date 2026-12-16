@@ -233,8 +233,10 @@ before dispatching feature checks, so they run once. Rebasing onto a newer
 default branch voids earlier Cross-OS QA and final review results, however
 clean the rebase was — upstream can change signatures, drop dependencies, or
 add tests the feature now fails. After a later rebase, rerun Cross-OS QA as
-`qa-<os>-N` on the new tip and, if final review had already passed, rerun
-final review (`final-review-N`) too.
+`qa-<os>-N` on the new tip. If final review already ran, rerun it as
+`final-review-N` too. These reruns need an active ticket plan. If the feature
+needs a rebase after ticket retirement or `capstan-ticket close`, bring it to
+the user, even if the PR is still waiting for review.
 
 1. Dispatch `qa-linux` and `qa-macos` together:
    `capstan-dispatch <feature> qa-<os> --role cross-os-qa`.
@@ -284,10 +286,14 @@ final review (`final-review-N`) too.
 ## Closing out
 
 1. Once final review passes, or the user chose to ship after the second one,
-   fetch origin and fast-forward your checkout with
-   `git merge --ff-only origin/feat/<feature>`. Make sure the tip is the one
-   the last final review read. Your uncommitted status edits (`repo-files`
-   only) ride along because workers leave ticket files alone.
+   run `git fetch origin`. Check that `origin/<default>` is an ancestor of
+   `origin/feat/<feature>`. If it isn't, keep the tickets active, rebase and
+   rerun the checks under "Feature checks", then start close-out again from
+   the new reviewed tip.
+   Fast-forward your checkout with `git merge --ff-only origin/feat/<feature>`
+   and make sure the tip is the one the last final review read. Your
+   uncommitted status edits (`repo-files` only) ride along because workers
+   leave ticket files alone.
 2. Your launch prompt names the close-out mode (one of the two sentences at
    the top of this skill); it comes from the backend `capstan-handoff`
    resolved, where an explicit `--docs` forces `repo-files`. Absent that, fall

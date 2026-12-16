@@ -1034,13 +1034,13 @@ def gate(argv):
 
 
 def check_pr_finished(repo, key, feature, number):
-    """Refuse cleanup unless PR `number` is this feature's merged or closed PR.
+    """Check the recorded PR's repository, head branch name, and state.
 
-    Pinned to the repo with `--repo`, so a fork's PR from a same-named branch
-    can't stand in for it. A closed PR counts: the feature was dropped, and
-    its workspaces should go just the same. Nothing about the PR's commits is
-    checked, so a tidy, rebase, or squash before the merge can't get in the
-    way; the number Hamster recorded is the run's identity.
+    `--repo` selects the repo the PR targets. The head branch name must match
+    `feat/<feature>`, which a fork can also use. Cleanup trusts the PR number
+    Hamster recorded for this run (D-001). Tidies, rebases, and squashes can
+    change the commits without changing that number. A closed PR counts so
+    dropped features can be cleaned up too.
     """
     result = subprocess.run(
         ["gh", "pr", "view", str(number), "--repo", key,
