@@ -350,21 +350,21 @@ configure_fleet() {
 	fleet_name="$(resolve_fleet_name "$fleet")"
 	load_tf_encryption "$fleet" "$fleet_name"
 
-	# Ask for the Git identity before the inventory is built. The fleet is
-	# resolved and the onboarding check has passed by here, so a fleet that
-	# can't be configured dies before any prompt. A dry run changes nothing,
-	# so it skips the questions too and runs on built-in defaults, the same
-	# as a run without a terminal.
-	if ! configure_is_dry_run "$@"; then
-		ensure_fleet_config
-	fi
-
 	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
 		die "couldn't read the nodes output from $fleet"
 	fi
 	# Nothing after the state read needs the encryption config, and the
-	# playbook, SSH, and inventory must never see it.
+	# playbook, SSH, inventory, and Git prompts must never see it.
 	unset TF_ENCRYPTION BWS_ACCESS_TOKEN
+
+	# Ask for the Git identity before the inventory is built. The fleet is
+	# resolved, onboarded, and its state read by here, so a fleet that can't
+	# be configured dies before any prompt. A dry run changes nothing, so it
+	# skips the questions too and runs on built-in defaults, the same as a
+	# run without a terminal.
+	if ! configure_is_dry_run "$@"; then
+		ensure_fleet_config
+	fi
 
 	configure_validate_nodes "$nodes"
 	configure_select_targets "$nodes"
