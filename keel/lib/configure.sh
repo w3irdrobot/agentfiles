@@ -346,13 +346,19 @@ configure_fleet() {
 	parse_args configure "$@"
 	shift "$parsed_count"
 
-	# Ask for the Git identity before the inventory is built; without a
-	# terminal this writes nothing and the run uses built-in defaults.
-	ensure_fleet_config
-
 	local fleet_name nodes
 	fleet_name="$(resolve_fleet_name "$fleet")"
 	load_tf_encryption "$fleet" "$fleet_name"
+
+	# Ask for the Git identity before the inventory is built. The fleet is
+	# resolved and the onboarding check has passed by here, so a fleet that
+	# can't be configured dies before any prompt. A dry run changes nothing,
+	# so it skips the questions too and runs on built-in defaults, the same
+	# as a run without a terminal.
+	if ! configure_is_dry_run "$@"; then
+		ensure_fleet_config
+	fi
+
 	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
 		die "couldn't read the nodes output from $fleet"
 	fi

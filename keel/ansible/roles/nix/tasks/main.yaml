@@ -2,11 +2,14 @@
 # Install and configure the system Nix daemon. Fedora's nix package creates
 # /etc/nix; the tasks below render it for the daemon multi-user setup.
 
+# semanage, from policycoreutils-python-utils, is what the socket labeling
+# below runs with. The stock Fedora Cloud image already ships it.
 - name: Install nix and nix-daemon
   ansible.builtin.dnf:
     name:
       - nix
       - nix-daemon
+      - policycoreutils-python-utils
     state: present
   register: keel_nix_pkg
 

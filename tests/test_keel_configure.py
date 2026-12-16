@@ -1014,9 +1014,46 @@ class FleetConfigPromptTests(ConfigureTestCase):
         self.assertEqual(first["keel_git_email"], "")
         self.assertFalse(first["keel_enable_git_signing"])
 
+    def test_a_check_run_neither_prompts_nor_writes_keel_yaml(self):
+        for flag in ("--check", "-C"):
+            with self.subTest(flag=flag):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                returncode, output = self.run_pty("configure", "--", flag)
+
+                self.assertEqual(returncode, 0, output)
+                self.assertNotIn("Git name", output)
+                self.assertFalse((self.scratch / "keel.yaml").exists())
+                first = self.host("builder-1")
+                self.assertEqual(first["keel_git_name"], "")
+                self.assertEqual(first["keel_git_email"], "")
+                self.assertFalse(first["keel_enable_git_signing"])
+
+    def test_an_un_onboarded_fleet_dies_before_prompting_or_writing(self):
+        not_a_fleet = self.scratch / "not-a-fleet"
+        not_a_fleet.mkdir()
+
+        returncode, output = self.run_pty(
+            "configure", "--fleet", str(not_a_fleet),
+        )
+
+        self.assertNotEqual(returncode, 0)
+        self.assertIn("fleet not-a-fleet needs onboarding", output)
+        self.assertNotIn("Git name", output)
+        self.assertFalse((not_a_fleet / "keel.yaml").exists())
+
+    def test_a_missing_fleet_directory_dies_before_prompting(self):
+        returncode, output = self.run_pty(
+            "configure", "--fleet", str(self.scratch / "missing"),
+        )
+
+        self.assertNotEqual(returncode, 0)
+        self.assertIn("no fleet directory at", output)
+        self.assertNotIn("Git name", output)
+
     def test_a_terminal_prompts_writes_keel_yaml_and_uses_it(self):
         returncode, output = self.run_pty(
-            "configure", "--", "--check",
+            "configure",
             input_bytes=b"Alex\nalex@example.com\ny\n",
         )
 
@@ -1041,7 +1078,7 @@ class FleetConfigPromptTests(ConfigureTestCase):
         (self.scratch / "keel.yaml").write_text(sentinel)
 
         returncode, output = self.run_pty(
-            "configure", "--", "--check",
+            "configure",
         )
 
         self.assertEqual(returncode, 0, output)

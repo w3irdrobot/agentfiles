@@ -104,15 +104,16 @@ named `<fleet>-1` (`personal-1` here).
 ### Fleet configuration (`keel.yaml`)
 
 You never have to create `keel.yaml` by hand. When it's missing and stdin is a
-terminal, `keel init` — and `keel configure`, before it builds the inventory —
-asks for `Git name` (default: `git config --global user.name`, blank if
-unset), `Git email` (default: `git config --global user.email`, blank if
-unset), and `Generate a commit signing key on each node? [Y/n]` (default yes),
-then writes a minimal `keel.yaml` with those answers under `defaults:`. Blank
-name or email answers are left out. Without a terminal, nothing is written and
-built-in defaults are used. An existing `keel.yaml` is never overwritten, and
-`keel verify` never asks. Edit `keel.yaml` by hand only to turn a role off or
-override a node.
+terminal, `keel init` — and `keel configure`, once the fleet resolves and the
+onboarding check passes, before it builds the inventory — asks for `Git name`
+(default: `git config --global user.name`, blank if unset), `Git email`
+(default: `git config --global user.email`, blank if unset), and `Generate a
+commit signing key on each node? [Y/n]` (default yes), then writes a minimal
+`keel.yaml` with those answers under `defaults:`. Blank name or email answers
+are left out. Without a terminal, or during a dry run (`--check`, `-C`, or a
+parse/list mode), nothing is written and built-in defaults are used. An
+existing `keel.yaml` is never overwritten, and `keel verify` never asks. Edit
+`keel.yaml` by hand only to turn a role off or override a node.
 
 A fleet directory may include an optional non-secret `keel.yaml` beside its `.tf`
 files to override Ansible defaults or per-node toggles without touching
@@ -233,8 +234,8 @@ already `Running`.
 Arguments after `--` pass straight to `ansible-playbook`. `--check` or `-C`
 (including a bundle like `-CD`), `--syntax-check`, `--list-hosts`,
 `--list-tasks`, and `--list-tags` stop after the playbook, so a dry run never
-joins Tailscale or opens SSH checks. `--bootstrap` forces `public_ip` for this
-run instead of resolving the node over Tailscale.
+joins Tailscale, opens SSH checks, or asks the Git questions. `--bootstrap`
+forces `public_ip` for this run instead of resolving the node over Tailscale.
 
 ### Verify the node
 

@@ -298,6 +298,22 @@ def is_systemd_service_task(task):
     return "ansible.builtin.systemd_service" in task
 
 
+class PackageInstallTest(unittest.TestCase):
+    """The install task carries every package the rest of the role relies on."""
+
+    def test_install_task_covers_nix_the_daemon_and_the_selinux_tooling(self):
+        tasks = load_role_yaml("tasks/main.yaml")
+        install = next(t for t in tasks if "ansible.builtin.dnf" in t)
+        module = install["ansible.builtin.dnf"]
+        self.assertEqual(module["state"], "present")
+        # semanage comes from policycoreutils-python-utils; without it the
+        # socket labeling below can only skip (D-064).
+        self.assertEqual(
+            module["name"],
+            ["nix", "nix-daemon", "policycoreutils-python-utils"],
+        )
+
+
 # Skip in --check on a fresh node, where the packages were not installed.
 FRESH_CHECK_GUARD = "not (ansible_check_mode and keel_nix_pkg is changed)"
 HANDLER_CHECK_MODE_GUARD = "not ansible_check_mode"
