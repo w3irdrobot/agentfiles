@@ -67,8 +67,10 @@ class HookWorkspaceTests(unittest.TestCase):
         origin = str(self.scratch / "origin.git")
         gitops.git(self.scratch, "init", "--quiet", "--bare", "-b", "master", origin)
         gitops.git(self.scratch, "clone", "--quiet", origin, self.repo)
-        # The example hook writes a `.env`, which a node's global gitignore covers.
-        Path(self.repo, ".gitignore").write_text(".env*\n")
+        # The example hook writes a `.env`. The test repo stands in for both
+        # ignore sources at once: the project's own build directories, and the
+        # key-like files a node's global gitignore covers.
+        Path(self.repo, ".gitignore").write_text(".env*\n*.pem\ntarget/\nnode_modules/\n")
         gitops.git(self.repo, "add", ".gitignore")
         gitops.git(self.repo, "commit", "--quiet", "-m", "base")
         gitops.git(self.repo, "push", "--quiet", "origin", "master")
@@ -136,6 +138,44 @@ class HookWorkspaceTests(unittest.TestCase):
         self.assertEqual(self.tear_down(workspace),
                          f"{workspace.checkout} on node is local files")
         self.assertTrue(Path(workspace.checkout, ".env.local").exists())
+
+    def test_local_files_under_build_directories_leave_the_workspace_clean(self):
+        workspace = self.set_up()
+        for path in ("target/debug/approval-key.pem", "node_modules/pkg/key.pem",
+                     "vendor/node_modules/pkg/key.pem"):
+            Path(workspace.checkout, path).parent.mkdir(parents=True, exist_ok=True)
+            Path(workspace.checkout, path).write_text("public key copy\n")
+
+        self.assertIsNone(self.tear_down(workspace))
+        self.assertFalse(Path(workspace.directory).exists())
+
+    def test_local_files_outside_build_directories_still_keep_the_workspace(self):
+        workspace = self.set_up()
+        for path in ("approval-key.pem", "keys/approval-key.pem", "deploy/.env"):
+            Path(workspace.checkout, path).parent.mkdir(parents=True, exist_ok=True)
+            Path(workspace.checkout, path).write_text("private\n")
+
+        self.assertEqual(self.tear_down(workspace),
+                         f"{workspace.checkout} on node is local files")
+        self.assertTrue(Path(workspace.checkout, "approval-key.pem").exists())
+
+    def test_a_directory_whose_name_only_contains_target_still_keeps_the_workspace(self):
+        workspace = self.set_up()
+        key = Path(workspace.checkout, "src/target_config/key.pem")
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text("private\n")
+
+        self.assertEqual(self.tear_down(workspace),
+                         f"{workspace.checkout} on node is local files")
+        self.assertTrue(key.exists())
+
+    def test_the_hooks_snapshot_skips_files_under_build_directories(self):
+        workspace = self.set_up()
+        build_output = Path(workspace.checkout, "target/debug/approval-key.pem")
+        build_output.parent.mkdir(parents=True, exist_ok=True)
+        build_output.write_text("public key copy\n")
+
+        self.assertEqual(workspaces.local_files_in(workspace.checkout), [".env"])
 
     def test_a_failed_tear_down_command_keeps_the_workspace_and_says_why(self):
         workspace = self.set_up()

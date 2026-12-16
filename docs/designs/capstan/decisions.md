@@ -486,6 +486,12 @@ build directories, or having cleanup only report worktrees.
 **Tradeoff:** A repo's own ignored local config, such as a
 `config.local.toml`, is removed with its worktree.
 
+Amended by capstan-v3-fixes D-002 (2026-12-16): an ignored file under a
+`target/` or `node_modules/` directory is build output after all, and cleanup
+removes it with the worktree. Builds copy public keys into those directories,
+and a bundled runtime carries its own trust roots; in the v3 runs the rule
+kept 12 workspaces for 33 harmless files.
+
 ## D-027 — Hamster runs unattended
 
 Accepted: 2026-12-04, by me.

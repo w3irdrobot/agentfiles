@@ -218,7 +218,9 @@ gets 15 minutes.
 
 `capstan-cleanup` runs `tear_down` once the checkout passes the checks a plain
 worktree gets: nothing uncommitted, no local files added since set-up, and
-still on the branch at the expected commit. It passes `--repo`, `--feature`,
+still on the branch at the expected commit. An ignored file under a `target/`
+or `node_modules/` directory doesn't count as a local file: builds regenerate
+what sits there, public key copies included. It passes `--repo`, `--feature`,
 `--ticket`, `--branch`, the `--directory` and `--checkout` that set-up
 reported, and `--commit`, the commit the branch is at. The command removes the
 folder, the worktree, and the local branch if it's still at `--commit`. It

@@ -15,6 +15,7 @@ from dataclasses import dataclass
 import json
 import os
 import posixpath
+import re
 import shlex
 import subprocess
 
@@ -259,6 +260,30 @@ def list_local_files():
     return ["ls-files", "--others", "--ignored", *excludes]
 
 
+# A file under one of these directories is regenerated build output, not local
+# config nobody should lose: builds copy public certificates into `target/`
+# and `node_modules/`, and a bundled runtime carries its own trust roots
+# (D-002, amending D-026). Another name joins this list when a real run shows
+# it's needed.
+BUILD_DIRECTORIES = ("target", "node_modules")
+
+
+def build_file_pattern():
+    """An extended regex matching a path with a directory component in
+    BUILD_DIRECTORIES: the one rule the set-up snapshot here and the teardown
+    check's shell script both filter with."""
+    names = "|".join(BUILD_DIRECTORIES)
+    return f"(^|/)({names})/"
+
+
+def local_files_in(checkout):
+    """The local files in `checkout`: what the global gitignore names, minus
+    the ones under a build directory (D-002), which are regenerated output."""
+    build_file = re.compile(build_file_pattern())
+    listed = gitops.output(checkout, *list_local_files()).splitlines()
+    return [path for path in listed if not build_file.search(path)]
+
+
 def hook_workspace(host, hook, job):
     """The workspace a repo's set-up command made on this node for `job`.
 
@@ -275,7 +300,7 @@ def hook_workspace(host, hook, job):
             f"{job['commit']}; {directory} was kept") from None
     # Whatever local files are here now are the hook's own, so cleanup can tell
     # them from ones a worker adds later.
-    hook_files = gitops.output(checkout, *list_local_files()).splitlines()
+    hook_files = local_files_in(checkout)
     created = fleet.paseo("directory", "--path", directory, "--title", job["title"])
     # The hook's own spelling of the folder, since tear-down hands it back.
     return Workspace(created["workspaceId"], directory, checkout, job["commit"],
@@ -299,30 +324,41 @@ def set_up(host, repo, repo_key, feature, ticket_id, base, title):
     return hook_workspace(host, hook, job)
 
 
+def drop_matching_paths(grep_options):
+    """A shell assignment dropping the paths in `$kept` that match `grep_options`.
+
+    grep exits 1 when it drops every line, which is the clean case.
+    """
+    return f'kept=$(printf \'%s\\n\' "$kept" | grep -v {grep_options} || true)'
+
+
 def worktree_state(host, directory, checkout, wip, tip, hook_files=()):
     """`clean` on `wip` at `tip`, or why not: `missing`, `dirty`, `local files`, or `moved`.
 
     Untracked files and submodules count as changes whatever the repo's own
     status settings say, and a failed `git status` stops the check. Ignored
     files are build output, except those the global gitignore names, such as
-    `.env` files and keys, which are local config nobody should lose. The
-    `hook_files` a workspace hook put there itself don't count.
+    `.env` files and keys, which are local config nobody should lose. Ones
+    under a build directory are regenerated output all the same (D-002), and
+    the `hook_files` a workspace hook put there itself don't count.
     """
     q = shlex.quote
     status = (f"git -C {q(checkout)} status --porcelain --untracked-files=all "
               "--ignore-submodules=none")
-    local_files = shlex.join(["git", "-C", checkout, *list_local_files()])
+    list_local_files_command = shlex.join(["git", "-C", checkout, *list_local_files()])
+    # Files under a build directory are regenerated output, not local files.
+    drop_build_output = drop_matching_paths(f"-E {q(build_file_pattern())}")
     drop_hook_files = []
     if hook_files:
         own = " ".join(f"-e {q(path)}" for path in hook_files)
-        # grep exits 1 when every file is the hook's own, which is the clean case.
-        drop_hook_files = [f'kept=$(printf \'%s\\n\' "$kept" | grep -vxF {own} || true)']
+        drop_hook_files = [drop_matching_paths(f"-xF {own}")]
     output = run_on(host, posixpath.dirname(directory), "\n".join([
         "set -e",
         f"if [ ! -e {q(checkout)} ]; then echo missing; exit 0; fi",
         f"changes=$({status})",
         'if [ -n "$changes" ]; then echo dirty; exit 0; fi',
-        f"kept=$({local_files})",
+        f"kept=$({list_local_files_command})",
+        drop_build_output,
         *drop_hook_files,
         'if [ -n "$kept" ]; then echo local files; exit 0; fi',
         f'branch=$(git -C {q(checkout)} symbolic-ref --quiet --short HEAD || true)',
