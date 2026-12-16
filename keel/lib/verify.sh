@@ -413,6 +413,7 @@ verify_run_exec_probe() {
 	local enable_podman="$3" enable_kache="$4" git_name="$5" git_email="$6"
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
 	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
+	local enable_paseo="${13}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -427,6 +428,7 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$enable_agy")"
 	remote_cmd+=" $(verify_shell_quote "$enable_pull_timer")"
 	remote_cmd+=" $(verify_shell_quote "$enable_maple")"
+	remote_cmd+=" $(verify_shell_quote "$enable_paseo")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -444,6 +446,7 @@ enable_codex="$7"
 enable_agy="$8"
 enable_pull_timer="$9"
 enable_maple="${10}"
+enable_paseo="${11}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -711,7 +714,7 @@ verify_maple_remote() {
 	fi
 }
 
-if [[ "$enable_pull_timer" == "true" || "$enable_maple" == "true" ]]; then
+if [[ "$enable_pull_timer" == "true" || "$enable_maple" == "true" || "$enable_paseo" == "true" ]]; then
 	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 fi
@@ -749,7 +752,44 @@ if [[ "$enable_maple" == "true" ]]; then
 	fi
 fi
 
-# 7. agentfiles checkout, instruction links, node.md, and optional pull timer
+# 7. Paseo
+if [[ "$enable_paseo" == "true" ]]; then
+	paseo_ver="$(paseo --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -n "$paseo_ver" ]]; then
+		emit OK "paseo: $paseo_ver"
+	else
+		emit FAIL "paseo: paseo --version failed"
+	fi
+
+	if systemctl --user is-active --quiet paseo.service 2>/dev/null; then
+		emit OK "paseo.service active"
+	else
+		emit FAIL "paseo.service not active"
+	fi
+
+	# The paseo role sets daemon.listen to the node's Tailscale IPv4 and this port.
+	paseo_port=6767
+	paseo_config="$HOME/.paseo/config.json"
+	paseo_ip="$(tailscale ip -4 </dev/null 2>/dev/null | head -n 1 || true)"
+	paseo_listen="$(jq -er '.daemon.listen | strings' "$paseo_config" 2>/dev/null || true)"
+	if [[ -z "$paseo_ip" ]]; then
+		emit FAIL "paseo: Tailscale IPv4 unavailable; cannot check daemon.listen"
+	elif [[ "$paseo_listen" == "$paseo_ip:$paseo_port" ]]; then
+		emit OK "paseo: listening on $paseo_listen"
+	else
+		emit FAIL "paseo: daemon.listen is not $paseo_ip:$paseo_port; run \`keel configure\`"
+	fi
+
+	# jq -e reports presence through its exit status; the hash never leaves
+	# the node.
+	if jq -e '.daemon.auth.password | strings | length > 0' "$paseo_config" >/dev/null 2>&1; then
+		emit DONE "Paseo: password set"
+	else
+		emit TODO "Paseo: ssh to node and run \`paseo daemon set-password\`"
+	fi
+fi
+
+# 8. agentfiles checkout, instruction links, node.md, and optional pull timer
 af_errors=()
 checkout="$HOME/projects/github.com/w3irdrobot/agentfiles"
 if [[ ! -d "$checkout/.git" ]]; then
@@ -822,6 +862,7 @@ verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
+	local enable_paseo
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -834,6 +875,7 @@ verify_one_node() {
 	enable_agy="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agy)"
 	enable_pull_timer="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agentfiles_pull_timer)"
 	enable_maple="$(verify_hostvar "$hostvars_json" "$target" keel_enable_maple)"
+	enable_paseo="$(verify_hostvar "$hostvars_json" "$target" keel_enable_paseo)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -846,7 +888,7 @@ verify_one_node() {
 	verify_run_exec_probe "$address" "$exec_user" \
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
-		"$enable_agy" "$enable_pull_timer" "$enable_maple"
+		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo"
 	verify_print_checklist "$target"
 }
 

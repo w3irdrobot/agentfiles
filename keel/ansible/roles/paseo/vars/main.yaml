@@ -1,0 +1,18 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+# Installed by the nix role: the helper and the flake it builds from.
+keel_nix_build_link: /usr/local/libexec/keel-nix-build-link
+keel_nix_flake_dir: "{{ keel_exec_home }}/.local/state/keel/flake"
+
+keel_paseo_out_link: "{{ keel_exec_home }}/.local/state/keel/paseo"
+keel_paseo_config_helper: /usr/local/libexec/keel-paseo-config
+keel_paseo_home: "{{ keel_exec_home }}/.paseo"
+keel_paseo_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+
+# A become session has no login session of its own.
+keel_paseo_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_paseo_bus: "{{ keel_paseo_runtime_dir }}/bus"
+keel_paseo_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_paseo_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_paseo_bus }}"

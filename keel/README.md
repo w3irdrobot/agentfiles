@@ -9,7 +9,8 @@ Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
   EC2 instance with a separate data volume, key-only `root`, and a non-sudo
   `agent` execution user).
 - `ansible/`, the `site.yaml` playbook and core coding-node roles (`base`,
-  `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `agentfiles`)
+  `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `paseo`,
+  `agentfiles`)
   that `keel configure` runs.
 - `templates/aws-fleet/`, the starter fleet `keel init` writes into an empty
   directory.
@@ -130,6 +131,7 @@ defaults:
   codex: true
   agy: true
   maple: true
+  paseo: true
   capstan: true
   agentfiles_pull_timer: true
 
@@ -144,7 +146,7 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `"10GiB"`), `podman` (`true`), `kache` (`true`), `kache_max_size` (`"50GiB"`),
 `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
-(`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `capstan` (`true`), and
+(`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`), `capstan` (`true`), and
 `agentfiles_pull_timer` (`true`). Both `keel configure` and `keel verify` parse
 `keel.yaml` through `keel/lib/fleet_config.py`, which rejects unknown keys, wrong
 types, and unknown node names.
@@ -160,7 +162,7 @@ folders must hold a valid public key, or the run stops before Ansible), writes
 the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
 checkout.
 
-`site.yaml` runs ten roles in order (each tagged with its role name):
+`site.yaml` runs eleven roles in order (each tagged with its role name):
 
 - **`base`:** Sets the hostname, formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
@@ -206,6 +208,14 @@ checkout.
   node, run `maple-agent login`, then `maple-agent remote enable` and pair.
   If the host exited before pairing, start it with
   `systemctl --user start maple-agent.service` after pairing.
+- **`paseo`:** Builds `keel-paseo` from the pinned `github:getpaseo/paseo`
+  flake input into `~/.local/state/keel/paseo`, links `~/.local/bin/paseo`,
+  and runs `paseo.service` for the execution user with the auto-updater off
+  (D-075). `/usr/local/libexec/keel-paseo-config` sets `daemon.listen` in
+  `~/.paseo/config.json` to the node's `tailscale ip -4` address on port
+  6767 and leaves every other key alone (D-076); a change restarts the
+  service. The role fails if Tailscale has no IPv4 yet. The daemon password
+  stays manual: SSH to the node and run `paseo daemon set-password` (D-078).
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), writes `~/.config/agent-config/node.md` once (`force: false`),
@@ -264,16 +274,18 @@ for execution-user checks) for every enabled component (D-058):
 - `keel-node-tools`, rootless `podman` + `podman-compose`, `kache` + Cargo
   config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
   enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled),
-  Maple Agent's version and user service on x86_64, and
+  Maple Agent's version and user service on x86_64, Paseo's version, user
+  service, and `daemon.listen` against the node's Tailscale IPv4, and
   `agentfiles` checkout, instruction links, `node.md`, and
   `keel-agentfiles-sync.timer`.
 
 `keel verify` exits `0` when all provisioned checks pass and non-zero if any
 provisioned check or SSH connection fails. It ends each node with a manual
 checklist (Tailscale status, `gh auth status`, `~/.ssh/id_ed25519_signing.pub`
-when signing is enabled, and login status/commands for enabled `claude`,
-`codex`, `agy`, and Maple Agent) without failing on pending logins and
-without ever printing private keys, tokens, or auth-store contents.
+when signing is enabled, login status/commands for enabled `claude`,
+`codex`, `agy`, and Maple Agent, and whether the Paseo password is set)
+without failing on pending logins and without ever printing private keys,
+tokens, password hashes, or auth-store contents.
 
 ### Connect with `keel ssh`
 
@@ -376,9 +388,9 @@ to the roles.
    `keel plan --bootstrap-ssh` and `keel apply`.
 3. Run `keel configure -- --check --diff` over bootstrap SSH and confirm **0
    failed tasks** on the fresh node.
-4. Run `keel configure` over bootstrap SSH and confirm all ten roles
+4. Run `keel configure` over bootstrap SSH and confirm all eleven roles
    (`base`, `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`,
-   `maple`, `agentfiles`) succeed, interactive Tailscale login works, and
+   `maple`, `paseo`, `agentfiles`) succeed, interactive Tailscale login works, and
    the port-22 reminder prints.
 5. Run `keel plan && keel apply` to close bootstrap port 22.
 6. Log in and pair Maple Agent, then re-run `keel configure` over Tailscale.

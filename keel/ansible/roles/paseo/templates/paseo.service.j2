@@ -1,0 +1,21 @@
+[Unit]
+Description=Paseo daemon
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+ExecStart=%h/.local/bin/paseo daemon run --home %h/.paseo
+ExecStop=%h/.local/bin/paseo daemon stop --home %h/.paseo
+WorkingDirectory=%h/projects
+Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NIX_REMOTE=daemon
+Environment=DISABLE_AUTOUPDATER=1
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+KillMode=control-group
+Delegate=yes
+
+[Install]
+WantedBy=default.target

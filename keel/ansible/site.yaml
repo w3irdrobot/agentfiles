@@ -25,5 +25,8 @@
     - role: maple
       when: keel_enable_maple | default(true) | bool
       tags: [maple]
+    - role: paseo
+      when: keel_enable_paseo | default(true) | bool
+      tags: [paseo]
     - role: agentfiles
       tags: [agentfiles]

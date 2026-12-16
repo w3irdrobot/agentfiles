@@ -1,0 +1,5 @@
+---
+# Fallback for the toggle fleet_config.py writes from keel.yaml; it matches its
+# built-in default.
+keel_enable_paseo: true
+keel_paseo_port: 6767

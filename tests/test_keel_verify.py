@@ -331,6 +331,16 @@ class VerifyTestCase(unittest.TestCase):
             "enabled": False, "ready": False, "error": None, "peers": [],
         }))
 
+        write_exec(local_bin / "paseo", "#!/bin/bash\n[[ \"$*\" == --version ]] && echo 0.21.5\n")
+        write_exec(bin_dir / "tailscale", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$*" == "ip -4" ]] && printf '100.64.0.10\\nfd7a:115c:a1e0::a\\n'
+            """))
+        (home / ".paseo").mkdir(exist_ok=True)
+        (home / ".paseo/config.json").write_text(json.dumps({
+            "daemon": {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+        }))
+
         write_exec(
             bin_dir / "podman",
             f"#!/bin/bash\necho '{home}/.local/share/containers/storage'\n",
@@ -510,6 +520,10 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] maple-agent.service active", out)
         self.assertIn("[todo] Maple Agent: remote access not enabled", out)
         self.assertIn("run `maple-agent login`, then `maple-agent remote enable` and pair", out)
+        self.assertIn("[ok] paseo: 0.21.5", out)
+        self.assertIn("[ok] paseo.service active", out)
+        self.assertIn("[ok] paseo: listening on 100.64.0.10:6767", out)
+        self.assertIn("[todo] Paseo: ssh to node and run `paseo daemon set-password`", out)
         self.assertIn("[ok] agentfiles checkout, links, node.md, keel-agentfiles-sync.timer active", out)
         self.assertIn("[note] reboot required: no", out)
         self.assertIn(
@@ -649,6 +663,7 @@ class VerifyTestCase(unittest.TestCase):
               codex: false
               agy: false
               maple: false
+              paseo: false
               agentfiles_pull_timer: false
             """))
 
@@ -665,6 +680,8 @@ class VerifyTestCase(unittest.TestCase):
             self.node_home / ".local/bin/codex",
             self.node_home / ".local/bin/agy",
             self.node_home / ".local/bin/maple-agent",
+            self.node_home / ".local/bin/paseo",
+            self.node_home / ".paseo/config.json",
             self.node_home / ".claude/CLAUDE.md",
             self.node_home / ".codex/AGENTS.md",
             self.node_home / ".gemini/config/AGENTS.md",
@@ -681,7 +698,7 @@ class VerifyTestCase(unittest.TestCase):
         for skipped in (
             "podman", "kache", "claude", "codex", "agy",
             "GitHub signing key", "Claude Code", "Codex", "Antigravity",
-            "maple-agent", "Maple Agent", "keel-agentfiles-sync.timer",
+            "maple-agent", "Maple Agent", "paseo", "Paseo", "keel-agentfiles-sync.timer",
         ):
             self.assertNotIn(skipped, out)
 
@@ -766,6 +783,56 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
         self.assertIn("[fail] maple-agent.service not active", result.stdout)
+
+    def write_paseo_config(self, daemon):
+        (self.node_home / ".paseo/config.json").write_text(json.dumps({"daemon": daemon}))
+
+    def test_paseo_password_is_done_without_printing_the_hash(self):
+        sentinel = "$2b$12$sentinel-password-hash-do-not-print"
+        self.write_paseo_config({"listen": "100.64.0.10:6767", "auth": {"password": sentinel}})
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[done] Paseo: password set", result.stdout)
+        self.assertNotIn("[todo] Paseo", result.stdout)
+        self.assertNotIn(sentinel, result.stdout + result.stderr)
+
+    def test_paseo_empty_or_missing_password_stays_on_the_checklist(self):
+        for auth in ({"password": ""}, {"password": None}, {}):
+            with self.subTest(auth=auth):
+                self.write_paseo_config({"listen": "100.64.0.10:6767", "auth": auth})
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("[todo] Paseo: ssh to node and run `paseo daemon set-password`",
+                              result.stdout)
+
+    def test_paseo_listen_on_another_address_fails_verify(self):
+        self.write_paseo_config({"listen": "127.0.0.1:6767"})
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo: daemon.listen is not 100.64.0.10:6767; run `keel configure`",
+                      result.stdout)
+
+    def test_paseo_without_a_tailscale_ip_fails_verify(self):
+        write_exec(self.node_bin / "tailscale", "#!/bin/sh\nexit 1\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo: Tailscale IPv4 unavailable", result.stdout)
+
+    def test_missing_paseo_cli_and_inactive_service_fail_verify(self):
+        (self.node_home / ".local/bin/paseo").unlink()
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != paseo.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo: paseo --version failed", result.stdout)
+        self.assertIn("[fail] paseo.service not active", result.stdout)
 
     def test_reboot_required_prints_note_without_failing(self):
         self.ssh_config["default_root_lines"] = [
