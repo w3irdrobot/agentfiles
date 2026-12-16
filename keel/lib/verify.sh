@@ -753,6 +753,58 @@ if [[ "$enable_maple" == "true" ]]; then
 fi
 
 # 7. Paseo
+verify_paseo_providers() {
+	local config="$1"
+	local provider_name provider_cmd
+	local enabled_providers=() missing_providers=()
+
+	if ! jq -e '.agents.providers | type == "object"' "$config" >/dev/null 2>&1; then
+		emit FAIL "paseo providers: agents.providers missing in ~/.paseo/config.json; run \`keel configure\`"
+		return
+	fi
+
+	while IFS=$'\t' read -r provider_name provider_cmd; do
+		[[ -n "$provider_name" ]] || continue
+		enabled_providers+=("$provider_name")
+		if [[ -z "$provider_cmd" ]]; then
+			missing_providers+=("$provider_name (no command)")
+		elif [[ "$provider_cmd" == */* ]]; then
+			if [[ ! -f "$provider_cmd" || ! -x "$provider_cmd" ]]; then
+				missing_providers+=("$provider_name ($provider_cmd)")
+			fi
+		elif ! type -P "$provider_cmd" >/dev/null 2>&1; then
+			missing_providers+=("$provider_name ($provider_cmd)")
+		fi
+	done < <(
+		jq -r '
+			.agents.providers | to_entries[]
+			| select(((.value | type) != "object") or (.value.enabled != false))
+			| .key as $name
+			| (
+				if (.value | type) == "object"
+					and (.value.command | type) == "array"
+					and (.value.command | length) > 0
+					and (.value.command[0] | type) == "string" then
+					.value.command[0]
+				elif (.value | type) == "object" and $name == "antigravity" then
+					"agy"
+				else
+					""
+				end
+			) as $cmd
+			| "\($name)\t\($cmd)"
+		' "$config" 2>/dev/null
+	)
+
+	if ((${#missing_providers[@]} > 0)); then
+		emit FAIL "paseo providers: missing or not executable: $(join_by ', ' "${missing_providers[@]}")"
+	elif ((${#enabled_providers[@]} == 0)); then
+		emit OK "paseo providers: none"
+	else
+		emit OK "paseo providers: $(join_by ', ' "${enabled_providers[@]}")"
+	fi
+}
+
 if [[ "$enable_paseo" == "true" ]]; then
 	paseo_ver="$(paseo --version </dev/null 2>/dev/null | head -n 1 || true)"
 	if [[ -n "$paseo_ver" ]]; then
@@ -779,6 +831,17 @@ if [[ "$enable_paseo" == "true" ]]; then
 	else
 		emit FAIL "paseo: daemon.listen is not $paseo_ip:$paseo_port; run \`keel configure\`"
 	fi
+
+	verify_paseo_providers "$paseo_config"
+
+	paseo_relay="$(jq -r '
+		(try .daemon.relay.enabled catch null) as $enabled
+		| if $enabled == true then "on"
+		elif $enabled == false then "off"
+		else "unknown"
+		end
+	' "$paseo_config" 2>/dev/null || echo unknown)"
+	emit NOTE "paseo relay: $paseo_relay"
 
 	# jq -e reports presence through its exit status; the hash never leaves
 	# the node.

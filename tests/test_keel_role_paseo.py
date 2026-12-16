@@ -107,6 +107,23 @@ class PaseoConfigTest(unittest.TestCase):
         self.assertEqual(result.stdout, "CHANGED\n")
         self.assertIs(self.read_config()["daemon"]["relay"]["enabled"], True)
 
+    def test_same_object_in_different_key_order_is_unchanged(self):
+        self.write_config({
+            "agents": {
+                "providers": {
+                    "codex": {"enabled": True, "command": ["/home/agent/.local/bin/codex"]},
+                    "claude": {"command": ["/home/agent/.local/bin/claude"]},
+                },
+            },
+        })
+        reordered = {
+            "claude": {"command": ["/home/agent/.local/bin/claude"]},
+            "codex": {"command": ["/home/agent/.local/bin/codex"], "enabled": True},
+        }
+        result = self.run_helper(f"agents.providers={json.dumps(reordered)}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "UNCHANGED\n")
+
     def test_refuses_configs_that_are_not_an_object_without_touching_them(self):
         for text in ("[]", "{not json", '{"daemon": "127.0.0.1:6767"}'):
             with self.subTest(text=text):
@@ -195,6 +212,31 @@ def with_helper_copied_to(tasks, destination):
     return rewritten
 
 
+def expected_providers(home, claude=True, codex=True, agy=True, maple=True):
+    disabled = {"enabled": False}
+    return {
+        "claude": {"command": [f"{home}/.local/bin/claude"]} if claude else disabled,
+        "codex": (
+            {"command": [f"{home}/.local/bin/codex"], "enabled": True}
+            if codex else disabled
+        ),
+        "antigravity": {"enabled": True} if agy else disabled,
+        "copilot": disabled,
+        "opencode": disabled,
+        "muse": disabled,
+        "pi": disabled,
+        "omp": disabled,
+        "maple": (
+            {
+                "extends": "acp",
+                "label": "Maple Work",
+                "command": [f"{home}/.local/bin/maple-agent", "acp"],
+            }
+            if maple else disabled
+        ),
+    }
+
+
 @needs_ansible
 class PaseoRoleTest(unittest.TestCase):
     """The role as the current user against a temporary home, with its
@@ -226,13 +268,14 @@ class PaseoRoleTest(unittest.TestCase):
             "STUB_NIX_STORE": str(store),
         }
 
-    def run_role(self, check_mode=False, **overrides):
+    def run_role(self, check_mode=False, architecture="x86_64", **overrides):
         play = role_play("paseo", drop_tasks=("Ensure /usr/local/libexec exists",))
         play["tasks"] = with_helper_copied_to(play["tasks"], self.helper)
         site = yaml.safe_load((ANSIBLE_DIR / "site.yaml").read_text())
         paseo = next(role for role in site[0]["roles"] if role["role"] == "paseo")
         play["tasks"] = [{"block": play["tasks"], "when": paseo["when"]}]
         extra = {
+            "ansible_facts": {"architecture": architecture},
             "keel_exec_user": getpass.getuser(),
             "keel_exec_home": str(self.home),
             "keel_nix_build_link": str(BUILD_LINK),
@@ -241,8 +284,8 @@ class PaseoRoleTest(unittest.TestCase):
         }
         return run_playbook([play], dict(extra, **overrides), check_mode, self.env)
 
-    def run_role_ok(self, check_mode=False, **overrides):
-        result = self.run_role(check_mode, **overrides)
+    def run_role_ok(self, check_mode=False, architecture="x86_64", **overrides):
+        result = self.run_role(check_mode, architecture=architecture, **overrides)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
@@ -254,7 +297,11 @@ class PaseoRoleTest(unittest.TestCase):
         result = self.run_role_ok(check_mode=True)
         self.assertIn("Report what a real run would set in ~/.paseo/config.json",
                       changed_tasks(result))
-        self.assertIn(f"A real run sets daemon.listen to {LISTEN}.", result.stdout)
+        self.assertIn(
+            f"A real run sets daemon.listen to {LISTEN}, "
+            "daemon.relay.enabled to false, and agents.providers for this node.",
+            result.stdout,
+        )
         self.assertFalse(self.helper.exists())
         self.assertFalse(self.config.exists())
         self.assertFalse(self.unit.exists())
@@ -266,8 +313,11 @@ class PaseoRoleTest(unittest.TestCase):
         result = self.run_role_ok(check_mode=True)
         self.assertIn("Report what a real run would set in ~/.paseo/config.json",
                       changed_tasks(result))
-        self.assertIn("A real run sets daemon.listen to the node's Tailscale IPv4:6767.",
-                      result.stdout)
+        self.assertIn(
+            "A real run sets daemon.listen to the node's Tailscale IPv4:6767, "
+            "daemon.relay.enabled to false, and agents.providers for this node.",
+            result.stdout,
+        )
 
     def test_fails_when_tailscale_has_no_ip(self):
         (self.home / "tailscale-ip").unlink()
@@ -292,7 +342,10 @@ class PaseoRoleTest(unittest.TestCase):
         self.assertIn("Build paseo", changed)
         self.assertEqual(os.readlink(self.home / ".local/bin/paseo"),
                          f"{self.home}/.local/state/keel/paseo/bin/paseo")
-        self.assertEqual(json.loads(self.config.read_text()), {"daemon": {"listen": LISTEN}})
+        self.assertEqual(json.loads(self.config.read_text()), {
+            "daemon": {"listen": LISTEN, "relay": {"enabled": False}},
+            "agents": {"providers": expected_providers(self.home)},
+        })
         self.assertEqual((self.home / ".paseo").stat().st_mode & 0o777, 0o700)
         self.assertTrue((self.home / "service-enabled").exists())
         self.assertTrue((self.home / "service-active").exists())
@@ -336,10 +389,92 @@ class PaseoRoleTest(unittest.TestCase):
 
         self.assertIn("Set Keel's keys in ~/.paseo/config.json", changed_tasks(result))
         self.assertEqual(json.loads(self.config.read_text())["daemon"], {
-            "listen": "100.70.9.9:6767", "auth": {"password": PASSWORD_SENTINEL},
+            "listen": "100.70.9.9:6767",
+            "auth": {"password": PASSWORD_SENTINEL},
+            "relay": {"enabled": False},
         })
         self.assertIn("--user restart paseo.service", self.systemctl_calls())
         self.assertNotIn(PASSWORD_SENTINEL, result.stdout + result.stderr)
+
+    def test_disabled_agents_become_disabled_entries_without_command(self):
+        (self.runtime_dir / "bus").touch()
+
+        self.run_role_ok(keel_enable_codex=False, keel_enable_maple=False)
+
+        providers = json.loads(self.config.read_text())["agents"]["providers"]
+        self.assertEqual(providers, expected_providers(self.home, codex=False, maple=False))
+        self.assertEqual(providers["codex"], {"enabled": False})
+        self.assertEqual(providers["maple"], {"enabled": False})
+        self.assertNotIn("command", providers["maple"])
+
+    def test_aarch64_disables_maple_without_command(self):
+        (self.runtime_dir / "bus").touch()
+
+        self.run_role_ok(architecture="aarch64", keel_enable_maple=True)
+
+        providers = json.loads(self.config.read_text())["agents"]["providers"]
+        self.assertEqual(providers, expected_providers(self.home, maple=False))
+        self.assertEqual(providers["maple"], {"enabled": False})
+        self.assertNotIn("command", providers["maple"])
+
+    def test_replaces_provider_map_and_preserves_password_and_other_keys(self):
+        (self.runtime_dir / "bus").touch()
+        self.run_role_ok()
+        self.config.write_text(json.dumps({
+            "version": 3,
+            "daemon": {
+                "listen": LISTEN,
+                "auth": {"password": PASSWORD_SENTINEL},
+                "relay": {"enabled": False},
+            },
+            "agents": {
+                "defaultProvider": "claude",
+                "providers": {
+                    **expected_providers(self.home),
+                    "hand_added": {"enabled": True, "command": ["/usr/local/bin/custom"]},
+                },
+            },
+        }))
+        (self.home / "systemctl.log").unlink()
+
+        result = self.run_role_ok()
+
+        self.assertIn("Set Keel's keys in ~/.paseo/config.json", changed_tasks(result))
+        self.assertEqual(json.loads(self.config.read_text()), {
+            "version": 3,
+            "daemon": {
+                "listen": LISTEN,
+                "auth": {"password": PASSWORD_SENTINEL},
+                "relay": {"enabled": False},
+            },
+            "agents": {
+                "defaultProvider": "claude",
+                "providers": expected_providers(self.home),
+            },
+        })
+        self.assertIn("--user restart paseo.service", self.systemctl_calls())
+        self.assertNotIn(PASSWORD_SENTINEL, result.stdout + result.stderr)
+
+    def test_toggling_paseo_relay_updates_config_and_restarts_idempotently(self):
+        (self.runtime_dir / "bus").touch()
+        self.run_role_ok()
+        self.assertIs(json.loads(self.config.read_text())["daemon"]["relay"]["enabled"], False)
+
+        (self.home / "systemctl.log").unlink()
+        enable_result = self.run_role_ok(keel_enable_paseo_relay=True)
+        self.assertIn("Set Keel's keys in ~/.paseo/config.json", changed_tasks(enable_result))
+        self.assertIs(json.loads(self.config.read_text())["daemon"]["relay"]["enabled"], True)
+        self.assertIn("--user restart paseo.service", self.systemctl_calls())
+
+        (self.home / "systemctl.log").unlink()
+        self.assertEqual(changed_tasks(self.run_role_ok(keel_enable_paseo_relay=True)), [])
+        self.assertNotIn("--user restart paseo.service", self.systemctl_calls())
+
+        (self.home / "systemctl.log").unlink()
+        disable_result = self.run_role_ok(keel_enable_paseo_relay=False)
+        self.assertIn("Set Keel's keys in ~/.paseo/config.json", changed_tasks(disable_result))
+        self.assertIs(json.loads(self.config.read_text())["daemon"]["relay"]["enabled"], False)
+        self.assertIn("--user restart paseo.service", self.systemctl_calls())
 
 
 if __name__ == "__main__":

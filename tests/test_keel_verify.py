@@ -339,6 +339,7 @@ class VerifyTestCase(unittest.TestCase):
         (home / ".paseo").mkdir(exist_ok=True)
         (home / ".paseo/config.json").write_text(json.dumps({
             "daemon": {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+            "agents": {"providers": self.default_paseo_providers(home)},
         }))
 
         write_exec(
@@ -523,6 +524,8 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] paseo: 0.21.5", out)
         self.assertIn("[ok] paseo.service active", out)
         self.assertIn("[ok] paseo: listening on 100.64.0.10:6767", out)
+        self.assertIn("[ok] paseo providers: claude, codex, antigravity, maple", out)
+        self.assertIn("[note] paseo relay: off", out)
         self.assertIn("[todo] Paseo: ssh to node and run `paseo daemon set-password`", out)
         self.assertIn("[ok] agentfiles checkout, links, node.md, keel-agentfiles-sync.timer active", out)
         self.assertIn("[note] reboot required: no", out)
@@ -705,11 +708,18 @@ class VerifyTestCase(unittest.TestCase):
     def test_maple_has_no_build_on_aarch64(self):
         write_exec(self.node_bin / "uname", "#!/bin/sh\necho aarch64\n")
         (self.node_home / ".local/bin/maple-agent").unlink()
+        providers = self.default_paseo_providers(self.node_home)
+        providers["maple"] = {"enabled": False}
+        self.write_paseo_config(
+            {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+            providers=providers,
+        )
 
         result = self.keel("verify", "builder-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[note] Maple Agent: no Linux build for aarch64", result.stdout)
+        self.assertIn("[ok] paseo providers: claude, codex, antigravity", result.stdout)
         self.assertNotIn("maple-agent.service", result.stdout)
         self.assertNotIn("[todo] Maple Agent", result.stdout)
 
@@ -784,8 +794,29 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
         self.assertIn("[fail] maple-agent.service not active", result.stdout)
 
-    def write_paseo_config(self, daemon):
-        (self.node_home / ".paseo/config.json").write_text(json.dumps({"daemon": daemon}))
+    def default_paseo_providers(self, home):
+        disabled = {"enabled": False}
+        return {
+            "claude": {"command": [f"{home}/.local/bin/claude"]},
+            "codex": {"command": [f"{home}/.local/bin/codex"], "enabled": True},
+            "antigravity": {"enabled": True},
+            "copilot": disabled,
+            "opencode": disabled,
+            "muse": disabled,
+            "pi": disabled,
+            "omp": disabled,
+            "maple": {
+                "extends": "acp",
+                "label": "Maple Work",
+                "command": [f"{home}/.local/bin/maple-agent", "acp"],
+            },
+        }
+
+    def write_paseo_config(self, daemon, providers=None):
+        if providers is None:
+            providers = self.default_paseo_providers(self.node_home)
+        config = {"daemon": daemon, "agents": {"providers": providers}}
+        (self.node_home / ".paseo/config.json").write_text(json.dumps(config))
 
     def test_paseo_password_is_done_without_printing_the_hash(self):
         sentinel = "$2b$12$sentinel-password-hash-do-not-print"
@@ -833,6 +864,64 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] paseo: paseo --version failed", result.stdout)
         self.assertIn("[fail] paseo.service not active", result.stdout)
+
+    def test_paseo_relay_note_reports_on_and_off(self):
+        for enabled, label in ((True, "on"), (False, "off")):
+            with self.subTest(enabled=enabled):
+                self.write_paseo_config({
+                    "listen": "100.64.0.10:6767",
+                    "relay": {"enabled": enabled},
+                })
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"[note] paseo relay: {label}", result.stdout)
+
+    def test_paseo_fails_when_enabled_provider_command_is_missing_or_not_executable(self):
+        (self.node_home / ".local/bin/codex").chmod(0o644)
+        (self.node_home / ".local/bin/agy").unlink()
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            defaults:
+              codex: false
+              agy: false
+            """))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo providers: missing or not executable:", result.stdout)
+        self.assertIn(f"codex ({self.node_home}/.local/bin/codex)", result.stdout)
+        self.assertIn("antigravity (agy)", result.stdout)
+
+    def test_paseo_ignores_disabled_providers_when_checking_commands(self):
+        (self.node_home / ".local/bin/codex").unlink()
+        (self.node_home / ".local/bin/maple-agent").unlink()
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            defaults:
+              codex: false
+              maple: false
+            """))
+        providers = self.default_paseo_providers(self.node_home)
+        providers["codex"] = {"enabled": False}
+        providers["maple"] = {"enabled": False}
+        self.write_paseo_config(
+            {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+            providers=providers,
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] paseo providers: claude, antigravity", result.stdout)
+
+    def test_paseo_fails_when_providers_map_is_missing(self):
+        (self.node_home / ".paseo/config.json").write_text(json.dumps({
+            "daemon": {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+        }))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo providers: agents.providers missing", result.stdout)
 
     def test_reboot_required_prints_note_without_failing(self):
         self.ssh_config["default_root_lines"] = [

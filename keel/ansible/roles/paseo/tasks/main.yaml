@@ -1,6 +1,7 @@
 ---
 # Paseo from the synced flake, run as a user service listening on the node's
-# Tailscale address. The daemon password stays a manual step (D-078).
+# Tailscale address. Keel owns daemon.listen, daemon.relay.enabled, and
+# agents.providers; the daemon password stays a manual step (D-076–D-078).
 
 - name: Install Paseo and its user service
   when: keel_enable_paseo | bool
@@ -88,13 +89,29 @@
         group: "{{ keel_exec_user }}"
         mode: "0700"
 
+    - name: Build Paseo's provider map
+      vars:
+        disabled_entry:
+          enabled: false
+        disabled_builtins: "{{ dict(keel_paseo_builtin_providers | product([disabled_entry])) }}"
+        maple_installed: "{{ keel_enable_maple | bool and ansible_facts['architecture'] == 'x86_64' }}"
+        managed_providers:
+          claude: "{{ {'command': [keel_exec_home ~ '/.local/bin/claude']} if keel_enable_claude | bool else disabled_entry }}"
+          codex: "{{ {'command': [keel_exec_home ~ '/.local/bin/codex'], 'enabled': true} if keel_enable_codex | bool else disabled_entry }}"
+          antigravity: "{{ {'enabled': true} if keel_enable_agy | bool else disabled_entry }}"
+          maple: "{{ {'extends': 'acp', 'label': 'Maple Work', 'command': [keel_exec_home ~ '/.local/bin/maple-agent', 'acp']} if maple_installed | bool else disabled_entry }}"
+      ansible.builtin.set_fact:
+        keel_paseo_providers: "{{ disabled_builtins | combine(managed_providers) }}"
+
     # Runs in --check too, with the helper's own --check, once the helper
     # is in place.
     - name: Set Keel's keys in ~/.paseo/config.json
       ansible.builtin.command:
         argv: >-
           {{ ['python3', '-I', keel_paseo_config_helper, keel_paseo_home ~ '/config.json',
-              '--set', 'daemon.listen=' ~ (keel_paseo_listen | to_json)]
+              '--set', 'daemon.listen=' ~ (keel_paseo_listen | to_json),
+              '--set', 'daemon.relay.enabled=' ~ (keel_enable_paseo_relay | bool | to_json),
+              '--set', 'agents.providers=' ~ (keel_paseo_providers | to_json)]
              + (['--check'] if ansible_check_mode else []) }}
       vars:
         keel_paseo_listen: "{{ keel_paseo_tailscale_ipv4 }}:{{ keel_paseo_port }}"
@@ -111,7 +128,9 @@
       ansible.builtin.debug:
         msg: >-
           A real run sets daemon.listen to
-          {{ keel_paseo_tailscale_ipv4 or "the node's Tailscale IPv4" }}:{{ keel_paseo_port }}.
+          {{ keel_paseo_tailscale_ipv4 or "the node's Tailscale IPv4" }}:{{ keel_paseo_port }},
+          daemon.relay.enabled to {{ keel_enable_paseo_relay | bool | to_json }},
+          and agents.providers for this node.
       changed_when: true
       when:
         - ansible_check_mode

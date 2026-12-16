@@ -65,8 +65,12 @@ def set_key(config, path, value):
     name = path[-1]
     missing = object()
     current = parent.get(name, missing)
-    # Compare encodings so that true and 1 or 1 and 1.0 count as different.
-    unchanged = current is not missing and json.dumps(current) == json.dumps(value)
+    # Compare sorted JSON encodings so key order doesn't trigger a rewrite,
+    # while type changes (true vs 1, 1 vs 1.0) still count as different.
+    unchanged = (
+        current is not missing
+        and json.dumps(current, sort_keys=True) == json.dumps(value, sort_keys=True)
+    )
     parent[name] = value
     return not unchanged
 

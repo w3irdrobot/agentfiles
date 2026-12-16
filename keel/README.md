@@ -132,6 +132,7 @@ defaults:
   agy: true
   maple: true
   paseo: true
+  paseo_relay: false
   capstan: true
   agentfiles_pull_timer: true
 
@@ -146,7 +147,8 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `"10GiB"`), `podman` (`true`), `kache` (`true`), `kache_max_size` (`"50GiB"`),
 `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
-(`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`), `capstan` (`true`), and
+(`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
+`paseo_relay` (`false`), `capstan` (`true`), and
 `agentfiles_pull_timer` (`true`). Both `keel configure` and `keel verify` parse
 `keel.yaml` through `keel/lib/fleet_config.py`, which rejects unknown keys, wrong
 types, and unknown node names.
@@ -211,11 +213,29 @@ checkout.
 - **`paseo`:** Builds `keel-paseo` from the pinned `github:getpaseo/paseo`
   flake input into `~/.local/state/keel/paseo`, links `~/.local/bin/paseo`,
   and runs `paseo.service` for the execution user with the auto-updater off
-  (D-075). `/usr/local/libexec/keel-paseo-config` sets `daemon.listen` in
-  `~/.paseo/config.json` to the node's `tailscale ip -4` address on port
-  6767 and leaves every other key alone (D-076); a change restarts the
-  service. The role fails if Tailscale has no IPv4 yet. The daemon password
-  stays manual: SSH to the node and run `paseo daemon set-password` (D-078).
+  (D-075). `/usr/local/libexec/keel-paseo-config` edits `~/.paseo/config.json`
+  in place (mode `0600`), setting `daemon.listen` to the node's
+  `tailscale ip -4` address on port 6767, `daemon.relay.enabled` to
+  `paseo_relay` (default `false`; set `true` on nodes you want to reach from
+  a phone on another tailnet), and replacing `agents.providers` with the
+  node's enabled agents while leaving `daemon.auth.password` and all other
+  keys alone (D-076, D-077); any change restarts the service. The provider map
+  enables `claude`, `codex`, `antigravity`, and (on x86_64) `maple` as a
+  custom ACP provider when their `keel.yaml` toggles are on, and sets every
+  disabled provider plus Paseo's other built-ins (`copilot`, `opencode`,
+  `muse`, `pi`) to `{"enabled": false}`. The role fails if Tailscale has no
+  IPv4 yet. The daemon password stays manual: SSH to the node and run
+  `paseo daemon set-password` (D-078). To register Maple Agent on a machine
+  Keel doesn't manage, add an entry under `agents.providers` in
+  `~/.paseo/config.json` and restart Paseo:
+
+  ```json
+  "maple": {
+    "extends": "acp",
+    "label": "Maple Work",
+    "command": ["/home/<user>/.local/bin/maple-agent", "acp"]
+  }
+  ```
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), writes `~/.config/agent-config/node.md` once (`force: false`),
@@ -275,7 +295,8 @@ for execution-user checks) for every enabled component (D-058):
   config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
   enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled),
   Maple Agent's version and user service on x86_64, Paseo's version, user
-  service, and `daemon.listen` against the node's Tailscale IPv4, and
+  service, `daemon.listen` against the node's Tailscale IPv4, enabled provider
+  commands, and relay state (`[note] paseo relay: on/off`), and
   `agentfiles` checkout, instruction links, `node.md`, and
   `keel-agentfiles-sync.timer`.
 
