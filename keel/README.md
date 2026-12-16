@@ -346,11 +346,10 @@ plaintext state.
 
 ## Post-merge live trial
 
-`keel-base` passed its live AWS trial on 2026-12-14. `keel-tooling` is built
-and awaits its post-merge trial against a fresh Fedora AWS fleet (D-060); until
-then, Fedora `nix-daemon`/SELinux behavior, real Nix node builds, rootless
-Podman, `loginctl enable-linger`, and live `agy` downloads remain unverified
-on EC2.
+`keel-base` passed its live AWS trial on 2026-12-14, `keel-tooling` on
+2026-12-15, and `keel-polish` on 2026-12-16, each against a fresh Fedora AWS
+fleet. The steps below are the `keel-tooling` trial; rerun them after changes
+to the roles.
 
 1. Build updated `keel-tools` and confirm `keel version` prints all seven
    tools (including `ansible-playbook` and `python3`):
