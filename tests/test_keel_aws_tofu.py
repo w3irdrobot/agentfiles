@@ -123,9 +123,20 @@ class AwsTofuTests(unittest.TestCase):
                 expected_tags = f"tags = merge(local.node_tags, {{ Name = {expected_name_tag} }})"
                 self.assertIn(expected_tags, resource)
 
-    def test_node_passes_split_ssh_keys_to_cloud_init_with_replace_on_change(self):
+    def test_node_keeps_its_ami_and_user_data_after_creation(self):
         node = self.block(NODE, "main.tf", 'resource "aws_instance" "node"')
-        self.assertRegex(node, r"(?m)^\s*user_data_replace_on_change\s*= true$")
+        self.assertNotIn("user_data_replace_on_change", node)
+
+        lifecycle = re.findall(r"(?ms)^  lifecycle \{\n(.*?)^  \}", node)
+        self.assertEqual(len(lifecycle), 1)
+        self.assertRegex(lifecycle[0], r"(?m)^\s*ignore_changes\s*= \[ami, user_data\]$")
+
+    def test_node_keeps_the_ami_id_override(self):
+        node = self.block(NODE, "main.tf", 'resource "aws_instance" "node"')
+        self.assertIn("var.ami_id == null ? data.aws_ami.fedora[0].id : var.ami_id", node)
+
+    def test_node_passes_split_ssh_keys_to_cloud_init(self):
+        node = self.block(NODE, "main.tf", 'resource "aws_instance" "node"')
         self.assertRegex(node, r"(?m)^\s*exec_user\s*= var\.exec_user$")
         self.assertRegex(node, r"(?m)^\s*root_ssh_public_keys\s*= var\.root_ssh_public_keys$")
         self.assertRegex(node, r"(?m)^\s*exec_ssh_public_keys\s*= var\.exec_ssh_public_keys$")

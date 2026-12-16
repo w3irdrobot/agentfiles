@@ -10,6 +10,12 @@
         "keel_data_device_name": "",
         "keel_data_volume_id": "vol-0123456789abcdef0",
         "keel_agentfiles_root": "/tmp/agentfiles",
+        "keel_root_ssh_public_keys": [
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEviS/fXQC+TwTTpTsj6Zc4e/CRAz5WlDCD/V9Dsn6Vm fixture-a@example"
+        ],
+        "keel_agent_ssh_public_keys": [
+          "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGR8iRDiPApHwnPHbHcqwgDkumS1eQMC10k9B/c+nYBt fixture-b@example"
+        ],
         "keel_nix_max_jobs": 2,
         "keel_nix_cores": 4,
         "keel_nix_min_free": "10737418240",

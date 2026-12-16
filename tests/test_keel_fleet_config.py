@@ -52,7 +52,7 @@ class FleetConfigTestCase(unittest.TestCase):
         self.fleet.mkdir()
 
     def write_config(self, text):
-        (self.fleet / "keel.yml").write_text(textwrap.dedent(text))
+        (self.fleet / "keel.yaml").write_text(textwrap.dedent(text))
 
     def run_config(self, nodes=None, config=None, nodes_file=False):
         if config is not None:
@@ -81,17 +81,30 @@ class FleetConfigTestCase(unittest.TestCase):
 
 
 class DefaultsTests(FleetConfigTestCase):
-    def test_missing_keel_yml_uses_built_in_defaults_for_every_node(self):
+    def test_missing_keel_yaml_uses_built_in_defaults_for_every_node(self):
         hostvars = self.assert_hostvars(self.run_config())
 
         self.assertEqual(set(hostvars), set(NODES))
         for node_hostvars in hostvars.values():
             self.assertEqual(node_hostvars, DEFAULT_HOSTVARS)
 
-    def test_empty_keel_yml_uses_built_in_defaults(self):
+    def test_empty_keel_yaml_uses_built_in_defaults(self):
         hostvars = self.assert_hostvars(self.run_config(config=""))
 
         self.assertEqual(hostvars["builder-1"], DEFAULT_HOSTVARS)
+
+    def test_a_stray_keel_yml_is_not_read(self):
+        (self.fleet / "keel.yml").write_text(
+            "defaults:\n  git_name: Wrong\n  agy: false\n"
+        )
+
+        hostvars = self.assert_hostvars(self.run_config(config="""
+            defaults:
+              git_name: Alex
+        """))
+
+        self.assertEqual(hostvars["builder-1"]["keel_git_name"], "Alex")
+        self.assertTrue(hostvars["builder-1"]["keel_enable_agy"])
 
     def test_nodes_can_come_from_a_file(self):
         hostvars = self.assert_hostvars(self.run_config(nodes_file=True))
@@ -142,7 +155,7 @@ class ValidationTests(FleetConfigTestCase):
     def test_invalid_yaml_fails_cleanly(self):
         result = self.run_config(config="defaults: [\n")
 
-        self.assert_invalid(result, "invalid YAML", "keel.yml")
+        self.assert_invalid(result, "invalid YAML", "keel.yaml")
 
     def test_top_level_must_be_a_mapping(self):
         result = self.run_config(config="- just\n- a list\n")

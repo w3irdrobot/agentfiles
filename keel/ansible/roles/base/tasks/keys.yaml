@@ -1,0 +1,53 @@
+---
+# Sync root's and the execution user's authorized_keys from the fleet's
+# keys/ directories (D-066). The key list is the whole truth: a key that is
+# not in it is removed, and an empty list refuses to run rather than lock
+# every login out of the node.
+
+- name: Check whether restorecon is available
+  ansible.builtin.shell: command -v restorecon
+  register: keel_keys_restorecon
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse to sync an empty key list
+  ansible.builtin.fail:
+    msg: >-
+      {{ item.login }} has no public keys in the fleet's keys/ directory;
+      refusing to overwrite {{ item.home }}/.ssh/authorized_keys
+  loop: "{{ keel_key_logins }}"
+  loop_control:
+    label: "{{ item.login }}"
+  when: item['keys'] | length == 0
+
+- name: Create the .ssh directory for each login
+  ansible.builtin.file:
+    path: "{{ item.home }}/.ssh"
+    state: directory
+    owner: "{{ item.user }}"
+    group: "{{ item.user }}"
+    mode: "0700"
+  loop: "{{ keel_key_logins }}"
+  loop_control:
+    label: "{{ item.login }}"
+
+- name: Write exactly the fleet's keys to authorized_keys
+  ansible.builtin.copy:
+    content: "{{ item['keys'] | join('\n') }}\n"
+    dest: "{{ item.home }}/.ssh/authorized_keys"
+    owner: "{{ item.user }}"
+    group: "{{ item.user }}"
+    mode: "0600"
+  loop: "{{ keel_key_logins }}"
+  loop_control:
+    label: "{{ item.login }}"
+
+- name: Restore the SELinux context of each authorized_keys
+  ansible.builtin.command: >-
+    restorecon -R {{ item.home }}/.ssh
+  loop: "{{ keel_key_logins }}"
+  loop_control:
+    label: "{{ item.login }}"
+  when: keel_keys_restorecon.rc == 0
+  changed_when: false

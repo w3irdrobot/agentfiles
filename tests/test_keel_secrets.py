@@ -48,6 +48,13 @@ TOKEN = "0.stub-machine-account.token-value:c2VjcmV0"
 PASSPHRASE = "correct horse battery staple"
 PASSPHRASE_KEY = "tofu_state_passphrase"
 TOKEN_PROMPT = "access token for personal: "
+# keel init asks for the fleet's Git settings before the token prompt when
+# no keel.yaml exists, so terminal inits answer those first.
+GIT_REPLIES = [
+    ("Git name", "Test Dev"),
+    ("Git email", "test@example.com"),
+    ("signing key", "y"),
+]
 CHOICE_PROMPT = "YubiKey identity: "
 DIALOG_TIMEOUT_SECONDS = 10
 
@@ -1055,7 +1062,7 @@ class InitOnboardingTests(OnboardTestCase):
 
     def scaffold_on_terminal(self, replies):
         return self.keel_on_terminal(
-            *self.scaffold_args(), replies=replies, cwd=self.new_fleet,
+            *self.scaffold_args(), replies=[*GIT_REPLIES, *replies], cwd=self.new_fleet,
         )
 
     def command_order(self):
@@ -1121,7 +1128,7 @@ class InitOnboardingTests(OnboardTestCase):
         self.make_token_save_fail()
 
         returncode, transcript = self.keel_on_terminal(
-            "init", replies=[(TOKEN_PROMPT, TOKEN)],
+            "init", replies=[*GIT_REPLIES, (TOKEN_PROMPT, TOKEN)],
         )
 
         self.assertNotEqual(returncode, 0)
@@ -1177,7 +1184,7 @@ class InitOnboardingTests(OnboardTestCase):
         (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
 
         returncode, transcript = self.keel_on_terminal(
-            "init", replies=[(TOKEN_PROMPT, TOKEN)],
+            "init", replies=[*GIT_REPLIES, (TOKEN_PROMPT, TOKEN)],
         )
 
         self.assertEqual(returncode, 0, transcript)
@@ -1193,7 +1200,7 @@ class InitOnboardingTests(OnboardTestCase):
         (self.fleet / "main.tf").write_text("# existing fleet\n")
 
         returncode, transcript = self.keel_on_terminal(
-            "init", replies=[(TOKEN_PROMPT, TOKEN)],
+            "init", replies=[*GIT_REPLIES, (TOKEN_PROMPT, TOKEN)],
         )
 
         self.assertEqual(returncode, 0, transcript)
@@ -1220,7 +1227,7 @@ class InitOnboardingTests(OnboardTestCase):
         (self.fleet / "main.tf").write_text("# cloned fleet\n")
         (self.fleet / "terraform.tfstate").write_text('{"version":4,"resources":[]}')
 
-        returncode, transcript = self.keel_on_terminal("init", replies=[])
+        returncode, transcript = self.keel_on_terminal("init", replies=list(GIT_REPLIES))
 
         self.assertNotEqual(returncode, 0)
         self.assertIn("plaintext state migration is unsupported", transcript)
@@ -1233,7 +1240,7 @@ class InitOnboardingTests(OnboardTestCase):
         (self.scratch / "calls.jsonl").unlink()
         (self.fleet / "main.tf").write_text("# existing fleet\n")
 
-        returncode, transcript = self.keel_on_terminal("init", replies=[])
+        returncode, transcript = self.keel_on_terminal("init", replies=list(GIT_REPLIES))
 
         self.assertEqual(returncode, 0, transcript)
         self.assertNotIn(TOKEN_PROMPT, transcript)

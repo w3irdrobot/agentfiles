@@ -2,11 +2,14 @@
 # Install and configure the system Nix daemon. Fedora's nix package creates
 # /etc/nix; the tasks below render it for the daemon multi-user setup.
 
+# semanage, from policycoreutils-python-utils, is what the socket labeling
+# below runs with. The stock Fedora Cloud image already ships it.
 - name: Install nix and nix-daemon
   ansible.builtin.dnf:
     name:
       - nix
       - nix-daemon
+      - policycoreutils-python-utils
     state: present
   register: keel_nix_pkg
 
@@ -27,6 +30,58 @@
     group: root
     mode: "0644"
   notify: Restart nix-daemon
+
+# Fedora's SELinux policy ships no file contexts for /nix, so the Btrfs
+# subvolume mounted there is default_t and systemd is denied creating
+# /nix/var/nix/daemon-socket/socket. Label the socket directory before the
+# socket starts; the rest of /nix keeps the policy default. The probes run
+# even in --check so the skip decisions hold on every run, and the two
+# mutations wait for the package install like the service tasks below.
+- name: Check whether SELinux is enabled
+  ansible.builtin.command: selinuxenabled
+  register: keel_nix_selinux
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check whether semanage and restorecon are available
+  ansible.builtin.shell: command -v semanage && command -v restorecon
+  register: keel_nix_selinux_tools
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Check whether the Nix daemon socket file context already exists
+  ansible.builtin.shell: >-
+    semanage fcontext -l
+    | grep -F '/nix/var/nix/daemon-socket(/.*)?'
+  register: keel_nix_socket_fcontext
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - keel_nix_selinux.rc == 0
+    - keel_nix_selinux_tools.rc == 0
+
+- name: Add the Nix daemon socket file context
+  ansible.builtin.command: >-
+    semanage fcontext -a -t var_run_t '/nix/var/nix/daemon-socket(/.*)?'
+  when:
+    - keel_nix_selinux.rc == 0
+    - keel_nix_selinux_tools.rc == 0
+    - not (ansible_check_mode and keel_nix_pkg is changed)
+    - keel_nix_socket_fcontext.rc != 0
+
+# restorecon -v lists what it relabels on stdout, so the task reports a
+# change only when something actually moved to var_run_t.
+- name: Relabel the Nix daemon socket directory
+  ansible.builtin.command: restorecon -R -v /nix/var/nix/daemon-socket
+  register: keel_nix_restorecon
+  changed_when: keel_nix_restorecon.stdout != ''
+  when:
+    - keel_nix_selinux.rc == 0
+    - keel_nix_selinux_tools.rc == 0
+    - not (ansible_check_mode and keel_nix_pkg is changed)
 
 # In --check the packages were not installed, so the units do not exist yet.
 - name: Enable and start nix-daemon.socket

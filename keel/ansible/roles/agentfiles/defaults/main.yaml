@@ -6,7 +6,7 @@ keel_agentfiles_repo: "https://github.com/w3irdrobot/agentfiles.git"
 keel_agentfiles_branch: "main"
 keel_agentfiles_dest: "/home/{{ keel_exec_user }}/projects/github.com/w3irdrobot/agentfiles"
 
-# Fallbacks for the toggles fleet_config.py writes from keel.yml; they match
+# Fallbacks for the toggles fleet_config.py writes from keel.yaml; they match
 # its built-in defaults.
 keel_enable_claude: true
 keel_enable_codex: true

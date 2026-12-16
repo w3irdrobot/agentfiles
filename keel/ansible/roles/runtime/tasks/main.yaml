@@ -50,8 +50,8 @@
   when: not ansible_check_mode or keel_node_tools_bin.stat.exists
 
 - name: Configure rootless Podman
-  ansible.builtin.import_tasks: podman.yml
+  ansible.builtin.import_tasks: podman.yaml
   when: keel_enable_podman | bool
 
 - name: Configure Kache and Cargo build settings
-  ansible.builtin.import_tasks: kache.yml
+  ansible.builtin.import_tasks: kache.yaml

@@ -245,7 +245,7 @@ class AgyPinTest(unittest.TestCase):
     """The shipped defaults pin a complete release for each architecture."""
 
     def setUp(self):
-        self.defaults = load_role_yaml("agy", "defaults/main.yml")
+        self.defaults = load_role_yaml("agy", "defaults/main.yaml")
 
     def test_version_is_exact(self):
         self.assertRegex(self.defaults["keel_agy_version"], r"^\d+\.\d+\.\d+$")
@@ -280,7 +280,7 @@ class NoLoginTest(unittest.TestCase):
 
 def run_playbook(play, extra_vars, check_mode=False, env_overrides=None):
     with tempfile.TemporaryDirectory() as tmp:
-        playbook = Path(tmp) / "play.yml"
+        playbook = Path(tmp) / "play.yaml"
         playbook.write_text(yaml.safe_dump(play))
         vars_file = Path(tmp) / "vars.json"
         vars_file.write_text(json.dumps(extra_vars))
@@ -302,7 +302,7 @@ class SyntaxCheckTest(unittest.TestCase):
         play = [{"hosts": "all", "become": True,
                  "roles": [{"role": role} for role in AGENT_ROLES]}]
         with tempfile.TemporaryDirectory() as tmp:
-            playbook = Path(tmp) / "agents.yml"
+            playbook = Path(tmp) / "agents.yaml"
             playbook.write_text(yaml.safe_dump(play))
             result = subprocess.run(
                 [str(REAL_ANSIBLE_PLAYBOOK), "-i", str(FIXTURE_INVENTORY),
@@ -396,13 +396,13 @@ def with_role_templates(tasks, role):
 
 
 def role_play(role, drop_tasks=()):
-    tasks = without_become(load_role_yaml(role, "tasks/main.yml"))
+    tasks = without_become(load_role_yaml(role, "tasks/main.yaml"))
     tasks = with_role_templates(tasks, role)
     return {
         "hosts": "localhost",
         "gather_facts": False,
-        "vars_files": [str(ROLES_DIR / role / "defaults/main.yml"),
-                       str(ROLES_DIR / role / "vars/main.yml")],
+        "vars_files": [str(ROLES_DIR / role / "defaults/main.yaml"),
+                       str(ROLES_DIR / role / "vars/main.yaml")],
         "tasks": without_tasks(tasks, drop_tasks),
     }
 

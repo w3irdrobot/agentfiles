@@ -1,4 +1,0 @@
----
-# Fallback for the toggle fleet_config.py writes from keel.yml; it matches its
-# built-in default.
-keel_enable_codex: true

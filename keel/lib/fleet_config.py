@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Validate a fleet's optional keel.yml and emit per-node Ansible hostvars.
+"""Validate a fleet's optional keel.yaml and emit per-node Ansible hostvars.
 
 Reads the nodes object from `tofu output -json nodes` on stdin (or
---nodes-file), applies built-in defaults, then <fleet>/keel.yml's `defaults`
+--nodes-file), applies built-in defaults, then <fleet>/keel.yaml's `defaults`
 and `nodes.<name>` overrides, and writes one JSON object of hostvars per node.
 Both `keel configure` and `keel verify` use this helper so they agree on every
 node's settings.
@@ -25,7 +25,7 @@ except ModuleNotFoundError:
 
 
 class ConfigError(Exception):
-    """A keel.yml or nodes input problem the operator can fix."""
+    """A keel.yaml or nodes input problem the operator can fix."""
 
 
 @dataclass(frozen=True)
@@ -67,13 +67,13 @@ TOP_LEVEL_KEYS = frozenset(("defaults", "nodes"))
 def parse_args(argv):
     parser = argparse.ArgumentParser(
         prog="fleet_config.py",
-        description="Validate keel.yml and print per-node Ansible hostvars JSON.",
+        description="Validate keel.yaml and print per-node Ansible hostvars JSON.",
     )
     parser.add_argument(
         "--fleet",
         required=True,
         metavar="DIR",
-        help="fleet directory holding the optional keel.yml",
+        help="fleet directory holding the optional keel.yaml",
     )
     parser.add_argument(
         "--nodes-file",
@@ -209,7 +209,7 @@ def build_hostvars(nodes, config):
 def main(argv=None):
     args = parse_args(argv)
     fleet_dir = Path(args.fleet)
-    config_path = fleet_dir / "keel.yml"
+    config_path = fleet_dir / "keel.yaml"
 
     try:
         if not fleet_dir.is_dir():

@@ -1,6 +1,6 @@
 ---
 # The Antigravity CLI from a pinned, hash-verified vendor archive. Google
-# publishes no Linux signature for it; see defaults/main.yml. Sign-in stays a
+# publishes no Linux signature for it; see defaults/main.yaml. Sign-in stays a
 # manual step on the node.
 
 - name: Install the Antigravity CLI

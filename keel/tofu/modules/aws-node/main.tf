@@ -37,7 +37,6 @@ resource "aws_instance" "node" {
   iam_instance_profile   = one(aws_iam_instance_profile.kache[*].name)
 
   # Cloud-init creates users and installs keys on first boot.
-  user_data_replace_on_change = true
   user_data = templatefile("${path.module}/templates/cloud-init.yaml.tftpl", {
     exec_user            = var.exec_user
     root_ssh_public_keys = var.root_ssh_public_keys
@@ -55,6 +54,13 @@ resource "aws_instance" "node" {
   }
 
   tags = merge(local.node_tags, { Name = var.name })
+
+  # AMI and user data apply at creation only. A newer Fedora image or a change
+  # to keys/ must not replace a running node; keel configure syncs keys, and
+  # replacing a node takes an explicit -replace.
+  lifecycle {
+    ignore_changes = [ami, user_data]
+  }
 }
 
 resource "aws_ebs_volume" "data" {
