@@ -1,0 +1,8 @@
+---
+keel_enable_maple: true
+keel_maple_feed_url: https://updates.maple.ai/agent/stable/linux/latest.json
+keel_maple_origin: https://updates.maple.ai
+# Production update keys from apps/maple-agent/release-profiles.json in MaplePrivacyLabs/Maple.
+keel_maple_public_keys:
+  - RWSEawHGDqhs8hlPvW08LCDXexMVkxqCtKhorNHTVpgMmYlls07md+mc
+  - RWR3nhVL8nlVmwQBTSKl/dl6a0V3eseG260Be3/aYVb4+K8MgBfyOyN4

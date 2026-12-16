@@ -9,7 +9,7 @@ Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
   EC2 instance with a separate data volume, key-only `root`, and a non-sudo
   `agent` execution user).
 - `ansible/`, the `site.yaml` playbook and core coding-node roles (`base`,
-  `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `agentfiles`)
+  `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `agentfiles`)
   that `keel configure` runs.
 - `templates/aws-fleet/`, the starter fleet `keel init` writes into an empty
   directory.
@@ -129,6 +129,7 @@ defaults:
   claude: true
   codex: true
   agy: true
+  maple: true
   capstan: true
   agentfiles_pull_timer: true
 
@@ -143,7 +144,7 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `"10GiB"`), `podman` (`true`), `kache` (`true`), `kache_max_size` (`"50GiB"`),
 `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
-(`true`), `codex` (`true`), `agy` (`true`), `capstan` (`true`), and
+(`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `capstan` (`true`), and
 `agentfiles_pull_timer` (`true`). Both `keel configure` and `keel verify` parse
 `keel.yaml` through `keel/lib/fleet_config.py`, which rejects unknown keys, wrong
 types, and unknown node names.
@@ -159,7 +160,7 @@ folders must hold a valid public key, or the run stops before Ansible), writes
 the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
 checkout.
 
-`site.yaml` runs nine roles in order (each tagged with its role name):
+`site.yaml` runs ten roles in order (each tagged with its role name):
 
 - **`base`:** Sets the hostname, formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
@@ -167,7 +168,8 @@ checkout.
   disk, partitioned disks, or non-Btrfs filesystems), mounts `/srv/agent-data`,
   `@projects`, `@cache`, `@cargo`, `@containers`, and `@nix`, syncs root's and
   the execution user's `authorized_keys` to exactly the fleet's `keys/`
-  (`0700` `.ssh`, `0600` file, D-066), and configures
+  (`0700` `.ssh`, `0600` file, D-066), enables user lingering so services
+  can start at boot, and configures
   `dnf5-automatic.timer` in `/etc/dnf/automatic.conf` (`upgrade_type = default`,
   `apply_updates = yes`, `reboot = never`).
 - **`tailscale`:** Installs Tailscale and starts `tailscaled`.
@@ -178,7 +180,9 @@ checkout.
   `flake.nix` + `flake.lock` into `~/.local/state/keel/flake/`, and installs
   `/usr/local/libexec/keel-nix-build-link`.
 - **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
-  `jq`) into `~/.local/state/keel/node-tools` and links them into `~/.local/bin`;
+  `jq`, and `minisign`) into `~/.local/state/keel/node-tools` and links all
+  but `minisign` into `~/.local/bin` (the `maple` role calls `minisign` from
+  the out-link);
   installs rootless `podman` + `podman-compose` with subuid/subgid ranges when
   `podman: true`; builds `keel-kache` into `~/.local/state/keel/kache` and
   writes `~/.config/kache/config.toml` and `~/.cargo/config.toml` when
@@ -195,10 +199,17 @@ checkout.
   SHA-256 verified binary under `~/.local/share/agy/versions/<version>/agy` with
   a wrapper at `~/.local/bin/agy` exporting `AGY_CLI_DISABLE_AUTO_UPDATE=true`
   (D-054).
+- **`maple`:** On x86_64 Linux, verifies the stable feed's Minisign signature
+  and the bundle's signed size and SHA-256, then runs the vendor installer
+  and enables `maple-agent.service` for the execution user. A plain
+  `keel configure` leaves an installed Maple Agent alone (D-074). SSH to the
+  node, run `maple-agent login`, then `maple-agent remote enable` and pair.
+  If the host exited before pairing, start it with
+  `systemctl --user start maple-agent.service` after pairing.
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), writes `~/.config/agent-config/node.md` once (`force: false`),
-  and when `agentfiles_pull_timer: true` enables user lingering and installs
+  and when `agentfiles_pull_timer: true` installs
   the hourly `keel-agentfiles-sync.timer` (D-057). Its wrapper uses a
   non-blocking `flock` on `~/.local/state/keel/agentfiles-sync.lock` to
   serialize overlapping timer runs (`capstan-sync` does not take that lock, so
@@ -252,7 +263,8 @@ for execution-user checks) for every enabled component (D-058):
   (D-066).
 - `keel-node-tools`, rootless `podman` + `podman-compose`, `kache` + Cargo
   config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
-  enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled), and
+  enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled),
+  Maple Agent's version and user service on x86_64, and
   `agentfiles` checkout, instruction links, `node.md`, and
   `keel-agentfiles-sync.timer`.
 
@@ -260,8 +272,8 @@ for execution-user checks) for every enabled component (D-058):
 provisioned check or SSH connection fails. It ends each node with a manual
 checklist (Tailscale status, `gh auth status`, `~/.ssh/id_ed25519_signing.pub`
 when signing is enabled, and login status/commands for enabled `claude`,
-`codex`, and `agy`) without failing on pending logins and without ever printing
-private keys, tokens, or auth-store contents.
+`codex`, `agy`, and Maple Agent) without failing on pending logins and
+without ever printing private keys, tokens, or auth-store contents.
 
 ### Connect with `keel ssh`
 
@@ -364,13 +376,13 @@ to the roles.
    `keel plan --bootstrap-ssh` and `keel apply`.
 3. Run `keel configure -- --check --diff` over bootstrap SSH and confirm **0
    failed tasks** on the fresh node.
-4. Run `keel configure` over bootstrap SSH and confirm all nine roles
+4. Run `keel configure` over bootstrap SSH and confirm all ten roles
    (`base`, `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`,
-   `agentfiles`) succeed, interactive Tailscale login works, and the port-22
-   reminder prints.
+   `maple`, `agentfiles`) succeed, interactive Tailscale login works, and
+   the port-22 reminder prints.
 5. Run `keel plan && keel apply` to close bootstrap port 22.
-6. Re-run `keel configure` over Tailscale and confirm **0 changed tasks**
-   across the entire playbook.
+6. Log in and pair Maple Agent, then re-run `keel configure` over Tailscale.
+   Once `maple-agent.service` is active, confirm **0 changed tasks** on a rerun.
 7. Run `keel verify` and confirm exit `0`, `[ok]` on every provisioned check,
    `[note] reboot required: ...`, and the manual checklist (including `gh` PAT
    instructions, the SSH signing `.pub` key, and provider login commands).

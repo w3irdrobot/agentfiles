@@ -22,5 +22,8 @@
     - role: agy
       when: keel_enable_agy | default(true) | bool
       tags: [agy]
+    - role: maple
+      when: keel_enable_maple | default(true) | bool
+      tags: [maple]
     - role: agentfiles
       tags: [agentfiles]

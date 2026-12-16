@@ -412,7 +412,7 @@ verify_run_exec_probe() {
 	local address="$1" exec_user="$2"
 	local enable_podman="$3" enable_kache="$4" git_name="$5" git_email="$6"
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
-	local enable_agy="${10}" enable_pull_timer="${11}"
+	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -426,6 +426,7 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$enable_codex")"
 	remote_cmd+=" $(verify_shell_quote "$enable_agy")"
 	remote_cmd+=" $(verify_shell_quote "$enable_pull_timer")"
+	remote_cmd+=" $(verify_shell_quote "$enable_maple")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -442,6 +443,7 @@ enable_claude="$6"
 enable_codex="$7"
 enable_agy="$8"
 enable_pull_timer="$9"
+enable_maple="${10}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -679,7 +681,75 @@ if [[ "$enable_agy" == "true" ]]; then
 	emit TODO "Antigravity: ssh to node and run \`agy\` to complete interactive sign-in"
 fi
 
-# 6. agentfiles checkout, instruction links, node.md, and optional pull timer
+# 6. Maple Agent
+verify_maple_remote() {
+	local status summary
+	local next_steps='ssh to node, run `maple-agent login`, then `maple-agent remote enable` and pair'
+
+	# Keep the raw status on the node. Error text and peer details may
+	# identify the account or its paired machines.
+	if ! status="$(maple-agent remote status </dev/null 2>/dev/null)"; then
+		emit TODO "Maple Agent: remote status unavailable; $next_steps"
+		return
+	fi
+
+	# One line: the paired-peer count when remote access is ready, or what
+	# is missing.
+	summary="$(jq -ers '
+		select(length == 1) | .[0] | objects |
+		if .enabled != true then "remote access not enabled"
+		elif .ready != true then "remote access not ready"
+		elif (.peers | type) != "array" then "paired peer status unavailable"
+		elif (.peers | length) == 0 then "no paired peers"
+		else (.peers | length | tostring) end
+	' <<<"$status" 2>/dev/null)" || summary="remote status unavailable"
+
+	if [[ "$summary" =~ ^[0-9]+$ ]]; then
+		emit DONE "Maple Agent: remote access ready, $summary paired"
+	else
+		emit TODO "Maple Agent: $summary; $next_steps"
+	fi
+}
+
+if [[ "$enable_pull_timer" == "true" || "$enable_maple" == "true" ]]; then
+	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+fi
+
+if [[ "$enable_maple" == "true" ]]; then
+	maple_arch="$(uname -m)"
+	if [[ "$maple_arch" != "x86_64" ]]; then
+		emit NOTE "Maple Agent: no Linux build for $maple_arch"
+	else
+		maple_version=""
+		if command -v maple-agent >/dev/null 2>&1; then
+			if ! maple_version="$(maple-agent --version </dev/null 2>/dev/null)" ||
+				[[ -z "$maple_version" ]]; then
+				maple_receipt="$HOME/.local/share/maple-agent-installer/prod.json"
+				maple_bundle="$HOME/.local/maple-agent.app/bundle.json"
+				# Current receipts identify the install but carry no version;
+				# the app's bundle.json beside it does.
+				maple_version="$(jq -er '.version | strings | select(length > 0)' "$maple_receipt" 2>/dev/null ||
+					jq -er '.version | strings | select(length > 0)' "$maple_bundle" 2>/dev/null || true)"
+			fi
+		fi
+		if [[ -n "$maple_version" ]]; then
+			maple_version="${maple_version%%$'\n'*}"
+			emit OK "maple-agent: ${maple_version#maple-agent }"
+		else
+			emit FAIL "maple-agent: installed version unavailable"
+		fi
+
+		if systemctl --user is-active --quiet maple-agent.service 2>/dev/null; then
+			emit OK "maple-agent.service active"
+		else
+			emit FAIL "maple-agent.service not active"
+		fi
+		verify_maple_remote
+	fi
+fi
+
+# 7. agentfiles checkout, instruction links, node.md, and optional pull timer
 af_errors=()
 checkout="$HOME/projects/github.com/w3irdrobot/agentfiles"
 if [[ ! -d "$checkout/.git" ]]; then
@@ -709,8 +779,6 @@ if [[ ! -f "$HOME/.config/agent-config/node.md" ]]; then
 	af_errors+=("~/.config/agent-config/node.md missing")
 fi
 if [[ "$enable_pull_timer" == "true" ]]; then
-	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 	if ! systemctl --user is-enabled --quiet keel-agentfiles-sync.timer 2>/dev/null ||
 		! systemctl --user is-active --quiet keel-agentfiles-sync.timer 2>/dev/null; then
 		af_errors+=("keel-agentfiles-sync.timer not enabled and active")
@@ -753,7 +821,7 @@ verify_print_checklist() {
 verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
-	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer
+	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -765,6 +833,7 @@ verify_one_node() {
 	enable_codex="$(verify_hostvar "$hostvars_json" "$target" keel_enable_codex)"
 	enable_agy="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agy)"
 	enable_pull_timer="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agentfiles_pull_timer)"
+	enable_maple="$(verify_hostvar "$hostvars_json" "$target" keel_enable_maple)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -777,7 +846,7 @@ verify_one_node() {
 	verify_run_exec_probe "$address" "$exec_user" \
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
-		"$enable_agy" "$enable_pull_timer"
+		"$enable_agy" "$enable_pull_timer" "$enable_maple"
 	verify_print_checklist "$target"
 }
 

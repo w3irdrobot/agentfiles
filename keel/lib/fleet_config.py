@@ -52,6 +52,7 @@ SETTINGS = (
     Setting("claude", "bool", True, "keel_enable_claude"),
     Setting("codex", "bool", True, "keel_enable_codex"),
     Setting("agy", "bool", True, "keel_enable_agy"),
+    Setting("maple", "bool", True, "keel_enable_maple"),
     Setting("capstan", "bool", True, "keel_enable_capstan"),
     Setting(
         "agentfiles_pull_timer",

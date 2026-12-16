@@ -25,6 +25,12 @@
     - .ansible
     - .ansible/tmp
 
+# Lingering starts the user's services at boot without a login session.
+- name: Enable lingering for the execution user
+  ansible.builtin.command:
+    argv: [loginctl, enable-linger, "{{ keel_exec_user }}"]
+    creates: "/var/lib/systemd/linger/{{ keel_exec_user }}"
+
 # The relabel of the Btrfs mount points must land before the nix, runtime,
 # and agent roles write into them, not at the end of the play.
 - name: Flush handlers before the next role

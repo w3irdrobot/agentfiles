@@ -458,6 +458,16 @@ class TaskContractTest(unittest.TestCase):
         self.assertEqual(command["argv"][:2], ["git", "clone"])
         self.assertEqual(command["creates"], "{{ keel_agentfiles_dest }}")
 
+    def test_base_enables_lingering_independently_of_the_timer(self):
+        tasks = yaml.safe_load((ANSIBLE_DIR / "roles/base/tasks/main.yaml").read_text())
+        linger = task_named(tasks, "Enable lingering for the execution user")
+        command = linger["ansible.builtin.command"]
+        self.assertNotIn("when", linger)
+        self.assertEqual(command["argv"], ["loginctl", "enable-linger", "{{ keel_exec_user }}"])
+        self.assertEqual(command["creates"], "/var/lib/systemd/linger/{{ keel_exec_user }}")
+        timer_tasks = load_tasks("sync_timer.yaml")
+        self.assertFalse(any("loginctl" in str(task) for task in timer_tasks))
+
     def test_user_timer_tasks_reach_the_users_systemd_bus(self):
         enable = task_named(load_tasks("sync_timer.yaml"),
                             "Enable and start keel-agentfiles-sync.timer")
@@ -535,29 +545,62 @@ class LinkTaskTest(unittest.TestCase):
 
 
 @needs_ansible
-class TimerAfterLingerTest(unittest.TestCase):
+class LingerTaskTest(unittest.TestCase):
+    def test_base_enables_lingering_even_with_the_pull_timer_off(self):
+        tasks = yaml.safe_load((ANSIBLE_DIR / "roles/base/tasks/main.yaml").read_text())
+        task = task_named(tasks, "Enable lingering for the execution user")
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            marker = scratch / EXEC_USER
+            loginctl = scratch / "loginctl"
+            loginctl.write_text(textwrap.dedent("""\
+                #!/bin/sh
+                [ "$1" = enable-linger ] && touch "$LINGER_DIR/$2"
+                """))
+            loginctl.chmod(0o755)
+            command = task["ansible.builtin.command"]
+            command["creates"] = command["creates"].replace("/var/lib/systemd/linger", tmp)
+            task["environment"] = {
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "LINGER_DIR": tmp,
+            }
+            play = local_play([task])
+            extra = fleet_hostvars("defaults:\n  agentfiles_pull_timer: false\n")
+
+            result = run_playbook(play, extra)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(task_results(result)[task["name"]]["changed"])
+            self.assertTrue(marker.exists())
+
+            result = run_playbook(play, extra)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(task_results(result)[task["name"]]["changed"])
+
+
+@needs_ansible
+class TimerWaitsForUserManagerTest(unittest.TestCase):
     """The timer task waits until the user manager and its units really exist.
 
-    The enable task keeps the `when` the role ships; the linger, unit, and bus
-    tasks are stubbed to report each scenario's outcome.
+    The enable task keeps the `when` the role ships. The unit and bus tasks
+    are stubbed to report each scenario's outcome.
     """
 
-    # (label, check mode, linger changed, units changed, bus exists, timer task runs)
+    # (label, check mode, units changed, bus exists, timer task runs)
     SCENARIOS = [
-        ("fresh node check run", True, True, True, False, False),
-        ("timer newly turned on, check run", True, False, True, True, False),
-        ("configured node check run", True, False, False, True, True),
-        ("fresh node real run", False, True, True, True, True),
+        ("fresh node check run", True, True, False, False),
+        ("timer newly turned on, check run", True, True, True, False),
+        ("missing bus, check run", True, False, False, False),
+        ("configured node check run", True, False, True, True),
+        ("fresh node real run", False, True, True, True),
     ]
 
-    def test_timer_start_waits_for_lingering_and_units(self):
+    def test_timer_start_waits_for_the_bus_and_units(self):
         enable = task_named(load_tasks("sync_timer.yaml"),
                             "Enable and start keel-agentfiles-sync.timer")
-        for label, check_mode, linger, units, bus, runs in self.SCENARIOS:
+        for label, check_mode, units, bus, runs in self.SCENARIOS:
             with self.subTest(label):
                 expected = "not (timer is skipped)" if runs else "timer is skipped"
                 tasks = [
-                    self.stub("keel_agentfiles_linger", changed=linger),
                     self.stub("keel_agentfiles_units", changed=units),
                     {"name": "Stub bus",
                      "ansible.builtin.set_fact": {

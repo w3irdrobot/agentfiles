@@ -1,0 +1,102 @@
+#!/usr/bin/env bash
+# Install Maple Agent for the current user from its signed stable Linux feed.
+#
+# The manifest must verify against a pinned Minisign key with a trusted comment
+# naming this release, and the bundle must match its signed size and SHA-256,
+# before the vendor's install.sh runs. Prints CHANGED after an install, or
+# UNCHANGED when a receipt already marks the install done.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+die() {
+	echo "keel-install-maple-agent: $*" >&2
+	exit 1
+}
+
+usage() {
+	echo "usage: keel-install-maple-agent --feed-url <url> --origin <url> --minisign <path> --public-key <key> [--public-key <key> ...]" >&2
+	exit 2
+}
+
+main() {
+	local feed_url="" origin="" minisign=""
+	local -a public_keys=()
+	while (($# > 0)); do
+		[[ $# -ge 2 && -n "$2" ]] || usage
+		case "$1" in
+		--feed-url) feed_url="$2" ;;
+		--origin) origin="${2%/}" ;;
+		--minisign) minisign="$2" ;;
+		--public-key) public_keys+=("$2") ;;
+		*) usage ;;
+		esac
+		shift 2
+	done
+	[[ -n "$feed_url" && -n "$origin" && -n "$minisign" && ${#public_keys[@]} -gt 0 ]] || usage
+
+	if [[ -f "$HOME/.local/share/maple-agent-installer/prod.json" ]]; then
+		echo UNCHANGED
+		return
+	fi
+
+	staging="$(mktemp -d)"
+	trap 'rm -rf -- "$staging"' EXIT
+
+	local feed="$staging/feed.json" manifest="$staging/manifest.json"
+	local signature="$staging/manifest.minisig" bundle="$staging/bundle.tar.gz"
+	# --disable ignores ~/.curlrc, so user config cannot alter the download;
+	# curl only honors it as the first argument.
+	curl --disable --fail --silent --show-error --output "$feed" -- "$feed_url"
+
+	# -j decodes the JSON strings without adding a newline. Minisign checks
+	# the publisher's exact bytes, including any trailing newline it signed.
+	jq -ejs 'select(length == 1) | .[0].manifest | strings' "$feed" >"$manifest" ||
+		die "invalid feed manifest"
+	jq -ej '.signature | strings' "$feed" >"$signature" ||
+		die "invalid feed signature"
+
+	local key trusted_comment verified=false
+	for key in "${public_keys[@]}"; do
+		if trusted_comment="$("$minisign" -V -H -Q -m "$manifest" -x "$signature" -P "$key" 2>/dev/null)"; then
+			verified=true
+			break
+		fi
+	done
+	[[ "$verified" == true ]] || die "manifest signature did not verify with a pinned key"
+
+	jq -es 'length == 1 and (.[0] |
+		.format == "maple-agent-update-v2" and .product == "maple-agent" and .channel == "stable")' \
+		"$manifest" >/dev/null || die "unexpected manifest format, product, or channel"
+
+	local version
+	version="$(jq -er '.version | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$manifest")" ||
+		die "invalid manifest version"
+	[[ "$trusted_comment" == "product=maple-agent channel=stable version=$version" ]] ||
+		die "manifest trusted comment does not match the release"
+
+	local bundle_path expected_size expected_sha256
+	bundle_path="$(jq -er '.downloads["linux-bundle"].path | strings | select(startswith("/agent/stable/releases/"))' "$manifest")" ||
+		die "invalid Linux bundle path"
+	expected_size="$(jq -er '.downloads["linux-bundle"].size | numbers | select(. > 0 and floor == .)' "$manifest")" ||
+		die "invalid Linux bundle size"
+	expected_sha256="$(jq -er '.downloads["linux-bundle"].sha256 | strings | select(test("^[0-9a-f]{64}$"))' "$manifest")" ||
+		die "invalid Linux bundle SHA-256"
+
+	curl --disable --fail --silent --show-error --globoff --output "$bundle" -- "${origin}${bundle_path}"
+	local actual_size actual_sha256
+	actual_size="$(stat -c %s "$bundle")"
+	[[ "$actual_size" == "$expected_size" ]] || die "Linux bundle size does not match the manifest"
+	actual_sha256="$(sha256sum "$bundle")"
+	[[ "${actual_sha256%% *}" == "$expected_sha256" ]] || die "Linux bundle SHA-256 does not match the manifest"
+
+	mkdir "$staging/release"
+	tar -xzpf "$bundle" -C "$staging/release"
+	# The vendor archive contains the production app directory as its root.
+	(cd "$staging/release/maple-agent.app" && ./install.sh) >&2
+	echo CHANGED
+}
+
+main "$@"

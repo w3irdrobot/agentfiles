@@ -88,6 +88,7 @@
           paths = [
             pkgs.opentofu
             pkgs.jq
+            pkgs.minisign
             pkgs.age
             pkgs.age-plugin-yubikey
             pkgs.bws
@@ -109,6 +110,7 @@
             pkgs.shellcheck
             pkgs.shfmt
             pkgs.jq
+            pkgs.minisign
           ];
         };
     in

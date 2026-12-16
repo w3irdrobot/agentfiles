@@ -1,0 +1,20 @@
+[Unit]
+Description=Maple Agent host
+StartLimitIntervalSec=120
+StartLimitBurst=5
+
+[Service]
+ExecStart=%h/.local/bin/maple-agent host serve
+ExecStop=%h/.local/bin/maple-agent host stop
+WorkingDirectory=%h/projects
+Environment=PATH=%h/.local/bin:%h/.nix-profile/bin:/nix/var/nix/profiles/default/bin:/usr/local/bin:/usr/bin:/bin
+Environment=NIX_REMOTE=daemon
+UMask=0077
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+KillMode=control-group
+Delegate=yes
+
+[Install]
+WantedBy=default.target

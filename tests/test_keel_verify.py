@@ -311,8 +311,25 @@ class VerifyTestCase(unittest.TestCase):
         local_bin = home / ".local/bin"
         local_bin.mkdir(parents=True, exist_ok=True)
 
-        for tool in ("rg", "just", "shellcheck", "shfmt", "jq"):
+        for tool in ("rg", "just", "shellcheck", "shfmt"):
             write_exec(local_bin / tool, f"#!/bin/bash\necho '{tool} 1.0.0'\n")
+
+        # The Maple checks parse real JSON, so jq must be the real binary;
+        # the unlink lets a second setup call on the same home relink it.
+        (local_bin / "jq").unlink(missing_ok=True)
+        (local_bin / "jq").symlink_to(REAL_JQ)
+        write_exec(bin_dir / "uname", "#!/bin/sh\necho x86_64\n")
+        write_exec(local_bin / "maple-agent", textwrap.dedent("""\
+            #!/bin/bash
+            case "$*" in
+              --version) echo 'maple-agent 0.0.30' ;;
+              'remote status') cat "$HOME/maple-remote-status.json" ;;
+              *) exit 1 ;;
+            esac
+            """))
+        (home / "maple-remote-status.json").write_text(json.dumps({
+            "enabled": False, "ready": False, "error": None, "peers": [],
+        }))
 
         write_exec(
             bin_dir / "podman",
@@ -489,6 +506,10 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] claude: 2.1.332 (Claude Code)", out)
         self.assertIn("[ok] codex: codex-cli 0.172.0", out)
         self.assertIn("[ok] agy: 1.5.30 (auto-update disabled)", out)
+        self.assertIn("[ok] maple-agent: 0.0.30", out)
+        self.assertIn("[ok] maple-agent.service active", out)
+        self.assertIn("[todo] Maple Agent: remote access not enabled", out)
+        self.assertIn("run `maple-agent login`, then `maple-agent remote enable` and pair", out)
         self.assertIn("[ok] agentfiles checkout, links, node.md, keel-agentfiles-sync.timer active", out)
         self.assertIn("[note] reboot required: no", out)
         self.assertIn(
@@ -627,6 +648,7 @@ class VerifyTestCase(unittest.TestCase):
               claude: false
               codex: false
               agy: false
+              maple: false
               agentfiles_pull_timer: false
             """))
 
@@ -642,6 +664,7 @@ class VerifyTestCase(unittest.TestCase):
             self.node_home / ".local/bin/claude",
             self.node_home / ".local/bin/codex",
             self.node_home / ".local/bin/agy",
+            self.node_home / ".local/bin/maple-agent",
             self.node_home / ".claude/CLAUDE.md",
             self.node_home / ".codex/AGENTS.md",
             self.node_home / ".gemini/config/AGENTS.md",
@@ -658,9 +681,91 @@ class VerifyTestCase(unittest.TestCase):
         for skipped in (
             "podman", "kache", "claude", "codex", "agy",
             "GitHub signing key", "Claude Code", "Codex", "Antigravity",
-            "keel-agentfiles-sync.timer",
+            "maple-agent", "Maple Agent", "keel-agentfiles-sync.timer",
         ):
             self.assertNotIn(skipped, out)
+
+    def test_maple_has_no_build_on_aarch64(self):
+        write_exec(self.node_bin / "uname", "#!/bin/sh\necho aarch64\n")
+        (self.node_home / ".local/bin/maple-agent").unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[note] Maple Agent: no Linux build for aarch64", result.stdout)
+        self.assertNotIn("maple-agent.service", result.stdout)
+        self.assertNotIn("[todo] Maple Agent", result.stdout)
+
+    def test_maple_requires_enabled_ready_and_a_peer(self):
+        cases = (
+            (False, True, 1, "[todo] Maple Agent: remote access not enabled"),
+            (True, False, 1, "[todo] Maple Agent: remote access not ready"),
+            (True, True, 0, "[todo] Maple Agent: no paired peers"),
+            (True, True, 2, "[done] Maple Agent: remote access ready, 2 paired"),
+        )
+        status = self.node_home / "maple-remote-status.json"
+        for enabled, ready, count, expected in cases:
+            with self.subTest(enabled=enabled, ready=ready, count=count):
+                status.write_text(json.dumps({
+                    "enabled": enabled, "ready": ready, "error": "private error detail",
+                    "peers": [{"name": "private peer name", "id": "private peer id"}] * count,
+                }))
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(expected, result.stdout)
+                self.assertNotIn("private peer", result.stdout + result.stderr)
+                self.assertNotIn("private error", result.stdout + result.stderr)
+
+    def test_maple_unavailable_remote_status_stays_on_the_checklist(self):
+        status = self.node_home / "maple-remote-status.json"
+        for raw in (None, "unexpected output"):
+            with self.subTest(raw=raw):
+                if raw is None:
+                    status.unlink()
+                else:
+                    status.write_text(raw)
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("[todo] Maple Agent: remote status unavailable", result.stdout)
+
+    def test_maple_uses_receipt_when_cli_has_no_version_flag(self):
+        write_exec(self.node_home / ".local/bin/maple-agent", "#!/bin/sh\nexit 1\n")
+        receipt = self.node_home / ".local/share/maple-agent-installer/prod.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"version": "0.0.29"}))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] maple-agent: 0.0.29", result.stdout)
+
+    def test_maple_reads_bundle_json_when_the_receipt_has_no_version(self):
+        # Real receipts identify the install but carry no version; the
+        # app's bundle.json beside it holds the version.
+        write_exec(self.node_home / ".local/bin/maple-agent", "#!/bin/sh\nexit 1\n")
+        receipt = self.node_home / ".local/share/maple-agent-installer/prod.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"profile": "prod"}))
+        bundle = self.node_home / ".local/maple-agent.app/bundle.json"
+        bundle.parent.mkdir(parents=True)
+        bundle.write_text(json.dumps({"version": "0.0.29"}))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] maple-agent: 0.0.29", result.stdout)
+
+    def test_missing_maple_cli_and_inactive_service_fail_verify(self):
+        (self.node_home / ".local/bin/maple-agent").unlink()
+        # The stub fails only for maple-agent.service, so the probe reports
+        # it inactive while the agentfiles timer stays healthy.
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
+        self.assertIn("[fail] maple-agent.service not active", result.stdout)
 
     def test_reboot_required_prints_note_without_failing(self):
         self.ssh_config["default_root_lines"] = [

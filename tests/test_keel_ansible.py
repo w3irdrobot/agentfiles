@@ -65,13 +65,13 @@ class SyntaxCheckTest(unittest.TestCase):
 
 
 class SitePlaybookTest(unittest.TestCase):
-    def test_wires_all_nine_roles_in_order_with_tags_and_toggles(self):
+    def test_wires_all_roles_in_order_with_tags_and_toggles(self):
         plays = load_yaml("site.yaml")
         self.assertEqual(len(plays), 1)
         roles = plays[0]["roles"]
         expected_order = [
             "base", "tailscale", "nix", "runtime", "git",
-            "claude", "codex", "agy", "agentfiles",
+            "claude", "codex", "agy", "maple", "agentfiles",
         ]
         self.assertEqual([entry["role"] for entry in roles], expected_order)
         for entry in roles:
@@ -81,6 +81,7 @@ class SitePlaybookTest(unittest.TestCase):
         self.assertEqual(gated["claude"], "keel_enable_claude | default(true) | bool")
         self.assertEqual(gated["codex"], "keel_enable_codex | default(true) | bool")
         self.assertEqual(gated["agy"], "keel_enable_agy | default(true) | bool")
+        self.assertEqual(gated["maple"], "keel_enable_maple | default(true) | bool")
 
 
 class AutomaticConfTest(unittest.TestCase):
