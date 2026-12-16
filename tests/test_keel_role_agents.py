@@ -473,7 +473,7 @@ class RoleRunTest(unittest.TestCase):
             "keel_agy_installer": str(INSTALL_AGY),
             "keel_agy_version": AGY_VERSION,
             "keel_agy_releases": {"x86_64": fixture_release(archive)},
-            "ansible_architecture": "x86_64",
+            "keel_agy_arch": "x86_64",
         }
 
     def run_role(self, role, check_mode=False, **overrides):
@@ -541,7 +541,7 @@ class RoleRunTest(unittest.TestCase):
         for check_mode in (True, False):
             with self.subTest(check_mode=check_mode):
                 result = self.run_role("agy", check_mode,
-                                       ansible_architecture="riscv64")
+                                       keel_agy_arch="riscv64")
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("No agy 9.9.9 release is pinned for riscv64",
                               result.stdout)

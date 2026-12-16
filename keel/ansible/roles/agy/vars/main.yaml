@@ -6,4 +6,4 @@ keel_agy_installer: /usr/local/libexec/keel-install-agy
 keel_agy_binary: "{{ keel_exec_home }}/.local/share/agy/versions/{{ keel_agy_version }}/agy"
 
 # The pinned release for this node; the role asserts it exists first.
-keel_agy_release: "{{ keel_agy_releases[ansible_architecture] }}"
+keel_agy_release: "{{ keel_agy_releases[keel_agy_arch] }}"

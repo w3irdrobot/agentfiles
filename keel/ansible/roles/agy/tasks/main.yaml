@@ -8,10 +8,10 @@
   block:
     - name: Require a pinned agy release for this architecture
       ansible.builtin.assert:
-        that: ansible_architecture in keel_agy_releases
+        that: keel_agy_arch in keel_agy_releases
         fail_msg: >-
           No agy {{ keel_agy_version }} release is pinned for
-          {{ ansible_architecture }}; pinned: {{ keel_agy_releases.keys() | join(', ') }}.
+          {{ keel_agy_arch }}; pinned: {{ keel_agy_releases.keys() | join(', ') }}.
         quiet: true
 
     - name: Ensure /usr/local/libexec exists

@@ -3,7 +3,10 @@
 # built-in default.
 keel_enable_agy: true
 
-# The pinned Antigravity CLI release, keyed by ansible_architecture.
+# The node's CPU architecture, from gathered facts; it picks the release below.
+keel_agy_arch: "{{ ansible_facts['architecture'] }}"
+
+# The pinned Antigravity CLI release, keyed by keel_agy_arch.
 #
 # Google publishes no Linux signature or attestation for agy, so a release is
 # trusted by its hashes alone, each from a separate Google source:

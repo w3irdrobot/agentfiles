@@ -12,6 +12,19 @@
 - name: Sync the login keys from the fleet's keys/ directories
   ansible.builtin.import_tasks: keys.yaml
 
+# Later roles run modules as the exec user, and Ansible warns when it has to
+# create that user's remote_tmp itself on the first one.
+- name: Create the exec user's Ansible temp directory
+  ansible.builtin.file:
+    path: "/home/{{ keel_exec_user }}/{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0700"
+  loop:
+    - .ansible
+    - .ansible/tmp
+
 # The relabel of the Btrfs mount points must land before the nix, runtime,
 # and agent roles write into them, not at the end of the play.
 - name: Flush handlers before the next role
