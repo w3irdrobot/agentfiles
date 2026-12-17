@@ -414,6 +414,7 @@ verify_run_exec_probe() {
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
 	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
 	local enable_paseo="${13}" enable_anytype="${14}"
+	local capstan_backends="${15}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -430,6 +431,7 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$enable_maple")"
 	remote_cmd+=" $(verify_shell_quote "$enable_paseo")"
 	remote_cmd+=" $(verify_shell_quote "$enable_anytype")"
+	remote_cmd+=" $(verify_shell_quote "$capstan_backends")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -449,6 +451,7 @@ enable_pull_timer="$9"
 enable_maple="${10}"
 enable_paseo="${11}"
 enable_anytype="${12}"
+capstan_backends="${13}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -884,7 +887,60 @@ if [[ "$enable_anytype" == "true" ]]; then
 	fi
 fi
 
-# 9. agentfiles checkout, instruction links, node.md, and optional pull timer
+# 9. Capstan's backends.yaml (when keel.yaml sets capstan_backends)
+if [[ -n "$capstan_backends" ]]; then
+	backends_file="$HOME/.config/capstan/backends.yaml"
+	# The expected mapping arrives as JSON; the file is read the way
+	# capstan-ticket reads it, with python3 and PyYAML.
+	backends="$(python3 -c '
+import json, sys
+
+try:
+    import yaml
+except ImportError:
+    print("no-yaml")
+    sys.exit()
+try:
+    with open(sys.argv[1]) as handle:
+        config = yaml.safe_load(handle) or {}
+except OSError:
+    print("missing")
+    sys.exit()
+except yaml.YAMLError:
+    print("invalid")
+    sys.exit()
+repos = config.get("repos") if isinstance(config, dict) else None
+if not isinstance(repos, dict):
+    print("invalid")
+    sys.exit()
+if sorted(repos) != sorted(json.loads(sys.argv[2])):
+    print("differ")
+    sys.exit()
+print("match", len(repos))
+' "$backends_file" "$capstan_backends" </dev/null 2>/dev/null || true)"
+	if [[ "$backends" == "match "* ]]; then
+		backends_count="${backends#match }"
+		backends_noun="repositories"
+		[[ "$backends_count" == 1 ]] && backends_noun="repository"
+		emit OK "capstan backends.yaml: $backends_count $backends_noun"
+	else
+		case "$backends" in
+		missing)
+			backends_detail="~/.config/capstan/backends.yaml missing; run \`keel configure\`" ;;
+		differ)
+			backends_detail="repositories do not match keel.yaml; run \`keel configure\`" ;;
+		invalid)
+			backends_detail="not valid YAML or has no repos: mapping" ;;
+		no-yaml)
+			backends_detail="python3 has no PyYAML module" ;;
+		*)
+			backends_detail="unreadable" ;;
+		esac
+		emit FAIL "capstan backends.yaml: $backends_detail"
+	fi
+fi
+
+# 10. agentfiles checkout, instruction links, node.md, and optional pull timer
 af_errors=()
 checkout="$HOME/projects/github.com/w3irdrobot/agentfiles"
 if [[ ! -d "$checkout/.git" ]]; then
@@ -957,7 +1013,7 @@ verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
-	local enable_paseo enable_anytype
+	local enable_paseo enable_anytype capstan_backends
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -972,6 +1028,7 @@ verify_one_node() {
 	enable_maple="$(verify_hostvar "$hostvars_json" "$target" keel_enable_maple)"
 	enable_paseo="$(verify_hostvar "$hostvars_json" "$target" keel_enable_paseo)"
 	enable_anytype="$(verify_hostvar "$hostvars_json" "$target" keel_enable_anytype)"
+	capstan_backends="$(verify_hostvar "$hostvars_json" "$target" keel_capstan_backends)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -985,7 +1042,7 @@ verify_one_node() {
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
 		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
-		"$enable_anytype"
+		"$enable_anytype" "$capstan_backends"
 	verify_print_checklist "$target"
 }
 

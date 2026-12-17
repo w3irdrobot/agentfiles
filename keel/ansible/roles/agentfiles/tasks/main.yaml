@@ -70,6 +70,28 @@
     mode: "0644"
     force: false
 
+# Keel owns the whole file once keel.yaml sets capstan_backends (D-080): hand
+# edits on the node are replaced on the next configure. Without the setting,
+# an existing file is left alone. The directory is 0700 because the hand-written
+# anytype.yaml beside it holds API keys.
+- name: Create ~/.config/capstan
+  ansible.builtin.file:
+    path: "{{ keel_exec_home }}/.config/capstan"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0700"
+  when: keel_capstan_backends is defined
+
+- name: Write Capstan's backends.yaml
+  ansible.builtin.copy:
+    content: "{{ {'repos': keel_capstan_backends} | to_nice_yaml }}"
+    dest: "{{ keel_exec_home }}/.config/capstan/backends.yaml"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"
+  when: keel_capstan_backends is defined
+
 - name: Look up the execution user's UID
   ansible.builtin.getent:
     database: passwd

@@ -939,6 +939,18 @@ class VerifyTestCase(unittest.TestCase):
                 """),
         )
 
+    def use_runner_python3(self):
+        """Point the exec probe's python3 at this runner's, which has the
+        PyYAML the backends.yaml check reads the file with."""
+        write_exec(
+            self.node_bin / "python3",
+            textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, sys
+                os.execv({str(sys.executable)!r}, [{str(sys.executable)!r}, *sys.argv[1:]])
+                """),
+        )
+
     def start_tcp_listener(self):
         listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         listener.bind(("127.0.0.1", 0))
@@ -1022,6 +1034,80 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[fail] anytype: anytype --version failed", result.stdout)
         self.assertIn("[fail] anytype.service not active", result.stdout)
         self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+
+    def test_capstan_backends_check_is_skipped_when_the_setting_is_absent(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("capstan backends.yaml", result.stdout)
+
+    def write_capstan_backends(self, repos):
+        """Set capstan_backends in keel.yaml and write a matching node file."""
+        (self.scratch / "keel.yaml").write_text(
+            "defaults:\n  capstan_backends:\n"
+            + "".join(f"    {repo}:\n      backend: anytype\n" for repo in repos)
+        )
+        backends = self.node_home / ".config/capstan/backends.yaml"
+        backends.parent.mkdir(parents=True, exist_ok=True)
+        backends.write_text(
+            "repos:\n"
+            + "".join(f"  {repo}:\n    backend: anytype\n" for repo in repos)
+        )
+        return backends
+
+    def test_capstan_backends_ok_when_the_file_lists_the_same_repositories(self):
+        self.use_runner_python3()
+        for repos, expected in (
+            (["github.com/w3irdrobot/agentfiles"], "1 repository"),
+            (
+                ["github.com/w3irdrobot/agentfiles", "github.com/w3irdrobot/other"],
+                "2 repositories",
+            ),
+        ):
+            with self.subTest(repos=len(repos)):
+                self.write_capstan_backends(repos)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"[ok] capstan backends.yaml: {expected}", result.stdout)
+
+    def test_capstan_backends_missing_file_fails_verify(self):
+        (self.scratch / "keel.yaml").write_text(
+            "defaults:\n"
+            "  capstan_backends:\n"
+            "    github.com/w3irdrobot/agentfiles:\n"
+            "      backend: anytype\n"
+            "      space: Personal\n"
+        )
+        self.use_runner_python3()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] capstan backends.yaml: ~/.config/capstan/backends.yaml missing; "
+            "run `keel configure`",
+            result.stdout,
+        )
+
+    def test_capstan_backends_different_repositories_fail_verify(self):
+        self.use_runner_python3()
+        self.write_capstan_backends(["github.com/w3irdrobot/agentfiles"])
+        (self.node_home / ".config/capstan/backends.yaml").write_text(
+            "repos:\n"
+            "  github.com/w3irdrobot/other-repo:\n"
+            "    backend: anytype\n"
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] capstan backends.yaml: repositories do not match keel.yaml; "
+            "run `keel configure`",
+            result.stdout,
+        )
 
     def test_reboot_required_prints_note_without_failing(self):
         self.ssh_config["default_root_lines"] = [

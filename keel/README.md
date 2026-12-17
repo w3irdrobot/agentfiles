@@ -135,6 +135,10 @@ defaults:
   paseo_relay: false
   anytype: false
   capstan: true
+  capstan_backends:
+    github.com/w3irdrobot/agentfiles:
+      backend: anytype
+      space: Personal
   agentfiles_pull_timer: true
 
 nodes:
@@ -150,9 +154,15 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
 `paseo_relay` (`false`), `anytype` (`false`), `capstan` (`true`), and
-`agentfiles_pull_timer` (`true`). Both `keel configure` and `keel verify` parse
-`keel.yaml` through `keel/lib/fleet_config.py`, which rejects unknown keys, wrong
-types, and unknown node names.
+`agentfiles_pull_timer` (`true`). `capstan_backends` is absent by default:
+a mapping in the shape of `~/.config/capstan/backends.yaml`'s `repos:` stanza
+(each key a repository path, each value a mapping with a non-empty string
+`backend` and only string values). When set, `keel configure` writes it to
+`~/.config/capstan/backends.yaml` on every node, replacing any hand edits,
+and a node-level value replaces the default whole (D-080). Both
+`keel configure` and `keel verify` parse `keel.yaml` through
+`keel/lib/fleet_config.py`, which rejects unknown keys, wrong types, and
+unknown node names.
 
 ### Configure the node
 
@@ -245,8 +255,11 @@ checkout.
   [capstan/README.md](../capstan/README.md#ticket-backends) (D-078).
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
-  when enabled), writes `~/.config/agent-config/node.md` once (`force: false`),
-  and when `agentfiles_pull_timer: true` installs
+  when enabled), and writes `~/.config/agent-config/node.md` once
+  (`force: false`). When `keel.yaml` sets `capstan_backends`, it also writes
+  `~/.config/capstan/backends.yaml` from it (`~/.config/capstan` at `0700`,
+  the file at `0644`), leaving any existing file alone when it doesn't
+  (D-080). When `agentfiles_pull_timer: true`, it installs
   the hourly `keel-agentfiles-sync.timer` (D-057). Its wrapper uses a
   non-blocking `flock` on `~/.local/state/keel/agentfiles-sync.lock` to
   serialize overlapping timer runs (`capstan-sync` does not take that lock, so
@@ -304,9 +317,10 @@ for execution-user checks) for every enabled component (D-058):
   Maple Agent's version and user service on x86_64, Paseo's version, user
   service, `daemon.listen` against the node's Tailscale IPv4, enabled provider
   commands, and relay state (`[note] paseo relay: on/off`), opt-in Anytype's
-  version, user service, and `127.0.0.1:31012` TCP listener, and
-  `agentfiles` checkout, instruction links, `node.md`, and
-  `keel-agentfiles-sync.timer`.
+  version, user service, and `127.0.0.1:31012` TCP listener,
+  `~/.config/capstan/backends.yaml` listing the same repositories as
+  `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
+  links, `node.md`, and `keel-agentfiles-sync.timer`.
 
 `keel verify` exits `0` when all provisioned checks pass and non-zero if any
 provisioned check or SSH connection fails. It ends each node with a manual
