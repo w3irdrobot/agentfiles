@@ -46,6 +46,9 @@ init_root_key_file=""
 init_agent_key_file=""
 init_ref=""
 
+# Filled in by parse_args for configure: --upgrade maple was passed.
+configure_upgrade_maple=false
+
 # Filled in by parse_args for onboard.
 onboard_recipient=""
 onboard_token_stdin=false
@@ -82,14 +85,18 @@ Commands:
                                       Run tofu plan and save it to tfplan.
   apply [--fleet <dir>] [-- <tofu args>]
                                       Apply the fleet's saved tfplan.
-  configure [--fleet <dir>] [--bootstrap] [node]
+  configure [--fleet <dir>] [--bootstrap] [--upgrade maple] [node]
             [-- <ansible-playbook args>]
                                       Build a temporary inventory from tofu
                                       output and run Ansible against every
                                       node or one, joining Tailscale
                                       interactively and verifying root SSH
                                       over the tailnet. --bootstrap forces
-                                      public_ip for this run.
+                                      public_ip for this run. --upgrade maple
+                                      stages a newer Maple Agent from its
+                                      signed feed without stopping the
+                                      host; it is applied on the next start
+                                      of maple-agent.service.
   verify [--fleet <dir>] [--bootstrap] [node]
                                       Run read-only SSH checks for every
                                       provisioned component enabled on each
@@ -130,6 +137,13 @@ Onboard options:
   --token-stdin      Read the access token from stdin instead of prompting.
   --force            Replace the fleet's saved token.
 
+Configure option:
+  --upgrade maple    Verify and stage a newer Maple Agent from its signed
+                     feed, without stopping the running host; the staged
+                     version is applied on the next start of
+                     maple-agent.service. Only maple can be upgraded;
+                     other components update through their pins.
+
 SSH options for plan (pick at most one; port 22 stays closed without):
   --bootstrap-ssh    Open port 22 to this machine's current public IPv4 address.
   --ssh-cidr <cidr>  Open port 22 to <cidr>.
@@ -155,6 +169,7 @@ Examples:
   keel plan --bootstrap-ssh
   keel apply
   keel configure
+  keel configure --upgrade maple personal-1
   keel verify
   keel ssh personal-1
   keel ssh personal-1 --user root
@@ -237,6 +252,15 @@ parse_args() {
 			require_option_for "$command" "$1" ssh
 			require_value "$@"
 			ssh_user="$2"
+			shift
+			;;
+		--upgrade)
+			require_option_for "$command" "$1" configure
+			require_value "$@"
+			if [[ "$2" != maple ]]; then
+				usage_error "keel configure --upgrade accepts only: maple"
+			fi
+			configure_upgrade_maple=true
 			shift
 			;;
 		--bootstrap)

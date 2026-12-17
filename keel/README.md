@@ -166,7 +166,7 @@ unknown node names.
 
 ### Configure the node
 
-`keel configure [--fleet <dir>] [--bootstrap] [node] [-- <ansible-playbook args>]`
+`keel configure [--fleet <dir>] [--bootstrap] [--upgrade maple] [node] [-- <ansible-playbook args>]`
 configures every node in `tofu output -json nodes`, or just the named node. It
 unlocks the fleet's state once, unsets `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`,
 merges optional `keel.yaml` hostvars, validates the fleet's `keys/` (both
@@ -217,7 +217,10 @@ checkout.
 - **`maple`:** On x86_64 Linux, verifies the stable feed's Minisign signature
   and the bundle's signed size and SHA-256, then runs the vendor installer
   and enables `maple-agent.service` for the execution user. A plain
-  `keel configure` leaves an installed Maple Agent alone (D-074). SSH to the
+  `keel configure` leaves an installed Maple Agent alone (D-074). The unit's
+  `ExecStartPre` runs `/usr/local/libexec/keel-activate-maple-agent`, which
+  applies a staged upgrade on the next start (see
+  [Upgrade components](#upgrade-components)). SSH to the
   node, run `maple-agent login`, then `maple-agent remote enable` and pair.
   If the host exited before pairing, start it with
   `systemctl --user start maple-agent.service` after pairing.
@@ -314,7 +317,9 @@ for execution-user checks) for every enabled component (D-058):
 - `keel-node-tools`, rootless `podman` + `podman-compose`, `kache` + Cargo
   config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
   enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled),
-  Maple Agent's version and user service on x86_64, Paseo's version, user
+  Maple Agent's version and user service on x86_64 (with a `[note]` when the
+  feed has a newer version and a `[note]` when an upgrade is staged and
+  waiting for a restart), Paseo's version, user
   service, `daemon.listen` against the node's Tailscale IPv4, enabled provider
   commands, and relay state (`[note] paseo relay: on/off`), opt-in Anytype's
   version, user service, and `127.0.0.1:31012` TCP listener,
@@ -330,6 +335,39 @@ when signing is enabled, login status/commands for enabled `claude`,
 `~/.config/capstan/anytype.yaml` exists when Anytype is enabled)
 without failing on pending logins and without ever printing private keys,
 tokens, password hashes, or auth-store contents.
+
+### Upgrade components
+
+Maple Agent follows its signed feed. `keel configure --upgrade maple [node]`
+checks the feed exactly like a first install — pinned-key signature, trusted
+comment, manifest identity, and the bundle's signed size and SHA-256 — and,
+when the feed is newer than the installed version, builds the new
+`maple-agent.app` under `~/.local/share/keel/maple-staged/` without stopping
+the running host, so running tasks keep going. The staged version is applied
+on the next start of `maple-agent.service` (a reboot, or a restart you choose
+to do) by the unit's `ExecStartPre`, which never installs an older version
+and keeps one previous app at `~/.local/maple-agent.app.previous` for a
+manual rollback (D-081). An equal or older feed prints `UNCHANGED` and stages
+nothing. Target one node with the node argument and several with an Ansible
+limit:
+
+```bash
+keel configure --upgrade maple personal-1
+keel configure --upgrade maple -- --limit personal-1,personal-2
+```
+
+`keel verify` shows where each node stands: a `[note]` when the feed has a
+newer version and a `[note]` when an upgrade is staged and waiting for a
+restart. `--upgrade` accepts only `maple` for now.
+
+Everything else upgrades through its pins: Paseo, Claude Code, and Codex by
+bumping `flake.lock` in agentfiles (the `paseo`, `keel-claude-code`, and
+`keel-codex` inputs), agy and Anytype by bumping their pinned versions and
+digests in the role defaults. After a pin bump, run `keel configure` for
+every node, one node, or several with `-- --limit`, and the roles rebuild and
+relink (D-081). A Paseo pin bump rebuilds and relinks the binary, but the
+running daemon keeps the old version until `paseo.service` restarts (a reboot,
+or `systemctl --user restart paseo.service`).
 
 ### Connect with `keel ssh`
 

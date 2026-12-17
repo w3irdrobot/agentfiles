@@ -1,5 +1,7 @@
 ---
 keel_enable_maple: true
+# Set by `keel configure --upgrade maple`; never turned on by the role itself.
+keel_maple_upgrade: false
 keel_maple_feed_url: https://updates.maple.ai/agent/stable/linux/latest.json
 keel_maple_origin: https://updates.maple.ai
 # Production update keys from apps/maple-agent/release-profiles.json in MaplePrivacyLabs/Maple.

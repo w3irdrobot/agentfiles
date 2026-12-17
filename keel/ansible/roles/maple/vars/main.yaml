@@ -1,6 +1,7 @@
 ---
 keel_exec_home: "/home/{{ keel_exec_user }}"
 keel_maple_installer: /usr/local/libexec/keel-install-maple-agent
+keel_maple_activator: /usr/local/libexec/keel-activate-maple-agent
 keel_maple_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
 keel_maple_node_tools_bin: "{{ keel_exec_home }}/.local/state/keel/node-tools/bin"
 

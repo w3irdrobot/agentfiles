@@ -4,6 +4,9 @@ import getpass
 import json
 import os
 from pathlib import Path
+import shlex
+import shutil
+import stat
 import subprocess
 import tempfile
 import textwrap
@@ -26,12 +29,15 @@ from tests.test_keel_role_agents import (
 )
 
 INSTALL_MAPLE = ROLES_DIR / "maple/files/keel-install-maple-agent"
+ACTIVATE_MAPLE = ROLES_DIR / "maple/files/keel-activate-maple-agent"
 MINISIGN = real_tool("minisign")
 JQ = real_tool("jq")
 needs_signing_tools = unittest.skipUnless(
     MINISIGN and JQ, "minisign and jq required via KEEL_TOOLS or PATH"
 )
 VERSION = "9.9.9"
+BUILD = "123"
+SOURCE_SHA = "a" * 40
 TRUSTED_COMMENT = f"product=maple-agent channel=stable version={VERSION}"
 BUNDLE_PATH = f"/agent/stable/releases/{VERSION}/fixture.tar.gz"
 INSTALL_SCRIPT = textwrap.dedent(f"""\
@@ -66,6 +72,54 @@ SYSTEMCTL = textwrap.dedent("""\
 
 
 class SignedReleaseFixture(unittest.TestCase):
+    @staticmethod
+    def app_descriptor(version, build=BUILD, source_sha=SOURCE_SHA):
+        return json.dumps({
+            "format": "maple-agent-linux-bundle-v1",
+            "product": "maple-agent",
+            "profile": "prod",
+            "version": version,
+            "build": build,
+            "source_sha": source_sha,
+            "bundle_id": "cloud.opensecret.maple.agent",
+            "entrypoint": "AppRun",
+            "executable": "usr/bin/maple-agent",
+        }).encode()
+
+    @classmethod
+    def app_members(cls, version, build=BUILD, source_sha=SOURCE_SHA):
+        """A bundle archive holding the production app directory."""
+        return [
+            regular_member("maple-agent.app/bundle.json",
+                           cls.app_descriptor(version, build, source_sha)),
+            regular_member("maple-agent.app/AppRun", b"#!/bin/sh\nexit 0\n"),
+            regular_member("maple-agent.app/usr/bin/maple-agent",
+                           b"#!/bin/sh\nexit 0\n"),
+            regular_member("maple-agent.app/install.sh", INSTALL_SCRIPT.encode()),
+        ]
+
+    @classmethod
+    def write_installed_app(cls, home, version, build=BUILD, source_sha=SOURCE_SHA):
+        """A pre-existing Maple installation: the app plus its receipt."""
+        app = home / ".local/maple-agent.app"
+        (app / "usr/bin").mkdir(parents=True)
+        (app / "bundle.json").write_bytes(cls.app_descriptor(version, build, source_sha))
+        for name in ("AppRun", "usr/bin/maple-agent"):
+            executable = app / name
+            executable.write_text("#!/bin/sh\nexit 0\n")
+            executable.chmod(0o755)
+        receipt = home / ".local/share/maple-agent-installer/prod.json"
+        receipt.parent.mkdir(parents=True)
+        # Current first-install receipts carry no version; the app's
+        # bundle.json beside them does.
+        receipt.write_text(json.dumps({
+            "format": "maple-agent-user-install-v1",
+            "profile": "prod",
+            "bundle_id": "cloud.opensecret.maple.agent",
+            "files": {},
+        }))
+        return app
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -74,18 +128,20 @@ class SignedReleaseFixture(unittest.TestCase):
         self.home.mkdir()
         self.marker = self.home / "installer-ran"
         self.receipt = self.home / ".local/share/maple-agent-installer/prod.json"
+        self.staged_root = self.home / ".local/share/keel/maple-staged"
         self.feed = self.scratch / "latest.json"
         self.manifest = self.scratch / "manifest.json"
         self.bundle = self.scratch / BUNDLE_PATH.lstrip("/")
         self.bundle.parent.mkdir(parents=True)
-        member = regular_member("maple-agent.app/install.sh", INSTALL_SCRIPT.encode())
-        bundle_bytes = make_archive([member])
+        bundle_bytes = make_archive(self.app_members(VERSION))
         self.bundle.write_bytes(bundle_bytes)
         self.release = {
             "format": "maple-agent-update-v2",
             "product": "maple-agent",
             "channel": "stable",
             "version": VERSION,
+            "build": BUILD,
+            "source_sha": SOURCE_SHA,
             "downloads": {
                 "linux-bundle": {
                     "path": BUNDLE_PATH,
@@ -201,6 +257,332 @@ class InstallMapleTest(SignedReleaseFixture):
         self.assert_rejected("bundle SHA-256 does not match")
 
 
+@needs_signing_tools
+class UpgradeMapleTest(SignedReleaseFixture):
+    """--upgrade stages a newer release and never touches the running host."""
+
+    def install(self, path=()):
+        path_entries = [str(entry) for entry in path]
+        path_entries += [str(Path(JQ).parent), "/usr/bin", "/bin"]
+        return subprocess.run(
+            [INSTALL_MAPLE, "--feed-url", self.feed.as_uri(),
+             "--origin", self.scratch.as_uri(), "--minisign", MINISIGN,
+             "--public-key", self.primary_key, "--public-key", self.backup_key,
+             "--upgrade"],
+            env={"HOME": str(self.home), "PATH": ":".join(path_entries)},
+            capture_output=True, text=True,
+        )
+
+    def staged_version(self):
+        marker = self.staged_root / "staged-version"
+        return marker.read_text().strip() if marker.is_file() else None
+
+    def test_stages_a_newer_release_without_touching_the_installed_app(self):
+        installed = self.write_installed_app(self.home, "9.9.8")
+        self.sign_feed()
+
+        result = self.install()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "CHANGED\n")
+        self.assertEqual(self.staged_version(), VERSION)
+        staged_descriptor = json.loads(
+            (self.staged_root / "maple-agent.app/bundle.json").read_text()
+        )
+        self.assertEqual(staged_descriptor["version"], VERSION)
+        self.assertFalse((self.staged_root / ".building").exists())
+        # The installed app is untouched until the next service start.
+        self.assertEqual(
+            json.loads((installed / "bundle.json").read_text())["version"],
+            "9.9.8",
+        )
+        self.assertFalse(self.marker.exists())
+
+    def test_an_equal_or_older_feed_stages_nothing(self):
+        self.sign_feed()
+        for installed_version in (VERSION, "9.10.0"):
+            with self.subTest(installed_version=installed_version):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.write_installed_app(self.home, installed_version)
+
+                result = self.install()
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, "UNCHANGED\n")
+                self.assertFalse(self.staged_root.exists())
+
+    def test_the_receipt_version_is_read_when_the_app_has_none(self):
+        # Old receipts record the version themselves; the app may be absent.
+        receipt = self.home / ".local/share/maple-agent-installer/prod.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"version": VERSION}))
+        self.sign_feed()
+
+        result = self.install()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "UNCHANGED\n")
+        self.assertFalse(self.staged_root.exists())
+
+    def test_upgrade_without_an_install_runs_the_first_install(self):
+        self.sign_feed()
+
+        result = self.install()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "CHANGED\n")
+        self.assertTrue(self.marker.exists())
+        self.assertFalse(self.staged_root.exists())
+
+    def test_refusals_stage_nothing(self):
+        refusals = {
+            "unpinned key": lambda: self.sign_feed(key=self.generate_key("foreign")[0]),
+            "altered manifest": self.alter_one_manifest_byte,
+            "wrong trusted comment": lambda: self.sign_feed(
+                comment="product=maple-agent channel=stable version=8.8.8"),
+            "wrong size": self.append_one_bundle_byte,
+            "wrong hash": self.flip_one_bundle_byte,
+        }
+        for diagnostic, refuse in refusals.items():
+            with self.subTest(diagnostic=diagnostic):
+                shutil.rmtree(self.home)
+                self.home.mkdir()
+                self.write_installed_app(self.home, "9.9.8")
+                self.sign_feed()
+                refuse()
+
+                result = self.install()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+                # No complete stage: neither the marker nor a staged app.
+                self.assertFalse((self.staged_root / "staged-version").exists())
+                self.assertFalse((self.staged_root / "maple-agent.app").exists())
+                installed = json.loads(
+                    (self.home / ".local/maple-agent.app/bundle.json").read_text()
+                )
+                self.assertEqual(installed["version"], "9.9.8")
+
+    def test_never_stops_or_signals_the_running_host(self):
+        self.write_installed_app(self.home, "9.9.8")
+        self.sign_feed()
+        # Anything that could stop or signal the host, placed on PATH.
+        stub_bin = self.scratch / "stub-bin"
+        stub_bin.mkdir()
+        touched = self.home / "host-was-touched"
+        for name in ("systemctl", "maple-agent", "kill", "pkill"):
+            stub = stub_bin / name
+            stub.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(touched))}\n")
+            stub.chmod(0o755)
+
+        result = self.install(path=(stub_bin,))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "CHANGED\n")
+        self.assertFalse(touched.exists())
+
+    def alter_one_manifest_byte(self):
+        envelope = json.loads(self.feed.read_text())
+        envelope["manifest"] = envelope["manifest"][:-1] + " "
+        self.feed.write_text(json.dumps(envelope))
+
+    def append_one_bundle_byte(self):
+        with self.bundle.open("ab") as archive:
+            archive.write(b" ")
+
+    def flip_one_bundle_byte(self):
+        data = self.bundle.read_bytes()
+        self.bundle.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+
+
+@unittest.skipUnless(JQ, "jq required via KEEL_TOOLS or PATH")
+class ActivateMapleTest(SignedReleaseFixture):
+    """The ExecStartPre swap, in a scratch HOME."""
+
+    def setUp(self):
+        super().setUp()
+        self.installed_app = self.write_installed_app(self.home, "9.9.8")
+
+    def activate(self, path=()):
+        path_entries = [str(entry) for entry in path]
+        path_entries += [str(Path(JQ).parent), "/usr/bin", "/bin"]
+        return subprocess.run(
+            [ACTIVATE_MAPLE],
+            env={"HOME": str(self.home), "PATH": ":".join(path_entries)},
+            capture_output=True, text=True,
+        )
+
+    def write_stage(self, version):
+        staged_app = self.staged_root / "maple-agent.app"
+        staged_app.parent.mkdir(parents=True)
+        (staged_app / "usr/bin").mkdir(parents=True)
+        (staged_app / "bundle.json").write_bytes(self.app_descriptor(version))
+        (self.staged_root / "staged-version").write_text(version + "\n")
+
+    def installed_bundle_version(self, app=None):
+        bundle = (app or self.installed_app) / "bundle.json"
+        return json.loads(bundle.read_text())["version"]
+
+    def test_recovers_an_interrupted_swap_and_leaves_incoming_and_stage_alone(self):
+        # A crash between the swap's two renames: the app is at .previous,
+        # the stage at .incoming, and the marker is left without its app.
+        previous = self.home / ".local/maple-agent.app.previous"
+        incoming = self.home / ".local/maple-agent.app.incoming"
+        self.write_stage("9.9.9")
+        shutil.move(self.installed_app, previous)
+        shutil.move(self.staged_root / "maple-agent.app", incoming)
+
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("restored the previous Maple Agent app after an interrupted swap",
+                      result.stderr)
+        self.assertEqual(self.installed_bundle_version(), "9.9.8")
+        self.assertFalse(previous.exists())
+        # .incoming and the marker stay for a later start or --upgrade to retry.
+        self.assertEqual(self.installed_bundle_version(incoming), "9.9.9")
+        self.assertEqual((self.staged_root / "staged-version").read_text(), "9.9.9\n")
+
+    def test_a_missing_app_without_previous_still_fails(self):
+        self.write_stage("9.9.9")
+        shutil.rmtree(self.installed_app)
+
+        result = self.activate()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("the installed Maple Agent app is missing", result.stderr)
+        # The stage stays complete for the start after a reinstall.
+        self.assertEqual((self.staged_root / "staged-version").read_text(), "9.9.9\n")
+        self.assertEqual(
+            self.installed_bundle_version(self.staged_root / "maple-agent.app"),
+            "9.9.9",
+        )
+
+    def test_does_nothing_without_a_stage(self):
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(self.installed_bundle_version(), "9.9.8")
+        self.assertFalse((self.home / ".local/maple-agent.app.previous").exists())
+
+    def test_ignores_an_incomplete_stage(self):
+        self.write_stage("9.9.9")
+        (self.staged_root / "staged-version").unlink()
+
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed_bundle_version(), "9.9.8")
+        self.assertFalse((self.home / ".local/maple-agent.app.previous").exists())
+        # The incomplete stage is left for the next upgrade run to replace.
+        self.assertTrue((self.staged_root / "maple-agent.app").exists())
+
+    def test_swaps_a_complete_stage_and_keeps_one_previous(self):
+        self.write_stage("9.9.9")
+        receipt_before = self.receipt.read_bytes()
+
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("activated Maple Agent 9.9.9", result.stdout)
+        self.assertEqual(self.installed_bundle_version(), "9.9.9")
+        previous = self.home / ".local/maple-agent.app.previous"
+        self.assertEqual(self.installed_bundle_version(previous), "9.9.8")
+        self.assertFalse(self.staged_root.exists())
+        # A receipt that records no version is left byte-for-byte alone.
+        self.assertEqual(self.receipt.read_bytes(), receipt_before)
+
+        # A second swap replaces the older previous app, keeping one slot.
+        self.write_stage("9.9.10")
+        result = self.activate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.installed_bundle_version(), "9.9.10")
+        self.assertEqual(self.installed_bundle_version(previous), "9.9.9")
+
+    def test_updates_a_receipt_that_records_a_version(self):
+        self.receipt.write_text(json.dumps({"version": "9.9.8"}))
+        self.receipt.chmod(0o600)
+        self.write_stage("9.9.9")
+
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.receipt.read_text())["version"], "9.9.9")
+        self.assertEqual(stat.S_IMODE(self.receipt.stat().st_mode), 0o600)
+
+    def test_refuses_and_removes_a_stage_that_is_not_newer(self):
+        self.write_stage("9.9.8")
+
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("not newer than 9.9.8", result.stderr)
+        self.assertFalse(self.staged_root.exists())
+        self.assertEqual(self.installed_bundle_version(), "9.9.8")
+        self.assertFalse((self.home / ".local/maple-agent.app.previous").exists())
+
+    def test_removes_a_stage_with_an_unreadable_marker(self):
+        self.write_stage("9.9.9")
+        (self.staged_root / "staged-version").write_text("soon\n")
+
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.staged_root.exists())
+        self.assertEqual(self.installed_bundle_version(), "9.9.8")
+
+    def test_an_unreadable_installed_version_swaps_nothing_and_keeps_the_stage(self):
+        # The receipt carries no version and the app's descriptor is gone, so
+        # the installed version can't be read; the app may still work, so the
+        # start goes ahead and the stage waits for a later one.
+        self.write_stage("9.9.9")
+        (self.installed_app / "bundle.json").unlink()
+
+        result = self.activate()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("couldn't read the installed Maple Agent version", result.stderr)
+        self.assertFalse((self.home / ".local/maple-agent.app.previous").exists())
+        self.assertTrue(self.installed_app.is_dir())
+        self.assertEqual(
+            self.installed_bundle_version(self.staged_root / "maple-agent.app"),
+            "9.9.9",
+        )
+        self.assertEqual((self.staged_root / "staged-version").read_text(), "9.9.9\n")
+
+    def test_leaves_the_current_app_in_place_when_the_final_move_fails(self):
+        self.write_stage("9.9.9")
+        stub_bin = self.scratch / "stub-bin"
+        stub_bin.mkdir()
+        incoming = self.home / ".local/maple-agent.app.incoming"
+        # Fail only the final move into the app path; delegate everything else.
+        stub = stub_bin / "mv"
+        stub.write_text(textwrap.dedent(f"""\
+            #!/bin/sh
+            if [ "$1" = {shlex.quote(str(incoming))} ] && [ "$2" = {shlex.quote(str(self.installed_app))} ]; then
+                echo "final move refused" >&2
+                exit 1
+            fi
+            exec /usr/bin/mv "$@"
+            """))
+        stub.chmod(0o755)
+
+        result = self.activate(path=(stub_bin,))
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("the current app is unchanged", result.stderr)
+        self.assertEqual(self.installed_bundle_version(), "9.9.8")
+        self.assertFalse((self.home / ".local/maple-agent.app.previous").exists())
+        # The stage stays complete, so the next start can retry it.
+        self.assertEqual((self.staged_root / "staged-version").read_text(), "9.9.9\n")
+        self.assertEqual(
+            self.installed_bundle_version(self.staged_root / "maple-agent.app"),
+            "9.9.9",
+        )
+
+
 @needs_ansible
 @needs_signing_tools
 class MapleRoleTest(SignedReleaseFixture):
@@ -219,7 +601,8 @@ class MapleRoleTest(SignedReleaseFixture):
         # As with agy, execute the repository helper and omit its root-owned
         # installation. The real systemd module talks to the fixture systemctl.
         play = role_play("maple", drop_tasks=("Ensure /usr/local/libexec exists",
-                                             "Install the keel-install-maple-agent helper"))
+                                             "Install the keel-install-maple-agent helper",
+                                             "Install the keel-activate-maple-agent script"))
         site = yaml.safe_load((ANSIBLE_DIR / "site.yaml").read_text())
         maple = next(role for role in site[0]["roles"] if role["role"] == "maple")
         play["tasks"] = [{"block": play["tasks"], "when": maple["when"]}]
@@ -230,6 +613,7 @@ class MapleRoleTest(SignedReleaseFixture):
             "keel_exec_home": str(self.home),
             "keel_maple_runtime_dir": str(self.runtime_dir),
             "keel_maple_installer": str(INSTALL_MAPLE),
+            "keel_maple_activator": str(ACTIVATE_MAPLE),
             "keel_maple_node_tools_bin": str(Path(MINISIGN).parent),
             "keel_maple_feed_url": self.feed.as_uri(),
             "keel_maple_origin": self.scratch.as_uri(),
@@ -241,6 +625,29 @@ class MapleRoleTest(SignedReleaseFixture):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
+
+    def test_passes_the_upgrade_flag_to_the_helper_only_when_asked(self):
+        self.sign_feed()
+        (self.runtime_dir / "bus").touch()
+        calls = self.scratch / "installer-calls.jsonl"
+        installer = self.bin_dir / "keel-install-recorder"
+        installer.write_text(
+            "#!/bin/bash\n"
+            f"printf '%s\\n' \"$@\" >> {shlex.quote(str(calls))}\n"
+            "echo UNCHANGED\n"
+        )
+        installer.chmod(0o755)
+
+        for upgrade in (False, True):
+            with self.subTest(upgrade=upgrade):
+                calls.unlink(missing_ok=True)
+                self.run_role(keel_maple_upgrade=upgrade,
+                              keel_maple_installer=str(installer))
+                arguments = calls.read_text().splitlines()
+                if upgrade:
+                    self.assertIn("--upgrade", arguments)
+                else:
+                    self.assertNotIn("--upgrade", arguments)
 
     def test_fresh_check_reports_install_without_a_feed_or_user_bus(self):
         result = self.run_role(check_mode=True)
@@ -268,6 +675,7 @@ class MapleRoleTest(SignedReleaseFixture):
         self.assertTrue((self.home / "service-active").exists())
         settings = self.unit.read_text().splitlines()
         for setting in (
+            f"ExecStartPre={ACTIVATE_MAPLE}",
             "ExecStart=%h/.local/bin/maple-agent host serve",
             "ExecStop=%h/.local/bin/maple-agent host stop",
             "WorkingDirectory=%h/projects",

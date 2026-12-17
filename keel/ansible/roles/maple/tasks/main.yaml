@@ -23,12 +23,21 @@
         group: root
         mode: "0755"
 
+    - name: Install the keel-activate-maple-agent script
+      ansible.builtin.copy:
+        src: keel-activate-maple-agent
+        dest: "{{ keel_maple_activator }}"
+        owner: root
+        group: root
+        mode: "0755"
+
     - name: Install Maple Agent from the signed stable feed
       ansible.builtin.command:
         argv: >-
           {{ [keel_maple_installer, '--feed-url', keel_maple_feed_url,
               '--origin', keel_maple_origin, '--minisign', keel_maple_node_tools_bin ~ '/minisign']
-             + (['--public-key'] | product(keel_maple_public_keys) | flatten) }}
+             + (['--public-key'] | product(keel_maple_public_keys) | flatten)
+             + (['--upgrade'] if keel_maple_upgrade else []) }}
       become: true
       become_user: "{{ keel_exec_user }}"
       environment:

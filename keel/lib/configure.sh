@@ -4,9 +4,9 @@
 # verify root SSH over the tailnet.
 
 # keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, PYTHON, fleet, node,
-# use_bootstrap, die, resolve_fleet_name, load_tf_encryption,
-# resolve_node_address, ssh_key_options, fleet_public_keys,
-# ensure_fleet_config, and agentfiles_root.
+# use_bootstrap, configure_upgrade_maple, die, resolve_fleet_name,
+# load_tf_encryption, resolve_node_address, ssh_key_options,
+# fleet_public_keys, ensure_fleet_config, and agentfiles_root.
 # shellcheck disable=SC2154
 
 # Filled in by configure_fleet. The inventory holds no secrets, but it is
@@ -393,7 +393,14 @@ configure_fleet() {
 	configure_read_poll_settings
 
 	local playbook_status=0
-	configure_run_playbook "$inventory_file" "$@" || playbook_status=$?
+	# The upgrade extra var is not a secret (D-081); it only tells the maple
+	# role to pass --upgrade to the install helper.
+	if [[ "$configure_upgrade_maple" == true ]]; then
+		configure_run_playbook "$inventory_file" -e keel_maple_upgrade=true "$@" ||
+			playbook_status=$?
+	else
+		configure_run_playbook "$inventory_file" "$@" || playbook_status=$?
+	fi
 	if ((playbook_status != 0)); then
 		exit "$playbook_status"
 	fi

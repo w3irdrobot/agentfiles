@@ -18,6 +18,9 @@ verify_node_failed=false
 verify_probe_had_result=false
 verify_root_keys=""
 verify_agent_keys=""
+# The Maple feed URL matches roles/maple/defaults/main.yaml. The probe's
+# check is informational, so it is a plain fetch without a signature check.
+verify_maple_feed_url="https://updates.maple.ai/agent/stable/linux/latest.json"
 
 # POSIX single-quote a value for SSH's remote command string, which the remote
 # login shell splits on whitespace.
@@ -414,7 +417,7 @@ verify_run_exec_probe() {
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
 	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
 	local enable_paseo="${13}" enable_anytype="${14}"
-	local capstan_backends="${15}"
+	local capstan_backends="${15}" node_name="${16}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -432,6 +435,8 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$enable_paseo")"
 	remote_cmd+=" $(verify_shell_quote "$enable_anytype")"
 	remote_cmd+=" $(verify_shell_quote "$capstan_backends")"
+	remote_cmd+=" $(verify_shell_quote "$verify_maple_feed_url")"
+	remote_cmd+=" $(verify_shell_quote "$node_name")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -452,6 +457,8 @@ enable_maple="${10}"
 enable_paseo="${11}"
 enable_anytype="${12}"
 capstan_backends="${13}"
+maple_feed_url="${14}"
+node_name="${15}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -690,6 +697,27 @@ if [[ "$enable_agy" == "true" ]]; then
 fi
 
 # 6. Maple Agent
+# True when <candidate> is a strictly newer release than <installed>; the
+# same compare lives in keel-install-maple-agent and its activation script.
+maple_version_newer() {
+	local candidate="$1" installed="$2"
+	local c_major c_minor c_patch i_major i_minor i_patch
+	[[ "$candidate" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+	c_major="${BASH_REMATCH[1]}" c_minor="${BASH_REMATCH[2]}" c_patch="${BASH_REMATCH[3]}"
+	[[ "$installed" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+	i_major="${BASH_REMATCH[1]}" i_minor="${BASH_REMATCH[2]}" i_patch="${BASH_REMATCH[3]}"
+	if ((c_major != i_major)); then
+		((c_major > i_major)) && return 0
+		return 1
+	fi
+	if ((c_minor != i_minor)); then
+		((c_minor > i_minor)) && return 0
+		return 1
+	fi
+	((c_patch > i_patch)) && return 0
+	return 1
+}
+
 verify_maple_remote() {
 	local status summary
 	local next_steps='ssh to node, run `maple-agent login`, then `maple-agent remote enable` and pair'
@@ -753,6 +781,35 @@ if [[ "$enable_maple" == "true" ]]; then
 		else
 			emit FAIL "maple-agent.service not active"
 		fi
+
+		# An upgrade staged by `keel configure --upgrade maple` waits for the
+		# next start of the service.
+		maple_stage="$HOME/.local/share/keel/maple-staged"
+		if [[ -f "$maple_stage/staged-version" && -d "$maple_stage/maple-agent.app" ]]; then
+			maple_staged_version="$(<"$maple_stage/staged-version")"
+			emit NOTE "maple-agent: ${maple_staged_version} staged; restart maple-agent.service to apply"
+		fi
+
+		# A newer feed version is informational only: a plain fetch, no
+		# signature check, and a network failure is a note, never a failure.
+		# The fetch is bounded so a feed that never answers can't hang the
+		# probe.
+		if [[ -n "$maple_version" ]]; then
+			if maple_feed_json="$(curl --disable --fail --silent --show-error --max-time 10 -- "$maple_feed_url" 2>/dev/null)"; then
+				maple_feed_version="$(jq -ers '
+					select(length == 1) | .[0].manifest | strings |
+					fromjson? | .version? |
+					select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+				' <<<"$maple_feed_json" 2>/dev/null || true)"
+				if [[ -n "$maple_feed_version" ]] &&
+					maple_version_newer "$maple_feed_version" "${maple_version#maple-agent }"; then
+					emit NOTE "maple-agent: $maple_feed_version available; run \`keel configure --upgrade maple $node_name\`"
+				fi
+			else
+				emit NOTE "maple-agent: update feed unavailable"
+			fi
+		fi
+
 		verify_maple_remote
 	fi
 fi
@@ -1042,7 +1099,7 @@ verify_one_node() {
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
 		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
-		"$enable_anytype" "$capstan_backends"
+		"$enable_anytype" "$capstan_backends" "$target"
 	verify_print_checklist "$target"
 }
 

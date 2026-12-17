@@ -331,6 +331,13 @@ class VerifyTestCase(unittest.TestCase):
         (home / "maple-remote-status.json").write_text(json.dumps({
             "enabled": False, "ready": False, "error": None, "peers": [],
         }))
+        # The installed Maple version is 0.0.30, so an equal feed prints no
+        # note. Removing the file makes the probe's fetch fail.
+        (home / "maple-feed.json").write_text(json.dumps({
+            "manifest": json.dumps({"version": "0.0.30"}),
+            "signature": "fixture",
+        }))
+        write_exec(bin_dir / "curl", '#!/bin/bash\ncat "$HOME/maple-feed.json"\n')
 
         write_exec(local_bin / "paseo", "#!/bin/bash\n[[ \"$*\" == --version ]] && echo 0.21.5\n")
         write_exec(bin_dir / "tailscale", textwrap.dedent("""\
@@ -795,6 +802,84 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
         self.assertIn("[fail] maple-agent.service not active", result.stdout)
+
+    def write_maple_feed(self, version):
+        (self.node_home / "maple-feed.json").write_text(json.dumps({
+            "manifest": json.dumps({"version": version}),
+            "signature": "fixture",
+        }))
+
+    def test_maple_notes_a_newer_feed_version(self):
+        self.write_maple_feed("0.0.31")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[note] maple-agent: 0.0.31 available; "
+            "run `keel configure --upgrade maple builder-1`",
+            result.stdout,
+        )
+
+    def test_maple_does_not_note_an_equal_or_older_feed_version(self):
+        for version in ("0.0.30", "0.0.29"):
+            with self.subTest(version=version):
+                self.write_maple_feed(version)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertEqual(result.returncode, 0,
+                                 result.stdout + result.stderr)
+                self.assertNotIn("available; run", result.stdout)
+
+    def test_maple_feed_failure_is_a_note_never_a_failure(self):
+        (self.node_home / "maple-feed.json").unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[note] maple-agent: update feed unavailable", result.stdout)
+
+    def test_maple_feed_timeout_is_a_note_never_a_failure(self):
+        # A feed that never answers must not hang the probe: the fetch is
+        # bounded, and a timeout reaches the same note as any other failure.
+        # Without the bound, the stub serves the feed and the note is absent.
+        write_exec(self.node_bin / "curl", textwrap.dedent("""\
+            #!/bin/bash
+            for arg in "$@"; do
+              if [[ "$arg" == "--max-time" || "$arg" == --max-time=* ]]; then
+                exit 28  # curl's operation-timeout exit code
+              fi
+            done
+            cat "$HOME/maple-feed.json"
+            """))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[note] maple-agent: update feed unavailable", result.stdout)
+
+    def test_maple_notes_a_staged_upgrade(self):
+        stage = self.node_home / ".local/share/keel/maple-staged"
+        (stage / "maple-agent.app").mkdir(parents=True)
+        (stage / "staged-version").write_text("0.0.31\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[note] maple-agent: 0.0.31 staged; restart maple-agent.service to apply",
+            result.stdout,
+        )
+
+    def test_maple_ignores_an_incomplete_stage(self):
+        stage = self.node_home / ".local/share/keel/maple-staged"
+        (stage / "maple-agent.app").mkdir(parents=True)
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("staged;", result.stdout)
 
     def default_paseo_providers(self, home):
         disabled = {"enabled": False}
