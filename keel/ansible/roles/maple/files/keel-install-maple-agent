@@ -1,0 +1,244 @@
+#!/usr/bin/env bash
+# Install Maple Agent for the current user from its signed stable Linux feed,
+# or, with --upgrade, stage a newer version for the next service start.
+#
+# The manifest must verify against a pinned Minisign key with a trusted comment
+# naming this release, and the bundle must match its signed size and SHA-256,
+# before anything is extracted. A first install runs the vendor's install.sh.
+# --upgrade instead builds the new maple-agent.app under
+# ~/.local/share/keel/maple-staged/ and writes the staged-version marker last,
+# so a half-built stage never looks complete. The running host is never
+# stopped or signalled; the activation script on maple-agent.service applies a
+# complete stage. Prints CHANGED after an install or a completed stage, and
+# UNCHANGED when there is nothing to do.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+die() {
+	echo "keel-install-maple-agent: $*" >&2
+	exit 1
+}
+
+usage() {
+	echo "usage: keel-install-maple-agent --feed-url <url> --origin <url> --minisign <path> --public-key <key> [--public-key <key> ...] [--upgrade]" >&2
+	exit 2
+}
+
+# Filled in by main.
+feed_url=""
+origin=""
+minisign=""
+public_keys=()
+upgrade=false
+
+# Filled in by maple_read_release.
+maple_version=""
+maple_build=""
+maple_source_sha=""
+maple_bundle_path=""
+maple_bundle_size=""
+maple_bundle_sha256=""
+
+# Fetch the feed and verify it exactly as for a first install: a pinned-key
+# signature over the publisher's exact manifest bytes, a trusted comment
+# naming this release, the manifest's identity, and the Linux bundle's signed
+# size and SHA-256.
+maple_read_release() {
+	local feed="$1" manifest="$2" signature="$3"
+	local key trusted_comment verified=false
+
+	# --disable ignores ~/.curlrc, so user config cannot alter the download;
+	# curl only honors it as the first argument.
+	curl --disable --fail --silent --show-error --output "$feed" -- "$feed_url"
+
+	# -j decodes the JSON strings without adding a newline. Minisign checks
+	# the publisher's exact bytes, including any trailing newline it signed.
+	jq -ejs 'select(length == 1) | .[0].manifest | strings' "$feed" >"$manifest" ||
+		die "invalid feed manifest"
+	jq -ej '.signature | strings' "$feed" >"$signature" ||
+		die "invalid feed signature"
+
+	for key in "${public_keys[@]}"; do
+		if trusted_comment="$("$minisign" -V -H -Q -m "$manifest" -x "$signature" -P "$key" 2>/dev/null)"; then
+			verified=true
+			break
+		fi
+	done
+	[[ "$verified" == true ]] || die "manifest signature did not verify with a pinned key"
+
+	jq -es 'length == 1 and (.[0] |
+		.format == "maple-agent-update-v2" and .product == "maple-agent" and .channel == "stable")' \
+		"$manifest" >/dev/null || die "unexpected manifest format, product, or channel"
+
+	maple_version="$(jq -er '.version | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))' "$manifest")" ||
+		die "invalid manifest version"
+	[[ "$trusted_comment" == "product=maple-agent channel=stable version=$maple_version" ]] ||
+		die "manifest trusted comment does not match the release"
+	maple_build="$(jq -er '.build | strings | select(test("^[1-9][0-9]*$"))' "$manifest")" ||
+		die "invalid manifest build"
+	maple_source_sha="$(jq -er '.source_sha | strings | select(test("^[0-9a-f]{40}$"))' "$manifest")" ||
+		die "invalid manifest source SHA"
+
+	maple_bundle_path="$(jq -er '.downloads["linux-bundle"].path | strings | select(startswith("/agent/stable/releases/"))' "$manifest")" ||
+		die "invalid Linux bundle path"
+	maple_bundle_size="$(jq -er '.downloads["linux-bundle"].size | numbers | select(. > 0 and floor == .)' "$manifest")" ||
+		die "invalid Linux bundle size"
+	maple_bundle_sha256="$(jq -er '.downloads["linux-bundle"].sha256 | strings | select(test("^[0-9a-f]{64}$"))' "$manifest")" ||
+		die "invalid Linux bundle SHA-256"
+}
+
+# Download the Linux bundle and check its signed size and SHA-256.
+maple_download_bundle() {
+	local destination="$1"
+	local actual_size actual_sha256
+	curl --disable --fail --silent --show-error --globoff --output "$destination" -- "${origin}${maple_bundle_path}"
+	actual_size="$(stat -c %s "$destination")"
+	[[ "$actual_size" == "$maple_bundle_size" ]] || die "Linux bundle size does not match the manifest"
+	actual_sha256="$(sha256sum "$destination")"
+	[[ "${actual_sha256%% *}" == "$maple_bundle_sha256" ]] || die "Linux bundle SHA-256 does not match the manifest"
+}
+
+# The installed version, from Maple's receipt when it records one or from the
+# app's bundle descriptor beside it; current receipts carry no version.
+maple_installed_version() {
+	local receipt="$HOME/.local/share/maple-agent-installer/prod.json"
+	local bundle="$HOME/.local/maple-agent.app/bundle.json"
+	jq -er '.version | strings | select(length > 0)' "$receipt" 2>/dev/null ||
+		jq -er '.version | strings | select(length > 0)' "$bundle" 2>/dev/null ||
+		return 1
+}
+
+# True when <candidate> is a strictly newer release than <installed>. Maple
+# publishes canonical major.minor.patch versions; an installed prerelease
+# suffix counts as the same release, so it is never overwritten.
+maple_version_newer() {
+	local candidate="$1" installed="$2"
+	local c_major c_minor c_patch i_major i_minor i_patch
+	[[ "$candidate" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+	c_major="${BASH_REMATCH[1]}" c_minor="${BASH_REMATCH[2]}" c_patch="${BASH_REMATCH[3]}"
+	[[ "$installed" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+	i_major="${BASH_REMATCH[1]}" i_minor="${BASH_REMATCH[2]}" i_patch="${BASH_REMATCH[3]}"
+	if ((c_major != i_major)); then
+		((c_major > i_major)) && return 0
+		return 1
+	fi
+	if ((c_minor != i_minor)); then
+		((c_minor > i_minor)) && return 0
+		return 1
+	fi
+	((c_patch > i_patch)) && return 0
+	return 1
+}
+
+# The staged tree must be Maple's own Linux bundle with the signed release's
+# identity: maple-agent-updater's installer/linux_bundle.rs checks exactly
+# these descriptor fields and executables before a swap.
+maple_validate_app() {
+	local app="$1"
+	local executable
+	for executable in AppRun usr/bin/maple-agent; do
+		[[ -f "$app/$executable" && -x "$app/$executable" ]] ||
+			die "staged bundle is missing $executable"
+	done
+	jq -es 'length == 1 and (.[0] |
+		.format == "maple-agent-linux-bundle-v1" and
+		.product == "maple-agent" and .profile == "prod" and
+		.bundle_id == "cloud.opensecret.maple.agent" and
+		.entrypoint == "AppRun" and .executable == "usr/bin/maple-agent")' \
+		"$app/bundle.json" >/dev/null || die "unexpected bundle descriptor"
+	jq -es --arg version "$maple_version" --arg build "$maple_build" \
+		--arg source_sha "$maple_source_sha" \
+		'length == 1 and (.[0] |
+			.version == $version and .build == $build and .source_sha == $source_sha)' \
+		"$app/bundle.json" >/dev/null || die "staged bundle differs from the signed release"
+}
+
+# Build the staged app in the staging root, then publish it: the app moves
+# into place first and the marker is written last, so an interrupted stage
+# never looks complete.
+maple_stage_release() {
+	local staged_root="$HOME/.local/share/keel/maple-staged"
+	local build_dir="$staged_root/.building"
+	mkdir -p "$staged_root"
+	rm -rf -- "$build_dir"
+	mkdir "$build_dir"
+
+	maple_download_bundle "$build_dir/payload"
+	tar -xzpf "$build_dir/payload" -C "$build_dir"
+	maple_validate_app "$build_dir/maple-agent.app"
+
+	rm -rf -- "$staged_root/maple-agent.app" "$staged_root/staged-version"
+	mv "$build_dir/maple-agent.app" "$staged_root/maple-agent.app"
+	printf '%s\n' "$maple_version" >"$staged_root/staged-version"
+	rm -rf -- "$build_dir"
+}
+
+main() {
+	local receipt="$HOME/.local/share/maple-agent-installer/prod.json"
+	while (($# > 0)); do
+		case "$1" in
+		--upgrade)
+			upgrade=true
+			;;
+		--feed-url)
+			[[ $# -ge 2 && -n "$2" ]] || usage
+			feed_url="$2"
+			shift
+			;;
+		--origin)
+			[[ $# -ge 2 && -n "$2" ]] || usage
+			origin="${2%/}"
+			shift
+			;;
+		--minisign)
+			[[ $# -ge 2 && -n "$2" ]] || usage
+			minisign="$2"
+			shift
+			;;
+		--public-key)
+			[[ $# -ge 2 && -n "$2" ]] || usage
+			public_keys+=("$2")
+			shift
+			;;
+		*) usage ;;
+		esac
+		shift
+	done
+	[[ -n "$feed_url" && -n "$origin" && -n "$minisign" && ${#public_keys[@]} -gt 0 ]] || usage
+
+	# An installed Maple is never touched without --upgrade, and a rerun
+	# needs no feed.
+	if [[ -f "$receipt" && "$upgrade" != true ]]; then
+		echo UNCHANGED
+		return
+	fi
+
+	work="$(mktemp -d)"
+	trap 'rm -rf -- "$work"' EXIT
+	maple_read_release "$work/feed.json" "$work/manifest.json" "$work/manifest.minisig"
+
+	if [[ -f "$receipt" ]]; then
+		local installed
+		installed="$(maple_installed_version)" ||
+			die "couldn't read the installed Maple Agent version"
+		if ! maple_version_newer "$maple_version" "$installed"; then
+			echo UNCHANGED
+			return
+		fi
+		maple_stage_release
+		echo CHANGED
+		return
+	fi
+
+	maple_download_bundle "$work/bundle.tar.gz"
+	mkdir "$work/release"
+	tar -xzpf "$work/bundle.tar.gz" -C "$work/release"
+	# The vendor archive contains the production app directory as its root.
+	(cd "$work/release/maple-agent.app" && ./install.sh) >&2
+	echo CHANGED
+}
+
+main "$@"

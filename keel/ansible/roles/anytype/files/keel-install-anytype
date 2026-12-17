@@ -1,0 +1,110 @@
+#!/usr/bin/env bash
+# Install one pinned anytype-cli release for the current user.
+#
+# The archive must match the pinned SHA-256 and hold nothing but the `anytype`
+# regular file before anything is extracted. The binary lands at
+# ~/.local/bin/anytype. Prints CHANGED after an install, or UNCHANGED when the
+# installed binary already matches the pinned hash.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+readonly ARCHIVE_MEMBER="anytype"
+
+usage() {
+	echo "usage: keel-install-anytype --url <url> --sha256 <hex> --binary-sha256 <hex>" >&2
+	exit 2
+}
+
+die() {
+	echo "keel-install-anytype: $*" >&2
+	exit 1
+}
+
+# sha256_matches <file> <expected hex>
+sha256_matches() {
+	local file="$1" expected="$2"
+	local actual
+	actual="$(sha256sum "$file")"
+	actual="${actual%% *}"
+	[[ "$actual" == "${expected,,}" ]]
+}
+
+# The archive must list exactly one entry, a regular file named `anytype`.
+# An exact name rules out path traversal and absolute paths; the type check
+# rules out symlinks, hard links, directories, and devices.
+check_archive_contents() {
+	local archive="$1"
+	local -a names listing
+
+	mapfile -t names < <(tar -tzf "$archive")
+	if [[ ${#names[@]} -ne 1 || "${names[0]}" != "$ARCHIVE_MEMBER" ]]; then
+		die "archive must hold only '${ARCHIVE_MEMBER}', found: ${names[*]}"
+	fi
+
+	mapfile -t listing < <(tar -tvzf "$archive")
+	if [[ ${#listing[@]} -ne 1 ]]; then
+		die "failed to inspect archive entry '${ARCHIVE_MEMBER}'"
+	fi
+	local entry_type="${listing[0]:0:1}"
+	if [[ "$entry_type" != "-" ]]; then
+		die "archive entry '${ARCHIVE_MEMBER}' is not a regular file"
+	fi
+}
+
+main() {
+	local url="" sha256="" binary_sha256=""
+	while [[ $# -gt 0 ]]; do
+		[[ $# -ge 2 ]] || usage
+		case "$1" in
+		--url) url="$2" ;;
+		--sha256) sha256="$2" ;;
+		--binary-sha256) binary_sha256="$2" ;;
+		*) usage ;;
+		esac
+		shift 2
+	done
+	if [[ -z "$url" || -z "$sha256" || -z "$binary_sha256" ]]; then
+		usage
+	fi
+
+	local bin_dir="${HOME}/.local/bin"
+	local target="${bin_dir}/anytype"
+
+	if [[ -f "$target" && ! -L "$target" ]] && sha256_matches "$target" "$binary_sha256"; then
+		# The right binary with the wrong mode needs only its mode restored.
+		if [[ "$(stat -c %a "$target")" == 755 ]]; then
+			echo UNCHANGED
+		else
+			chmod 0755 "$target"
+			echo CHANGED
+		fi
+		exit 0
+	fi
+
+	# Staged beside ~/.local/bin, not in TMPDIR: the extracted binary is ~137 MB,
+	# and the final rename stays atomic on one filesystem (safe while running).
+	mkdir -p "$bin_dir"
+	staging="$(mktemp -d "${bin_dir}/.anytype-staging.XXXXXX")"
+	trap 'rm -rf -- "$staging"' EXIT
+
+	local archive="${staging}/anytype.tar.gz"
+	# --disable ignores ~/.curlrc; curl only honors it as the first argument.
+	curl --disable --fail --silent --show-error --location --output "$archive" -- "$url"
+
+	sha256_matches "$archive" "$sha256" || die "archive SHA-256 does not match the pinned value"
+	check_archive_contents "$archive"
+
+	local release="${staging}/release"
+	mkdir "$release"
+	tar -xzf "$archive" -C "$release" --no-same-owner "$ARCHIVE_MEMBER"
+	chmod 0755 "${release}/${ARCHIVE_MEMBER}"
+	sha256_matches "${release}/${ARCHIVE_MEMBER}" "$binary_sha256" || die "extracted binary SHA-256 does not match the pinned value"
+
+	mv -fT "${release}/${ARCHIVE_MEMBER}" "$target"
+	echo CHANGED
+}
+
+main "$@"

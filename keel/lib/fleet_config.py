@@ -52,7 +52,14 @@ SETTINGS = (
     Setting("claude", "bool", True, "keel_enable_claude"),
     Setting("codex", "bool", True, "keel_enable_codex"),
     Setting("agy", "bool", True, "keel_enable_agy"),
+    Setting("maple", "bool", True, "keel_enable_maple"),
+    Setting("paseo", "bool", True, "keel_enable_paseo"),
+    Setting("paseo_relay", "bool", False, "keel_enable_paseo_relay"),
+    Setting("anytype", "bool", False, "keel_enable_anytype"),
     Setting("capstan", "bool", True, "keel_enable_capstan"),
+    # Absent by default: no hostvar is emitted unless keel.yaml sets it, so
+    # roles gate on `is defined` (D-080).
+    Setting("capstan_backends", "mapping", None, "keel_capstan_backends"),
     Setting(
         "agentfiles_pull_timer",
         "bool",
@@ -188,12 +195,38 @@ def validate_value(setting, value, where):
     elif setting.kind == "string":
         if not isinstance(value, str):
             raise ConfigError(f"{where} must be a string")
+    elif setting.kind == "mapping":
+        validate_mapping(value, where)
+
+
+def validate_mapping(value, where):
+    """The backends.yaml shape: repository paths to mappings with a backend."""
+    if not isinstance(value, dict):
+        raise ConfigError(f"{where} must be a mapping")
+    for key, entry in value.items():
+        if not isinstance(key, str) or not key:
+            raise ConfigError(f"{where} keys must be non-empty strings: {key!r}")
+        entry_where = f"{where}[{key!r}]"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{entry_where} must be a mapping")
+        backend = entry.get("backend")
+        if not isinstance(backend, str) or not backend:
+            raise ConfigError(f"{entry_where} must have a non-empty string backend")
+        for field, field_value in entry.items():
+            if not isinstance(field_value, str):
+                raise ConfigError(f"{entry_where}.{field} must be a string")
 
 
 def merged_hostvars(overrides):
     values = {setting.key: setting.default for setting in SETTINGS}
     values.update(overrides)
-    return {setting.hostvar: values[setting.key] for setting in SETTINGS}
+    hostvars = {}
+    for setting in SETTINGS:
+        # A None value means the setting is absent (capstan_backends): no
+        # hostvar, so roles and verify can tell set from unset.
+        if values[setting.key] is not None:
+            hostvars[setting.hostvar] = values[setting.key]
+    return hostvars
 
 
 def build_hostvars(nodes, config):

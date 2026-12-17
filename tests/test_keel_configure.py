@@ -875,6 +875,61 @@ class ModeTests(ConfigureTestCase):
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
+class UpgradeTests(ConfigureTestCase):
+    def setUp(self):
+        super().setUp()
+        self.write_local_tailscale([
+            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("builder-2", ["100.64.0.11"]),
+        ])
+
+    def assert_upgrade_extra_var(self, *arguments):
+        result = self.keel("configure", *arguments, "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self.ansible_call()["args"]
+        upgrade_at = args.index("-e")
+        self.assertEqual(
+            args[upgrade_at + 1:upgrade_at + 3],
+            ["keel_maple_upgrade=true", "--check"],
+        )
+        self.assertEqual(args.count("-e"), 1)
+        return result
+
+    def test_upgrade_maple_passes_the_extra_var_for_the_whole_fleet(self):
+        self.assert_upgrade_extra_var("--upgrade", "maple")
+        self.assertEqual(
+            set(self.inventory()["all"]["hosts"]),
+            {"builder-1", "builder-2"},
+        )
+
+    def test_upgrade_maple_passes_the_extra_var_for_one_node(self):
+        self.assert_upgrade_extra_var("--upgrade", "maple", "builder-1")
+        self.assertEqual(
+            set(self.inventory()["all"]["hosts"]), {"builder-1"},
+        )
+
+    def test_upgrade_maple_is_repeatable_without_duplicate_vars(self):
+        self.assert_upgrade_extra_var(
+            "--upgrade", "maple", "--upgrade", "maple"
+        )
+
+    def test_upgrade_rejects_any_component_but_maple(self):
+        for component in ("paseo", "claude", ""):
+            with self.subTest(component=component or "<empty>"):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel("configure", "--upgrade", component)
+
+                if component:
+                    self.assert_fails(
+                        result, "keel configure --upgrade accepts only: maple"
+                    )
+                else:
+                    self.assert_fails(result, "--upgrade needs a value")
+                self.assertEqual(self.calls("ansible-playbook"), [])
+
+
 class KeySyncTests(ConfigureTestCase):
     """The inventory carries the fleet's keys, and a bad fleet stops the run.
 

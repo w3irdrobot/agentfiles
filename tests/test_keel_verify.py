@@ -13,6 +13,7 @@ import os
 import re
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -311,8 +312,43 @@ class VerifyTestCase(unittest.TestCase):
         local_bin = home / ".local/bin"
         local_bin.mkdir(parents=True, exist_ok=True)
 
-        for tool in ("rg", "just", "shellcheck", "shfmt", "jq"):
+        for tool in ("rg", "just", "shellcheck", "shfmt"):
             write_exec(local_bin / tool, f"#!/bin/bash\necho '{tool} 1.0.0'\n")
+
+        # The Maple checks parse real JSON, so jq must be the real binary;
+        # the unlink lets a second setup call on the same home relink it.
+        (local_bin / "jq").unlink(missing_ok=True)
+        (local_bin / "jq").symlink_to(REAL_JQ)
+        write_exec(bin_dir / "uname", "#!/bin/sh\necho x86_64\n")
+        write_exec(local_bin / "maple-agent", textwrap.dedent("""\
+            #!/bin/bash
+            case "$*" in
+              --version) echo 'maple-agent 0.0.30' ;;
+              'remote status') cat "$HOME/maple-remote-status.json" ;;
+              *) exit 1 ;;
+            esac
+            """))
+        (home / "maple-remote-status.json").write_text(json.dumps({
+            "enabled": False, "ready": False, "error": None, "peers": [],
+        }))
+        # The installed Maple version is 0.0.30, so an equal feed prints no
+        # note. Removing the file makes the probe's fetch fail.
+        (home / "maple-feed.json").write_text(json.dumps({
+            "manifest": json.dumps({"version": "0.0.30"}),
+            "signature": "fixture",
+        }))
+        write_exec(bin_dir / "curl", '#!/bin/bash\ncat "$HOME/maple-feed.json"\n')
+
+        write_exec(local_bin / "paseo", "#!/bin/bash\n[[ \"$*\" == --version ]] && echo 0.21.5\n")
+        write_exec(bin_dir / "tailscale", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$*" == "ip -4" ]] && printf '100.64.0.10\\nfd7a:115c:a1e0::a\\n'
+            """))
+        (home / ".paseo").mkdir(exist_ok=True)
+        (home / ".paseo/config.json").write_text(json.dumps({
+            "daemon": {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+            "agents": {"providers": self.default_paseo_providers(home)},
+        }))
 
         write_exec(
             bin_dir / "podman",
@@ -489,6 +525,16 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] claude: 2.1.332 (Claude Code)", out)
         self.assertIn("[ok] codex: codex-cli 0.172.0", out)
         self.assertIn("[ok] agy: 1.5.30 (auto-update disabled)", out)
+        self.assertIn("[ok] maple-agent: 0.0.30", out)
+        self.assertIn("[ok] maple-agent.service active", out)
+        self.assertIn("[todo] Maple Agent: remote access not enabled", out)
+        self.assertIn("run `maple-agent login`, then `maple-agent remote enable` and pair", out)
+        self.assertIn("[ok] paseo: 0.21.5", out)
+        self.assertIn("[ok] paseo.service active", out)
+        self.assertIn("[ok] paseo: listening on 100.64.0.10:6767", out)
+        self.assertIn("[ok] paseo providers: claude, codex, antigravity, maple", out)
+        self.assertIn("[note] paseo relay: off", out)
+        self.assertIn("[todo] Paseo: ssh to node and run `paseo daemon set-password`", out)
         self.assertIn("[ok] agentfiles checkout, links, node.md, keel-agentfiles-sync.timer active", out)
         self.assertIn("[note] reboot required: no", out)
         self.assertIn(
@@ -627,6 +673,8 @@ class VerifyTestCase(unittest.TestCase):
               claude: false
               codex: false
               agy: false
+              maple: false
+              paseo: false
               agentfiles_pull_timer: false
             """))
 
@@ -642,6 +690,9 @@ class VerifyTestCase(unittest.TestCase):
             self.node_home / ".local/bin/claude",
             self.node_home / ".local/bin/codex",
             self.node_home / ".local/bin/agy",
+            self.node_home / ".local/bin/maple-agent",
+            self.node_home / ".local/bin/paseo",
+            self.node_home / ".paseo/config.json",
             self.node_home / ".claude/CLAUDE.md",
             self.node_home / ".codex/AGENTS.md",
             self.node_home / ".gemini/config/AGENTS.md",
@@ -658,9 +709,490 @@ class VerifyTestCase(unittest.TestCase):
         for skipped in (
             "podman", "kache", "claude", "codex", "agy",
             "GitHub signing key", "Claude Code", "Codex", "Antigravity",
-            "keel-agentfiles-sync.timer",
+            "maple-agent", "Maple Agent", "paseo", "Paseo",
+            "anytype", "Anytype", "keel-agentfiles-sync.timer",
         ):
             self.assertNotIn(skipped, out)
+
+    def test_maple_has_no_build_on_aarch64(self):
+        write_exec(self.node_bin / "uname", "#!/bin/sh\necho aarch64\n")
+        (self.node_home / ".local/bin/maple-agent").unlink()
+        providers = self.default_paseo_providers(self.node_home)
+        providers["maple"] = {"enabled": False}
+        self.write_paseo_config(
+            {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+            providers=providers,
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[note] Maple Agent: no Linux build for aarch64", result.stdout)
+        self.assertIn("[ok] paseo providers: claude, codex, antigravity", result.stdout)
+        self.assertNotIn("maple-agent.service", result.stdout)
+        self.assertNotIn("[todo] Maple Agent", result.stdout)
+
+    def test_maple_requires_enabled_ready_and_a_peer(self):
+        cases = (
+            (False, True, 1, "[todo] Maple Agent: remote access not enabled"),
+            (True, False, 1, "[todo] Maple Agent: remote access not ready"),
+            (True, True, 0, "[todo] Maple Agent: no paired peers"),
+            (True, True, 2, "[done] Maple Agent: remote access ready, 2 paired"),
+        )
+        status = self.node_home / "maple-remote-status.json"
+        for enabled, ready, count, expected in cases:
+            with self.subTest(enabled=enabled, ready=ready, count=count):
+                status.write_text(json.dumps({
+                    "enabled": enabled, "ready": ready, "error": "private error detail",
+                    "peers": [{"name": "private peer name", "id": "private peer id"}] * count,
+                }))
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(expected, result.stdout)
+                self.assertNotIn("private peer", result.stdout + result.stderr)
+                self.assertNotIn("private error", result.stdout + result.stderr)
+
+    def test_maple_unavailable_remote_status_stays_on_the_checklist(self):
+        status = self.node_home / "maple-remote-status.json"
+        for raw in (None, "unexpected output"):
+            with self.subTest(raw=raw):
+                if raw is None:
+                    status.unlink()
+                else:
+                    status.write_text(raw)
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("[todo] Maple Agent: remote status unavailable", result.stdout)
+
+    def test_maple_uses_receipt_when_cli_has_no_version_flag(self):
+        write_exec(self.node_home / ".local/bin/maple-agent", "#!/bin/sh\nexit 1\n")
+        receipt = self.node_home / ".local/share/maple-agent-installer/prod.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"version": "0.0.29"}))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] maple-agent: 0.0.29", result.stdout)
+
+    def test_maple_reads_bundle_json_when_the_receipt_has_no_version(self):
+        # Real receipts identify the install but carry no version; the
+        # app's bundle.json beside it holds the version.
+        write_exec(self.node_home / ".local/bin/maple-agent", "#!/bin/sh\nexit 1\n")
+        receipt = self.node_home / ".local/share/maple-agent-installer/prod.json"
+        receipt.parent.mkdir(parents=True)
+        receipt.write_text(json.dumps({"profile": "prod"}))
+        bundle = self.node_home / ".local/maple-agent.app/bundle.json"
+        bundle.parent.mkdir(parents=True)
+        bundle.write_text(json.dumps({"version": "0.0.29"}))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] maple-agent: 0.0.29", result.stdout)
+
+    def test_missing_maple_cli_and_inactive_service_fail_verify(self):
+        (self.node_home / ".local/bin/maple-agent").unlink()
+        # The stub fails only for maple-agent.service, so the probe reports
+        # it inactive while the agentfiles timer stays healthy.
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
+        self.assertIn("[fail] maple-agent.service not active", result.stdout)
+
+    def write_maple_feed(self, version):
+        (self.node_home / "maple-feed.json").write_text(json.dumps({
+            "manifest": json.dumps({"version": version}),
+            "signature": "fixture",
+        }))
+
+    def test_maple_notes_a_newer_feed_version(self):
+        self.write_maple_feed("0.0.31")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[note] maple-agent: 0.0.31 available; "
+            "run `keel configure --upgrade maple builder-1`",
+            result.stdout,
+        )
+
+    def test_maple_does_not_note_an_equal_or_older_feed_version(self):
+        for version in ("0.0.30", "0.0.29"):
+            with self.subTest(version=version):
+                self.write_maple_feed(version)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertEqual(result.returncode, 0,
+                                 result.stdout + result.stderr)
+                self.assertNotIn("available; run", result.stdout)
+
+    def test_maple_feed_failure_is_a_note_never_a_failure(self):
+        (self.node_home / "maple-feed.json").unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[note] maple-agent: update feed unavailable", result.stdout)
+
+    def test_maple_feed_timeout_is_a_note_never_a_failure(self):
+        # A feed that never answers must not hang the probe: the fetch is
+        # bounded, and a timeout reaches the same note as any other failure.
+        # Without the bound, the stub serves the feed and the note is absent.
+        write_exec(self.node_bin / "curl", textwrap.dedent("""\
+            #!/bin/bash
+            for arg in "$@"; do
+              if [[ "$arg" == "--max-time" || "$arg" == --max-time=* ]]; then
+                exit 28  # curl's operation-timeout exit code
+              fi
+            done
+            cat "$HOME/maple-feed.json"
+            """))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[note] maple-agent: update feed unavailable", result.stdout)
+
+    def test_maple_notes_a_staged_upgrade(self):
+        stage = self.node_home / ".local/share/keel/maple-staged"
+        (stage / "maple-agent.app").mkdir(parents=True)
+        (stage / "staged-version").write_text("0.0.31\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[note] maple-agent: 0.0.31 staged; restart maple-agent.service to apply",
+            result.stdout,
+        )
+
+    def test_maple_ignores_an_incomplete_stage(self):
+        stage = self.node_home / ".local/share/keel/maple-staged"
+        (stage / "maple-agent.app").mkdir(parents=True)
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("staged;", result.stdout)
+
+    def default_paseo_providers(self, home):
+        disabled = {"enabled": False}
+        return {
+            "claude": {"command": [f"{home}/.local/bin/claude"]},
+            "codex": {"command": [f"{home}/.local/bin/codex"], "enabled": True},
+            "antigravity": {"enabled": True},
+            "copilot": disabled,
+            "opencode": disabled,
+            "muse": disabled,
+            "pi": disabled,
+            "omp": disabled,
+            "maple": {
+                "extends": "acp",
+                "label": "Maple Work",
+                "command": [f"{home}/.local/bin/maple-agent", "acp"],
+            },
+        }
+
+    def write_paseo_config(self, daemon, providers=None):
+        if providers is None:
+            providers = self.default_paseo_providers(self.node_home)
+        config = {"daemon": daemon, "agents": {"providers": providers}}
+        (self.node_home / ".paseo/config.json").write_text(json.dumps(config))
+
+    def test_paseo_password_is_done_without_printing_the_hash(self):
+        sentinel = "$2b$12$sentinel-password-hash-do-not-print"
+        self.write_paseo_config({"listen": "100.64.0.10:6767", "auth": {"password": sentinel}})
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[done] Paseo: password set", result.stdout)
+        self.assertNotIn("[todo] Paseo", result.stdout)
+        self.assertNotIn(sentinel, result.stdout + result.stderr)
+
+    def test_paseo_empty_or_missing_password_stays_on_the_checklist(self):
+        for auth in ({"password": ""}, {"password": None}, {}):
+            with self.subTest(auth=auth):
+                self.write_paseo_config({"listen": "100.64.0.10:6767", "auth": auth})
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("[todo] Paseo: ssh to node and run `paseo daemon set-password`",
+                              result.stdout)
+
+    def test_paseo_listen_on_another_address_fails_verify(self):
+        self.write_paseo_config({"listen": "127.0.0.1:6767"})
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo: daemon.listen is not 100.64.0.10:6767; run `keel configure`",
+                      result.stdout)
+
+    def test_paseo_without_a_tailscale_ip_fails_verify(self):
+        write_exec(self.node_bin / "tailscale", "#!/bin/sh\nexit 1\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo: Tailscale IPv4 unavailable", result.stdout)
+
+    def test_missing_paseo_cli_and_inactive_service_fail_verify(self):
+        (self.node_home / ".local/bin/paseo").unlink()
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != paseo.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo: paseo --version failed", result.stdout)
+        self.assertIn("[fail] paseo.service not active", result.stdout)
+
+    def test_paseo_relay_note_reports_on_and_off(self):
+        for enabled, label in ((True, "on"), (False, "off")):
+            with self.subTest(enabled=enabled):
+                self.write_paseo_config({
+                    "listen": "100.64.0.10:6767",
+                    "relay": {"enabled": enabled},
+                })
+                result = self.keel("verify", "builder-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"[note] paseo relay: {label}", result.stdout)
+
+    def test_paseo_fails_when_enabled_provider_command_is_missing_or_not_executable(self):
+        (self.node_home / ".local/bin/codex").chmod(0o644)
+        (self.node_home / ".local/bin/agy").unlink()
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            defaults:
+              codex: false
+              agy: false
+            """))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo providers: missing or not executable:", result.stdout)
+        self.assertIn(f"codex ({self.node_home}/.local/bin/codex)", result.stdout)
+        self.assertIn("antigravity (agy)", result.stdout)
+
+    def test_paseo_ignores_disabled_providers_when_checking_commands(self):
+        (self.node_home / ".local/bin/codex").unlink()
+        (self.node_home / ".local/bin/maple-agent").unlink()
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            defaults:
+              codex: false
+              maple: false
+            """))
+        providers = self.default_paseo_providers(self.node_home)
+        providers["codex"] = {"enabled": False}
+        providers["maple"] = {"enabled": False}
+        self.write_paseo_config(
+            {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+            providers=providers,
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] paseo providers: claude, antigravity", result.stdout)
+
+    def test_paseo_fails_when_providers_map_is_missing(self):
+        (self.node_home / ".paseo/config.json").write_text(json.dumps({
+            "daemon": {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
+        }))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] paseo providers: agents.providers missing", result.stdout)
+
+    def redirect_anytype_port(self, port):
+        """Point the exec probe's 127.0.0.1:31012 TCP check at a test port."""
+        write_exec(
+            self.node_bin / "python3",
+            textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, sys
+                args = list(sys.argv[1:])
+                if args and args[-1] == "31012":
+                    args[-1] = {str(port)!r}
+                os.execv({str(sys.executable)!r}, [{str(sys.executable)!r}, *args])
+                """),
+        )
+
+    def use_runner_python3(self):
+        """Point the exec probe's python3 at this runner's, which has the
+        PyYAML the backends.yaml check reads the file with."""
+        write_exec(
+            self.node_bin / "python3",
+            textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, sys
+                os.execv({str(sys.executable)!r}, [{str(sys.executable)!r}, *sys.argv[1:]])
+                """),
+        )
+
+    def start_tcp_listener(self):
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(5)
+        self.addCleanup(listener.close)
+        return listener.getsockname()[1]
+
+    def closed_tcp_port(self):
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        sock.close()
+        return port
+
+    def test_anytype_is_skipped_by_default(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("anytype", result.stdout)
+        self.assertNotIn("Anytype", result.stdout)
+
+    def test_anytype_verify_checks_cli_service_port_and_todo_checklist(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        write_exec(
+            self.node_home / ".local/bin/anytype",
+            textwrap.dedent("""\
+                #!/bin/bash
+                if [[ "$1" == "--version" ]]; then
+                    echo 'anytype-cli v0.5.4 (2026-11-17 21:14:00)'
+                    echo 'https://github.com/anyproto/anytype-cli/releases/tag/v0.5.4'
+                    exit 0
+                fi
+                exit 1
+                """),
+        )
+        self.redirect_anytype_port(self.start_tcp_listener())
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] anytype: anytype-cli v0.5.4 (2026-11-17 21:14:00)", result.stdout)
+        self.assertIn("[ok] anytype.service active", result.stdout)
+        self.assertIn("[ok] anytype: listening on 127.0.0.1:31012", result.stdout)
+        self.assertIn(
+            "[todo] Anytype: log in with the node's bot account, join the Space, "
+            "and write ~/.config/capstan/anytype.yaml (see capstan/README.md)",
+            result.stdout,
+        )
+
+    def test_anytype_yaml_present_is_done_without_printing_contents(self):
+        sentinel = "ANYTYPE-API-KEY-SENTINEL-DO-NOT-PRINT"
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        write_exec(
+            self.node_home / ".local/bin/anytype",
+            "#!/bin/bash\n[[ \"$1\" == \"--version\" ]] && echo 'anytype-cli v0.5.4'\n",
+        )
+        self.redirect_anytype_port(self.start_tcp_listener())
+        anytype_yaml = self.node_home / ".config/capstan/anytype.yaml"
+        anytype_yaml.parent.mkdir(parents=True, exist_ok=True)
+        anytype_yaml.write_text(f"spaces:\n  Personal:\n    api_key: {sentinel}\n")
+        anytype_yaml.chmod(0o600)
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[done] Anytype: ~/.config/capstan/anytype.yaml present", result.stdout)
+        self.assertNotIn("[todo] Anytype", result.stdout)
+        self.assertNotIn(sentinel, result.stdout + result.stderr)
+
+    def test_anytype_missing_cli_inactive_service_and_closed_port_fail_verify(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        write_exec(
+            self.node_bin / "systemctl",
+            '#!/bin/bash\n[[ "${*: -1}" != anytype.service ]]\n',
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: anytype --version failed", result.stdout)
+        self.assertIn("[fail] anytype.service not active", result.stdout)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+
+    def test_capstan_backends_check_is_skipped_when_the_setting_is_absent(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("capstan backends.yaml", result.stdout)
+
+    def write_capstan_backends(self, repos):
+        """Set capstan_backends in keel.yaml and write a matching node file."""
+        (self.scratch / "keel.yaml").write_text(
+            "defaults:\n  capstan_backends:\n"
+            + "".join(f"    {repo}:\n      backend: anytype\n" for repo in repos)
+        )
+        backends = self.node_home / ".config/capstan/backends.yaml"
+        backends.parent.mkdir(parents=True, exist_ok=True)
+        backends.write_text(
+            "repos:\n"
+            + "".join(f"  {repo}:\n    backend: anytype\n" for repo in repos)
+        )
+        return backends
+
+    def test_capstan_backends_ok_when_the_file_lists_the_same_repositories(self):
+        self.use_runner_python3()
+        for repos, expected in (
+            (["github.com/w3irdrobot/agentfiles"], "1 repository"),
+            (
+                ["github.com/w3irdrobot/agentfiles", "github.com/w3irdrobot/other"],
+                "2 repositories",
+            ),
+        ):
+            with self.subTest(repos=len(repos)):
+                self.write_capstan_backends(repos)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(f"[ok] capstan backends.yaml: {expected}", result.stdout)
+
+    def test_capstan_backends_missing_file_fails_verify(self):
+        (self.scratch / "keel.yaml").write_text(
+            "defaults:\n"
+            "  capstan_backends:\n"
+            "    github.com/w3irdrobot/agentfiles:\n"
+            "      backend: anytype\n"
+            "      space: Personal\n"
+        )
+        self.use_runner_python3()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] capstan backends.yaml: ~/.config/capstan/backends.yaml missing; "
+            "run `keel configure`",
+            result.stdout,
+        )
+
+    def test_capstan_backends_different_repositories_fail_verify(self):
+        self.use_runner_python3()
+        self.write_capstan_backends(["github.com/w3irdrobot/agentfiles"])
+        (self.node_home / ".config/capstan/backends.yaml").write_text(
+            "repos:\n"
+            "  github.com/w3irdrobot/other-repo:\n"
+            "    backend: anytype\n"
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] capstan backends.yaml: repositories do not match keel.yaml; "
+            "run `keel configure`",
+            result.stdout,
+        )
 
     def test_reboot_required_prints_note_without_failing(self):
         self.ssh_config["default_root_lines"] = [

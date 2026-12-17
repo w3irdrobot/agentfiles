@@ -1,0 +1,13 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+keel_maple_installer: /usr/local/libexec/keel-install-maple-agent
+keel_maple_activator: /usr/local/libexec/keel-activate-maple-agent
+keel_maple_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+keel_maple_node_tools_bin: "{{ keel_exec_home }}/.local/state/keel/node-tools/bin"
+
+# A become session has no login session of its own.
+keel_maple_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_maple_bus: "{{ keel_maple_runtime_dir }}/bus"
+keel_maple_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_maple_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_maple_bus }}"

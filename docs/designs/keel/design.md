@@ -13,11 +13,13 @@ done after their combined live AWS, YubiKey, and Bitwarden trial, and
 `keel-base` (PR #32) passed its live trial on 2026-12-14, followed by
 `keel-checkmode` (PR #33). `keel-tooling` (PR #34) passed its live trial on
 2026-12-15 with three hand fixes, which `keel-polish` (merge `dc744b1`) built in;
-`keel-polish` passed its own live trial on 2026-12-16. Decisions D-001–D-029
+`keel-polish` passed its own live trial on 2026-12-16. `keel-daemons` is
+built, pending its post-merge live trial. Decisions D-001–D-029
 are in the [decision log](decisions.md).
 D-030–D-041 live in the `keel-secrets` and `keel-secrets-ux` Anytype features;
 D-042–D-052 live in `keel-base`; D-053–D-060 live in `keel-tooling`;
-D-064–D-071 live in `keel-polish`.
+D-064–D-071 live in `keel-polish`; D-072–D-081 live in the `keel-daemons`
+Anytype feature.
 
 ## The problem
 
@@ -136,9 +138,9 @@ QA and the Final Reviewer hold the build to this section
   (`ssh-add -L`) or from files I name, and never touches private keys. Anyone
   with a `.pub` file in a fleet's `keys/` folders gets in; the fleet repository
   being private and trusted is what controls that list.
-- **Outside the current build:** Step 5b (`keel-daemons` / `keel-extras`) adds
-  `paseo`, `maple-agent`, opt-in Anytype, and opt-in Virtual Desktop/CUA
-  (D-053); step 6 adds Proxmox, adopting existing machines, and removing the
+- **Outside the current build:** `keel-extras` adds opt-in Virtual Desktop/CUA,
+  and pre-cloning repositories onto a node is later work (D-053, D-072);
+  step 6 adds Proxmox, adopting existing machines, and removing the
   nine old prose node skills, `node-contract.md`, and `SETUP.md` (D-059); in-place plaintext state
   migration (D-032 in Anytype); and MCP servers
   ([D-014](decisions.md#d-014--mcp-servers-are-out-of-scope)). `keel configure`
@@ -217,9 +219,12 @@ Steps 2 and 3 shared a post-merge trial under D-034.
    socket, no node replacement on AMI or user-data changes), authorized-keys
    sync from `keys/`, a prompted `keel.yaml`, and `.yaml` file names
    (D-064–D-071). Live trial passed 2026-12-16.
-   **Step 5b — `keel-daemons` / `keel-extras` (next):** `paseo` (via pinned
-   `github:getpaseo/paseo` Nix flake input), `maple-agent`, opt-in Anytype, and
-   opt-in Virtual Desktop/CUA (D-053).
+   **Step 5b — `keel-daemons` (built, pending its post-merge live trial):**
+   `paseo` (via pinned `github:getpaseo/paseo` Nix flake input), `maple-agent`,
+   opt-in Anytype, and `capstan_backends` in `keel.yaml` writing Capstan's
+   `backends.yaml` (D-053, D-072–D-081).
+   **`keel-extras` (next):** opt-in Virtual Desktop/CUA; pre-cloning
+   repositories onto a node is later work too (D-072).
 6. **Proxmox, adopt, and cleanup:** Add the Proxmox module and adopt flow, then
    delete the nine old prose node skills, node contract, and `SETUP.md` (D-059).
 
@@ -450,10 +455,13 @@ the core coding node using defaults and per-node overrides from optional
 
 ### Later features (steps 5b–6)
 
-- **Step 5b (`keel-daemons` / `keel-extras`, D-053):** Add `paseo` (via pinned
-  `github:getpaseo/paseo` Nix flake input and user service), `maple-agent`
-  (Minisign-verified AppRun bundle and user service), opt-in Anytype, and
-  opt-in Virtual Desktop and CUA Driver.
+- **Step 5b — `keel-daemons` (built, pending its post-merge live trial):**
+  `paseo` (via pinned `github:getpaseo/paseo` Nix flake input and user service),
+  `maple-agent` (Minisign-verified stable-feed install and user service),
+  opt-in Anytype, and `capstan_backends` in `keel.yaml` writing Capstan's
+  `backends.yaml` (D-072–D-081).
+- **`keel-extras` (next):** Opt-in Virtual Desktop and CUA Driver (D-053).
+  Pre-cloning repositories onto a node is later work (D-072).
 - **Step 6 (Proxmox, adopt, and cleanup, D-059):** Add the Proxmox OpenTofu
   module and adopt flow for existing machines, then retire the nine old prose
   node skills, `node-contract.md`, and `SETUP.md`.
@@ -500,9 +508,9 @@ None block the next feature. These remain:
 - **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
   fleet contract test match HCL with regular expressions. Harmless refactors can break them.
   Revisit if they start getting in the way.
-- **Paseo, Maple, Anytype, Virtual Desktop/CUA, and Kache S3 details:**
-  Install paths, user service setup, and instance-profile support. Blocks step 5b
-  (`keel-daemons` / `keel-extras`, D-053).
+- **Virtual Desktop/CUA and Kache S3 details:** User service setup and
+  instance-profile support. Blocks `keel-extras` (D-053) and the Kache S3
+  work.
 - **Proxmox provider & macOS adopt:** Provider choice and non-Fedora adoption.
   Blocks the Proxmox/adopt feature.
 

@@ -18,6 +18,9 @@ verify_node_failed=false
 verify_probe_had_result=false
 verify_root_keys=""
 verify_agent_keys=""
+# The Maple feed URL matches roles/maple/defaults/main.yaml. The probe's
+# check is informational, so it is a plain fetch without a signature check.
+verify_maple_feed_url="https://updates.maple.ai/agent/stable/linux/latest.json"
 
 # POSIX single-quote a value for SSH's remote command string, which the remote
 # login shell splits on whitespace.
@@ -412,7 +415,9 @@ verify_run_exec_probe() {
 	local address="$1" exec_user="$2"
 	local enable_podman="$3" enable_kache="$4" git_name="$5" git_email="$6"
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
-	local enable_agy="${10}" enable_pull_timer="${11}"
+	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
+	local enable_paseo="${13}" enable_anytype="${14}"
+	local capstan_backends="${15}" node_name="${16}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -426,6 +431,12 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$enable_codex")"
 	remote_cmd+=" $(verify_shell_quote "$enable_agy")"
 	remote_cmd+=" $(verify_shell_quote "$enable_pull_timer")"
+	remote_cmd+=" $(verify_shell_quote "$enable_maple")"
+	remote_cmd+=" $(verify_shell_quote "$enable_paseo")"
+	remote_cmd+=" $(verify_shell_quote "$enable_anytype")"
+	remote_cmd+=" $(verify_shell_quote "$capstan_backends")"
+	remote_cmd+=" $(verify_shell_quote "$verify_maple_feed_url")"
+	remote_cmd+=" $(verify_shell_quote "$node_name")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -442,6 +453,12 @@ enable_claude="$6"
 enable_codex="$7"
 enable_agy="$8"
 enable_pull_timer="$9"
+enable_maple="${10}"
+enable_paseo="${11}"
+enable_anytype="${12}"
+capstan_backends="${13}"
+maple_feed_url="${14}"
+node_name="${15}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -679,7 +696,308 @@ if [[ "$enable_agy" == "true" ]]; then
 	emit TODO "Antigravity: ssh to node and run \`agy\` to complete interactive sign-in"
 fi
 
-# 6. agentfiles checkout, instruction links, node.md, and optional pull timer
+# 6. Maple Agent
+# True when <candidate> is a strictly newer release than <installed>; the
+# same compare lives in keel-install-maple-agent and its activation script.
+maple_version_newer() {
+	local candidate="$1" installed="$2"
+	local c_major c_minor c_patch i_major i_minor i_patch
+	[[ "$candidate" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+	c_major="${BASH_REMATCH[1]}" c_minor="${BASH_REMATCH[2]}" c_patch="${BASH_REMATCH[3]}"
+	[[ "$installed" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+	i_major="${BASH_REMATCH[1]}" i_minor="${BASH_REMATCH[2]}" i_patch="${BASH_REMATCH[3]}"
+	if ((c_major != i_major)); then
+		((c_major > i_major)) && return 0
+		return 1
+	fi
+	if ((c_minor != i_minor)); then
+		((c_minor > i_minor)) && return 0
+		return 1
+	fi
+	((c_patch > i_patch)) && return 0
+	return 1
+}
+
+verify_maple_remote() {
+	local status summary
+	local next_steps='ssh to node, run `maple-agent login`, then `maple-agent remote enable` and pair'
+
+	# Keep the raw status on the node. Error text and peer details may
+	# identify the account or its paired machines.
+	if ! status="$(maple-agent remote status </dev/null 2>/dev/null)"; then
+		emit TODO "Maple Agent: remote status unavailable; $next_steps"
+		return
+	fi
+
+	# One line: the paired-peer count when remote access is ready, or what
+	# is missing.
+	summary="$(jq -ers '
+		select(length == 1) | .[0] | objects |
+		if .enabled != true then "remote access not enabled"
+		elif .ready != true then "remote access not ready"
+		elif (.peers | type) != "array" then "paired peer status unavailable"
+		elif (.peers | length) == 0 then "no paired peers"
+		else (.peers | length | tostring) end
+	' <<<"$status" 2>/dev/null)" || summary="remote status unavailable"
+
+	if [[ "$summary" =~ ^[0-9]+$ ]]; then
+		emit DONE "Maple Agent: remote access ready, $summary paired"
+	else
+		emit TODO "Maple Agent: $summary; $next_steps"
+	fi
+}
+
+if [[ "$enable_pull_timer" == "true" || "$enable_maple" == "true" || "$enable_paseo" == "true" || "$enable_anytype" == "true" ]]; then
+	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
+fi
+
+if [[ "$enable_maple" == "true" ]]; then
+	maple_arch="$(uname -m)"
+	if [[ "$maple_arch" != "x86_64" ]]; then
+		emit NOTE "Maple Agent: no Linux build for $maple_arch"
+	else
+		maple_version=""
+		if command -v maple-agent >/dev/null 2>&1; then
+			if ! maple_version="$(maple-agent --version </dev/null 2>/dev/null)" ||
+				[[ -z "$maple_version" ]]; then
+				maple_receipt="$HOME/.local/share/maple-agent-installer/prod.json"
+				maple_bundle="$HOME/.local/maple-agent.app/bundle.json"
+				# Current receipts identify the install but carry no version;
+				# the app's bundle.json beside it does.
+				maple_version="$(jq -er '.version | strings | select(length > 0)' "$maple_receipt" 2>/dev/null ||
+					jq -er '.version | strings | select(length > 0)' "$maple_bundle" 2>/dev/null || true)"
+			fi
+		fi
+		if [[ -n "$maple_version" ]]; then
+			maple_version="${maple_version%%$'\n'*}"
+			emit OK "maple-agent: ${maple_version#maple-agent }"
+		else
+			emit FAIL "maple-agent: installed version unavailable"
+		fi
+
+		if systemctl --user is-active --quiet maple-agent.service 2>/dev/null; then
+			emit OK "maple-agent.service active"
+		else
+			emit FAIL "maple-agent.service not active"
+		fi
+
+		# An upgrade staged by `keel configure --upgrade maple` waits for the
+		# next start of the service.
+		maple_stage="$HOME/.local/share/keel/maple-staged"
+		if [[ -f "$maple_stage/staged-version" && -d "$maple_stage/maple-agent.app" ]]; then
+			maple_staged_version="$(<"$maple_stage/staged-version")"
+			emit NOTE "maple-agent: ${maple_staged_version} staged; restart maple-agent.service to apply"
+		fi
+
+		# A newer feed version is informational only: a plain fetch, no
+		# signature check, and a network failure is a note, never a failure.
+		# The fetch is bounded so a feed that never answers can't hang the
+		# probe.
+		if [[ -n "$maple_version" ]]; then
+			if maple_feed_json="$(curl --disable --fail --silent --show-error --max-time 10 -- "$maple_feed_url" 2>/dev/null)"; then
+				maple_feed_version="$(jq -ers '
+					select(length == 1) | .[0].manifest | strings |
+					fromjson? | .version? |
+					select(type == "string" and test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))
+				' <<<"$maple_feed_json" 2>/dev/null || true)"
+				if [[ -n "$maple_feed_version" ]] &&
+					maple_version_newer "$maple_feed_version" "${maple_version#maple-agent }"; then
+					emit NOTE "maple-agent: $maple_feed_version available; run \`keel configure --upgrade maple $node_name\`"
+				fi
+			else
+				emit NOTE "maple-agent: update feed unavailable"
+			fi
+		fi
+
+		verify_maple_remote
+	fi
+fi
+
+# 7. Paseo
+verify_paseo_providers() {
+	local config="$1"
+	local provider_name provider_cmd
+	local enabled_providers=() missing_providers=()
+
+	if ! jq -e '.agents.providers | type == "object"' "$config" >/dev/null 2>&1; then
+		emit FAIL "paseo providers: agents.providers missing in ~/.paseo/config.json; run \`keel configure\`"
+		return
+	fi
+
+	while IFS=$'\t' read -r provider_name provider_cmd; do
+		[[ -n "$provider_name" ]] || continue
+		enabled_providers+=("$provider_name")
+		if [[ -z "$provider_cmd" ]]; then
+			missing_providers+=("$provider_name (no command)")
+		elif [[ "$provider_cmd" == */* ]]; then
+			if [[ ! -f "$provider_cmd" || ! -x "$provider_cmd" ]]; then
+				missing_providers+=("$provider_name ($provider_cmd)")
+			fi
+		elif ! type -P "$provider_cmd" >/dev/null 2>&1; then
+			missing_providers+=("$provider_name ($provider_cmd)")
+		fi
+	done < <(
+		jq -r '
+			.agents.providers | to_entries[]
+			| select(((.value | type) != "object") or (.value.enabled != false))
+			| .key as $name
+			| (
+				if (.value | type) == "object"
+					and (.value.command | type) == "array"
+					and (.value.command | length) > 0
+					and (.value.command[0] | type) == "string" then
+					.value.command[0]
+				elif (.value | type) == "object" and $name == "antigravity" then
+					"agy"
+				else
+					""
+				end
+			) as $cmd
+			| "\($name)\t\($cmd)"
+		' "$config" 2>/dev/null
+	)
+
+	if ((${#missing_providers[@]} > 0)); then
+		emit FAIL "paseo providers: missing or not executable: $(join_by ', ' "${missing_providers[@]}")"
+	elif ((${#enabled_providers[@]} == 0)); then
+		emit OK "paseo providers: none"
+	else
+		emit OK "paseo providers: $(join_by ', ' "${enabled_providers[@]}")"
+	fi
+}
+
+if [[ "$enable_paseo" == "true" ]]; then
+	paseo_ver="$(paseo --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -n "$paseo_ver" ]]; then
+		emit OK "paseo: $paseo_ver"
+	else
+		emit FAIL "paseo: paseo --version failed"
+	fi
+
+	if systemctl --user is-active --quiet paseo.service 2>/dev/null; then
+		emit OK "paseo.service active"
+	else
+		emit FAIL "paseo.service not active"
+	fi
+
+	# The paseo role sets daemon.listen to the node's Tailscale IPv4 and this port.
+	paseo_port=6767
+	paseo_config="$HOME/.paseo/config.json"
+	paseo_ip="$(tailscale ip -4 </dev/null 2>/dev/null | head -n 1 || true)"
+	paseo_listen="$(jq -er '.daemon.listen | strings' "$paseo_config" 2>/dev/null || true)"
+	if [[ -z "$paseo_ip" ]]; then
+		emit FAIL "paseo: Tailscale IPv4 unavailable; cannot check daemon.listen"
+	elif [[ "$paseo_listen" == "$paseo_ip:$paseo_port" ]]; then
+		emit OK "paseo: listening on $paseo_listen"
+	else
+		emit FAIL "paseo: daemon.listen is not $paseo_ip:$paseo_port; run \`keel configure\`"
+	fi
+
+	verify_paseo_providers "$paseo_config"
+
+	paseo_relay="$(jq -r '
+		(try .daemon.relay.enabled catch null) as $enabled
+		| if $enabled == true then "on"
+		elif $enabled == false then "off"
+		else "unknown"
+		end
+	' "$paseo_config" 2>/dev/null || echo unknown)"
+	emit NOTE "paseo relay: $paseo_relay"
+
+	# jq -e reports presence through its exit status; the hash never leaves
+	# the node.
+	if jq -e '.daemon.auth.password | strings | length > 0' "$paseo_config" >/dev/null 2>&1; then
+		emit DONE "Paseo: password set"
+	else
+		emit TODO "Paseo: ssh to node and run \`paseo daemon set-password\`"
+	fi
+fi
+
+# 8. Anytype (opt-in)
+if [[ "$enable_anytype" == "true" ]]; then
+	anytype_ver="$(anytype --version </dev/null 2>/dev/null | head -n 1 || true)"
+	if [[ -n "$anytype_ver" ]]; then
+		emit OK "anytype: $anytype_ver"
+	else
+		emit FAIL "anytype: anytype --version failed"
+	fi
+
+	if systemctl --user is-active --quiet anytype.service 2>/dev/null; then
+		emit OK "anytype.service active"
+	else
+		emit FAIL "anytype.service not active"
+	fi
+
+	anytype_port=31012
+	if python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$anytype_port" </dev/null >/dev/null 2>&1; then
+		emit OK "anytype: listening on 127.0.0.1:$anytype_port"
+	else
+		emit FAIL "anytype: not listening on 127.0.0.1:$anytype_port"
+	fi
+
+	# Check file existence only; never read or print API keys from anytype.yaml.
+	if [[ -f "$HOME/.config/capstan/anytype.yaml" ]]; then
+		emit DONE "Anytype: ~/.config/capstan/anytype.yaml present"
+	else
+		emit TODO "Anytype: log in with the node's bot account, join the Space, and write ~/.config/capstan/anytype.yaml (see capstan/README.md)"
+	fi
+fi
+
+# 9. Capstan's backends.yaml (when keel.yaml sets capstan_backends)
+if [[ -n "$capstan_backends" ]]; then
+	backends_file="$HOME/.config/capstan/backends.yaml"
+	# The expected mapping arrives as JSON; the file is read the way
+	# capstan-ticket reads it, with python3 and PyYAML.
+	backends="$(python3 -c '
+import json, sys
+
+try:
+    import yaml
+except ImportError:
+    print("no-yaml")
+    sys.exit()
+try:
+    with open(sys.argv[1]) as handle:
+        config = yaml.safe_load(handle) or {}
+except OSError:
+    print("missing")
+    sys.exit()
+except yaml.YAMLError:
+    print("invalid")
+    sys.exit()
+repos = config.get("repos") if isinstance(config, dict) else None
+if not isinstance(repos, dict):
+    print("invalid")
+    sys.exit()
+if sorted(repos) != sorted(json.loads(sys.argv[2])):
+    print("differ")
+    sys.exit()
+print("match", len(repos))
+' "$backends_file" "$capstan_backends" </dev/null 2>/dev/null || true)"
+	if [[ "$backends" == "match "* ]]; then
+		backends_count="${backends#match }"
+		backends_noun="repositories"
+		[[ "$backends_count" == 1 ]] && backends_noun="repository"
+		emit OK "capstan backends.yaml: $backends_count $backends_noun"
+	else
+		case "$backends" in
+		missing)
+			backends_detail="~/.config/capstan/backends.yaml missing; run \`keel configure\`" ;;
+		differ)
+			backends_detail="repositories do not match keel.yaml; run \`keel configure\`" ;;
+		invalid)
+			backends_detail="not valid YAML or has no repos: mapping" ;;
+		no-yaml)
+			backends_detail="python3 has no PyYAML module" ;;
+		*)
+			backends_detail="unreadable" ;;
+		esac
+		emit FAIL "capstan backends.yaml: $backends_detail"
+	fi
+fi
+
+# 10. agentfiles checkout, instruction links, node.md, and optional pull timer
 af_errors=()
 checkout="$HOME/projects/github.com/w3irdrobot/agentfiles"
 if [[ ! -d "$checkout/.git" ]]; then
@@ -709,8 +1027,6 @@ if [[ ! -f "$HOME/.config/agent-config/node.md" ]]; then
 	af_errors+=("~/.config/agent-config/node.md missing")
 fi
 if [[ "$enable_pull_timer" == "true" ]]; then
-	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 	if ! systemctl --user is-enabled --quiet keel-agentfiles-sync.timer 2>/dev/null ||
 		! systemctl --user is-active --quiet keel-agentfiles-sync.timer 2>/dev/null; then
 		af_errors+=("keel-agentfiles-sync.timer not enabled and active")
@@ -753,7 +1069,8 @@ verify_print_checklist() {
 verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
-	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer
+	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
+	local enable_paseo enable_anytype capstan_backends
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -765,6 +1082,10 @@ verify_one_node() {
 	enable_codex="$(verify_hostvar "$hostvars_json" "$target" keel_enable_codex)"
 	enable_agy="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agy)"
 	enable_pull_timer="$(verify_hostvar "$hostvars_json" "$target" keel_enable_agentfiles_pull_timer)"
+	enable_maple="$(verify_hostvar "$hostvars_json" "$target" keel_enable_maple)"
+	enable_paseo="$(verify_hostvar "$hostvars_json" "$target" keel_enable_paseo)"
+	enable_anytype="$(verify_hostvar "$hostvars_json" "$target" keel_enable_anytype)"
+	capstan_backends="$(verify_hostvar "$hostvars_json" "$target" keel_capstan_backends)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -777,7 +1098,8 @@ verify_one_node() {
 	verify_run_exec_probe "$address" "$exec_user" \
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
-		"$enable_agy" "$enable_pull_timer"
+		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
+		"$enable_anytype" "$capstan_backends" "$target"
 	verify_print_checklist "$target"
 }
 

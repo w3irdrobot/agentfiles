@@ -260,7 +260,7 @@ class HelpTests(KeelTestCase):
                 self.assertIn("--ssh-cidr", result.stdout)
                 self.assertIn("--user", result.stdout)
                 self.assertIn("--bootstrap]", result.stdout)
-                self.assertIn("configure [--fleet <dir>] [--bootstrap]", result.stdout)
+                self.assertIn("configure [--fleet <dir>] [--bootstrap] [--upgrade maple]", result.stdout)
 
     def test_help_examples_follow_the_one_command_flow(self):
         result = self.keel("--help")
@@ -504,6 +504,17 @@ class TofuCommandTests(KeelTestCase):
                 self.assertEqual(self.calls("tofu"), [])
                 self.assertEqual(self.calls("ssh"), [])
                 self.assertEqual(self.calls("tailscale"), [])
+
+    def test_upgrade_is_rejected_outside_configure(self):
+        for command in ("init", "onboard", "plan", "apply", "destroy", "output", "verify"):
+            with self.subTest(command=command):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+
+                result = self.keel(command, "--upgrade", "maple")
+
+                self.assert_fails(result, f"keel {command} doesn't take --upgrade")
+                self.assertEqual(self.calls("tofu"), [])
+                self.assertEqual(self.calls("ssh"), [])
 
 
 @unittest.skipUnless(

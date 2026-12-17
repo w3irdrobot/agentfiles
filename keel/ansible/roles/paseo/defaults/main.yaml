@@ -1,0 +1,24 @@
+---
+# Fallbacks for the toggles fleet_config.py writes from keel.yaml; they match
+# its built-in defaults.
+keel_enable_paseo: true
+keel_enable_paseo_relay: false
+keel_enable_claude: true
+keel_enable_codex: true
+keel_enable_agy: true
+keel_enable_maple: true
+
+keel_paseo_port: 6767
+
+# Paseo's built-in providers. Any built-in Keel doesn't enable gets
+# {"enabled": false} so Paseo never offers an agent that isn't on the node
+# (D-077); adding a new Paseo built-in here is a one-line change.
+keel_paseo_builtin_providers:
+  - claude
+  - codex
+  - antigravity
+  - copilot
+  - opencode
+  - muse
+  - pi
+  - omp

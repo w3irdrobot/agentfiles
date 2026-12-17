@@ -1,12 +1,4 @@
 ---
-# Lingering starts the user's systemd manager at boot, so the timer runs
-# without anyone logged in.
-- name: Enable lingering for the execution user
-  ansible.builtin.command:
-    argv: [loginctl, enable-linger, "{{ keel_exec_user }}"]
-    creates: "/var/lib/systemd/linger/{{ keel_exec_user }}"
-  register: keel_agentfiles_linger
-
 - name: Create the pull timer's directories
   ansible.builtin.file:
     path: "{{ item }}"
@@ -68,6 +60,5 @@
   environment: "{{ keel_exec_user_systemd_env }}"
   when: >-
     not (ansible_check_mode
-         and (keel_agentfiles_linger is changed
-              or keel_agentfiles_units is changed
+         and (keel_agentfiles_units is changed
               or not keel_agentfiles_user_bus.stat.exists))

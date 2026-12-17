@@ -1,0 +1,127 @@
+#!/usr/bin/env -S python3 -I
+"""Set the Paseo config keys Keel owns and leave every other key alone.
+
+    keel-paseo-config <config.json> --set daemon.listen='"100.64.0.1:6767"'
+
+Each --set takes a dotted key path and a JSON value. The file also holds the
+daemon password hash and Paseo's own state, so it is edited in place rather
+than templated. A changed file is replaced atomically with mode 0600. Prints
+CHANGED or UNCHANGED, and never prints a value from the file or the command
+line.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+CONFIG_MODE = 0o600
+
+
+class ConfigError(Exception):
+    pass
+
+
+def parse_assignment(text):
+    """A --set argument as (key path, value)."""
+    key, separator, raw_value = text.partition("=")
+    path = key.split(".")
+    if not separator or not all(path):
+        raise argparse.ArgumentTypeError("expected key.path=<json>")
+    try:
+        value = json.loads(raw_value)
+    except json.JSONDecodeError:
+        raise argparse.ArgumentTypeError(f"value for {key} is not valid JSON") from None
+    return path, value
+
+
+def read_config(config_path):
+    try:
+        text = config_path.read_text()
+    except FileNotFoundError:
+        return {}
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError:
+        raise ConfigError(f"{config_path} is not valid JSON") from None
+    if not isinstance(config, dict):
+        raise ConfigError(f"{config_path} does not hold a JSON object")
+    return config
+
+
+def set_key(config, path, value):
+    """Set config[path...] to value, creating objects on the way. Returns
+    whether the stored value changed."""
+    parent = config
+    for depth, name in enumerate(path[:-1], start=1):
+        child = parent.setdefault(name, {})
+        if not isinstance(child, dict):
+            dotted = ".".join(path[:depth])
+            raise ConfigError(f"{dotted} is not a JSON object")
+        parent = child
+
+    name = path[-1]
+    missing = object()
+    current = parent.get(name, missing)
+    # Compare sorted JSON encodings so key order doesn't trigger a rewrite,
+    # while type changes (true vs 1, 1 vs 1.0) still count as different.
+    unchanged = (
+        current is not missing
+        and json.dumps(current, sort_keys=True) == json.dumps(value, sort_keys=True)
+    )
+    parent[name] = value
+    return not unchanged
+
+
+def write_config(config_path, config):
+    """Replace config_path in one rename, so Paseo never reads half a file."""
+    text = json.dumps(config, indent=2) + "\n"
+    descriptor, temp_name = tempfile.mkstemp(
+        dir=config_path.parent, prefix=f".{config_path.name}.")
+    try:
+        with os.fdopen(descriptor, "w") as temp:
+            os.fchmod(temp.fileno(), CONFIG_MODE)
+            temp.write(text)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.rename(temp_name, config_path)
+    except BaseException:
+        os.unlink(temp_name)
+        raise
+
+    directory = os.open(config_path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="keel-paseo-config")
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--set", dest="assignments", type=parse_assignment,
+                        action="append", required=True, metavar="KEY.PATH=JSON")
+    parser.add_argument("--check", action="store_true",
+                        help="report whether a run would change the file, without writing it")
+    args = parser.parse_args()
+
+    try:
+        config = read_config(args.config)
+        changes = [set_key(config, path, value) for path, value in args.assignments]
+    except ConfigError as error:
+        print(f"keel-paseo-config: {error}", file=sys.stderr)
+        return 1
+
+    if not any(changes):
+        print("UNCHANGED")
+        return 0
+    if not args.check:
+        write_config(args.config, config)
+    print("CHANGED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

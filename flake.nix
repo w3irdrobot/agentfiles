@@ -1,10 +1,16 @@
 {
   description = "Pinned tools for Capstan and Keel in agentfiles";
 
-  inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    paseo = {
+      url = "github:getpaseo/paseo";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
 
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, paseo, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -88,6 +94,7 @@
           paths = [
             pkgs.opentofu
             pkgs.jq
+            pkgs.minisign
             pkgs.age
             pkgs.age-plugin-yubikey
             pkgs.bws
@@ -109,6 +116,7 @@
             pkgs.shellcheck
             pkgs.shfmt
             pkgs.jq
+            pkgs.minisign
           ];
         };
     in
@@ -120,6 +128,7 @@
         keel-kache = pkgs.kache;
         keel-claude-code = pkgs.claude-code;
         keel-codex = pkgs.codex;
+        keel-paseo = paseo.packages.${pkgs.stdenv.hostPlatform.system}.paseo;
         default = capstanTools pkgs;
       });
 

@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Apply a staged Maple Agent upgrade before maple-agent.service starts.
+#
+# keel-install-maple-agent --upgrade builds a new maple-agent.app under
+# ~/.local/share/keel/maple-staged/ and writes the staged-version marker last,
+# so a stage is complete only when both exist. This script runs as the unit's
+# ExecStartPre. It first recovers an interrupted swap: when the app is
+# missing and a previous app survives, the previous app is restored before
+# anything else, and any .incoming and the stage are left for a later start
+# or --upgrade to retry. With no complete stage it does nothing, a stage
+# that isn't newer than the installed version is removed, and a complete
+# stage is swapped in while a single previous app is kept for a manual
+# rollback. An installed version that can't be read swaps nothing and only
+# notes it, since a possibly working app must not be kept from starting; the
+# stage waits for a later start. The current app is left in place whenever
+# the swap cannot complete, so the service can always start.
+set -euo pipefail
+
+die() {
+	echo "keel-activate-maple-agent: $*" >&2
+	exit 1
+}
+
+note() {
+	echo "keel-activate-maple-agent: $*" >&2
+}
+
+app="$HOME/.local/maple-agent.app"
+previous="$HOME/.local/maple-agent.app.previous"
+incoming="$HOME/.local/maple-agent.app.incoming"
+staged_root="$HOME/.local/share/keel/maple-staged"
+staged_app="$staged_root/maple-agent.app"
+marker="$staged_root/staged-version"
+receipt="$HOME/.local/share/maple-agent-installer/prod.json"
+
+# True when <candidate> is a strictly newer release than <installed>; the same
+# compare lives in keel-install-maple-agent and keel verify's probe.
+version_newer() {
+	local candidate="$1" installed="$2"
+	local c_major c_minor c_patch i_major i_minor i_patch
+	[[ "$candidate" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+	c_major="${BASH_REMATCH[1]}" c_minor="${BASH_REMATCH[2]}" c_patch="${BASH_REMATCH[3]}"
+	[[ "$installed" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+) ]] || return 1
+	i_major="${BASH_REMATCH[1]}" i_minor="${BASH_REMATCH[2]}" i_patch="${BASH_REMATCH[3]}"
+	if ((c_major != i_major)); then
+		((c_major > i_major)) && return 0
+		return 1
+	fi
+	if ((c_minor != i_minor)); then
+		((c_minor > i_minor)) && return 0
+		return 1
+	fi
+	((c_patch > i_patch)) && return 0
+	return 1
+}
+
+# The installed version, from Maple's receipt when it records one or from the
+# app's bundle descriptor beside it; current receipts carry no version.
+installed_version() {
+	jq -er '.version | strings | select(length > 0)' "$receipt" 2>/dev/null ||
+		jq -er '.version | strings | select(length > 0)' "$app/bundle.json" 2>/dev/null ||
+		return 1
+}
+
+# A crash between the two renames of a swap leaves no app in place; restore
+# the previous app before anything else so the service has something to
+# start. Any .incoming and the stage are left for a later start or --upgrade
+# to retry.
+if [[ ! -d "$app" && -d "$previous" ]]; then
+	mv "$previous" "$app" ||
+		die "couldn't restore the previous Maple Agent app from $previous"
+	note "restored the previous Maple Agent app after an interrupted swap"
+fi
+
+[[ -f "$marker" && -d "$staged_app" ]] || exit 0
+
+staged_version="$(<"$marker")"
+if [[ ! "$staged_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+	rm -rf -- "$staged_root"
+	note "removed a stage with an unreadable version marker"
+	exit 0
+fi
+
+[[ -d "$app" ]] || die "the installed Maple Agent app is missing at $app"
+if ! current_version="$(installed_version)"; then
+	# The app may still work with a descriptor that can't be read; keep the
+	# stage for a later start instead of blocking this one.
+	note "couldn't read the installed Maple Agent version; left the stage for a later start"
+	exit 0
+fi
+
+if ! version_newer "$staged_version" "$current_version"; then
+	rm -rf -- "$staged_root"
+	note "staged Maple Agent $staged_version is not newer than $current_version; removed the stage"
+	exit 0
+fi
+
+# Bring the staged app beside its destination first: this is the only step
+# that can fail halfway, and it runs while the current app is still in place.
+rm -rf -- "$incoming"
+if ! mv "$staged_app" "$incoming"; then
+	note "couldn't move the staged app into place; the current app is unchanged"
+	exit 0
+fi
+
+rm -rf -- "$previous"
+if ! mv "$app" "$previous"; then
+	mv "$incoming" "$staged_app"
+	note "couldn't move the current app aside; the current app is unchanged"
+	exit 0
+fi
+if ! mv "$incoming" "$app"; then
+	# Put the current app back and keep the stage complete for the next start.
+	mv "$previous" "$app"
+	mv "$incoming" "$staged_app"
+	note "couldn't activate Maple Agent $staged_version; the current app is unchanged"
+	exit 0
+fi
+
+# Maple's first-install receipt records no version today; when a receipt does
+# (older installs), keep it pointing at the active app.
+if [[ -f "$receipt" ]] && jq -er 'has("version")' "$receipt" >/dev/null 2>&1; then
+	updated="${receipt}.tmp"
+	jq --arg version "$staged_version" '.version = $version' "$receipt" >"$updated"
+	chmod 600 "$updated"
+	mv "$updated" "$receipt"
+fi
+
+rm -rf -- "$staged_root"
+echo "activated Maple Agent $staged_version (previous: $current_version)"

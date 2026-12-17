@@ -1,0 +1,121 @@
+---
+- name: Report unsupported Maple Agent architecture
+  ansible.builtin.debug:
+    msg: "Maple Agent has no Linux build for {{ ansible_facts['architecture'] }}."
+  when: ansible_facts['architecture'] != 'x86_64'
+
+- name: Install Maple Agent and its user service
+  when: ansible_facts['architecture'] == 'x86_64'
+  block:
+    - name: Ensure /usr/local/libexec exists
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the keel-install-maple-agent helper
+      ansible.builtin.copy:
+        src: keel-install-maple-agent
+        dest: "{{ keel_maple_installer }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the keel-activate-maple-agent script
+      ansible.builtin.copy:
+        src: keel-activate-maple-agent
+        dest: "{{ keel_maple_activator }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install Maple Agent from the signed stable feed
+      ansible.builtin.command:
+        argv: >-
+          {{ [keel_maple_installer, '--feed-url', keel_maple_feed_url,
+              '--origin', keel_maple_origin, '--minisign', keel_maple_node_tools_bin ~ '/minisign']
+             + (['--public-key'] | product(keel_maple_public_keys) | flatten)
+             + (['--upgrade'] if keel_maple_upgrade else []) }}
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment:
+        HOME: "{{ keel_exec_home }}"
+        PATH: "{{ keel_maple_node_tools_bin }}:{{ ansible_facts['env']['PATH'] }}"
+      register: keel_maple_install
+      changed_when: keel_maple_install.stdout == "CHANGED"
+      when: not ansible_check_mode
+
+    - name: Check for the Maple Agent receipt
+      ansible.builtin.stat:
+        path: "{{ keel_exec_home }}/.local/share/maple-agent-installer/prod.json"
+      register: keel_maple_receipt
+      when: ansible_check_mode
+
+    - name: Report that a real run would install Maple Agent
+      ansible.builtin.debug:
+        msg: "A real run downloads, verifies, and installs Maple Agent from the stable feed."
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - not keel_maple_receipt.stat.exists
+
+    - name: Create the Maple Agent user unit directory
+      ansible.builtin.file:
+        path: "{{ keel_maple_unit_dir }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Install maple-agent.service
+      ansible.builtin.template:
+        src: maple-agent.service.j2
+        dest: "{{ keel_maple_unit_dir }}/maple-agent.service"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_maple_unit
+
+    - name: Look up the execution user's UID
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ keel_exec_user }}"
+
+    - name: Wait for the execution user's systemd bus
+      ansible.builtin.wait_for:
+        path: "{{ keel_maple_bus }}"
+        timeout: 30
+      when: not ansible_check_mode
+
+    - name: Check for the execution user's systemd bus
+      ansible.builtin.stat:
+        path: "{{ keel_maple_bus }}"
+      register: keel_maple_user_bus
+      when: ansible_check_mode
+
+    - name: Manage the Maple Agent user service
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment: "{{ keel_maple_systemd_env }}"
+      when: >-
+        not (ansible_check_mode
+             and (keel_maple_unit is changed
+                  or not keel_maple_user_bus.stat.exists))
+      block:
+        - name: Enable maple-agent.service
+          ansible.builtin.systemd_service:
+            name: maple-agent.service
+            scope: user
+            enabled: true
+            daemon_reload: "{{ keel_maple_unit is changed }}"
+
+        # The host may exit on purpose until the operator logs in and pairs
+        # it; pairing stays a manual step.
+        - name: Start maple-agent.service
+          ansible.builtin.systemd_service:
+            name: maple-agent.service
+            scope: user
+            state: started
+          ignore_errors: true

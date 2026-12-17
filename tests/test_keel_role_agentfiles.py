@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -458,6 +459,16 @@ class TaskContractTest(unittest.TestCase):
         self.assertEqual(command["argv"][:2], ["git", "clone"])
         self.assertEqual(command["creates"], "{{ keel_agentfiles_dest }}")
 
+    def test_base_enables_lingering_independently_of_the_timer(self):
+        tasks = yaml.safe_load((ANSIBLE_DIR / "roles/base/tasks/main.yaml").read_text())
+        linger = task_named(tasks, "Enable lingering for the execution user")
+        command = linger["ansible.builtin.command"]
+        self.assertNotIn("when", linger)
+        self.assertEqual(command["argv"], ["loginctl", "enable-linger", "{{ keel_exec_user }}"])
+        self.assertEqual(command["creates"], "/var/lib/systemd/linger/{{ keel_exec_user }}")
+        timer_tasks = load_tasks("sync_timer.yaml")
+        self.assertFalse(any("loginctl" in str(task) for task in timer_tasks))
+
     def test_user_timer_tasks_reach_the_users_systemd_bus(self):
         enable = task_named(load_tasks("sync_timer.yaml"),
                             "Enable and start keel-agentfiles-sync.timer")
@@ -474,6 +485,131 @@ class TaskContractTest(unittest.TestCase):
             self.assertEqual(task["ansible.builtin.systemd_service"]["scope"], "user")
             self.assertEqual(task["become_user"], "{{ keel_exec_user }}")
             self.assertEqual(task["environment"], "{{ keel_exec_user_systemd_env }}")
+
+    def test_backends_tasks_gate_on_the_setting_and_own_the_file(self):
+        tasks = load_tasks("main.yaml")
+        directory = task_named(tasks, "Create ~/.config/capstan")
+        write = task_named(tasks, "Write Capstan's backends.yaml")
+        self.assertEqual(directory["ansible.builtin.file"], {
+            "path": "{{ keel_exec_home }}/.config/capstan",
+            "state": "directory",
+            "owner": "{{ keel_exec_user }}",
+            "group": "{{ keel_exec_user }}",
+            "mode": "0700",
+        })
+        copy_args = write["ansible.builtin.copy"]
+        self.assertEqual(
+            {key: copy_args[key] for key in ("dest", "owner", "group", "mode")},
+            {
+                "dest": "{{ keel_exec_home }}/.config/capstan/backends.yaml",
+                "owner": "{{ keel_exec_user }}",
+                "group": "{{ keel_exec_user }}",
+                "mode": "0644",
+            },
+        )
+        self.assertIn("to_nice_yaml", copy_args["content"])
+        for task in (directory, write):
+            self.assertEqual(task["when"], "keel_capstan_backends is defined")
+
+
+@needs_ansible
+class CapstanBackendsFileTest(unittest.TestCase):
+    """The role's backends.yaml tasks, run as the current user.
+
+    The tasks name the execution user as owner, which doesn't exist on the
+    test machine, so the run strips owner and group; the contract test in
+    TaskContractTest pins them.
+    """
+
+    KEEL_YAML = (
+        "defaults:\n"
+        "  capstan_backends:\n"
+        "    github.com/w3irdrobot/agentfiles:\n"
+        "      backend: anytype\n"
+        "      space: Personal\n"
+    )
+    EXPECTED_CONFIG = {
+        "repos": {
+            "github.com/w3irdrobot/agentfiles": {
+                "backend": "anytype",
+                "space": "Personal",
+            }
+        }
+    }
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name) / "home"
+        self.home.mkdir()
+        tasks = load_tasks("main.yaml")
+        self.tasks = []
+        for name in ("Create ~/.config/capstan", "Write Capstan's backends.yaml"):
+            task = dict(task_named(tasks, name))
+            module = next(key for key in task if key.startswith("ansible.builtin."))
+            task[module].pop("owner", None)
+            task[module].pop("group", None)
+            self.tasks.append(task)
+
+    def run_tasks(self, keel_yaml=None):
+        extra_vars = fleet_hostvars(keel_yaml)
+        extra_vars.update(keel_exec_home=str(self.home))
+        result = run_playbook(local_play(self.tasks), extra_vars)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        return task_results(result)
+
+    def backends_file(self):
+        return self.home / ".config/capstan/backends.yaml"
+
+    def load_written_backends(self):
+        """Read the written file with the loader capstan-ticket uses, run
+        with HOME at the fake node home so it finds the file itself."""
+        script = (
+            "import json, sys\n"
+            "sys.path.insert(0, sys.argv[1])\n"
+            "import fleet\n"
+            "print(json.dumps(fleet.load_backends_config()))\n"
+        )
+        result = subprocess.run(
+            [sys.executable, "-c", script, str(ROOT / "capstan/lib")],
+            env=dict(os.environ, HOME=str(self.home)),
+            capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        return json.loads(result.stdout)
+
+    def test_writes_backends_yaml_capstan_ticket_reads_back(self):
+        results = self.run_tasks(self.KEEL_YAML)
+
+        self.assertTrue(results["Write Capstan's backends.yaml"]["changed"])
+        self.assertEqual(self.load_written_backends(), self.EXPECTED_CONFIG)
+        capstan_dir = self.home / ".config/capstan"
+        self.assertEqual(stat.S_IMODE(capstan_dir.stat().st_mode), 0o700)
+        self.assertEqual(stat.S_IMODE(self.backends_file().stat().st_mode), 0o644)
+
+    def test_rerun_reports_no_change(self):
+        self.run_tasks(self.KEEL_YAML)
+
+        results = self.run_tasks(self.KEEL_YAML)
+
+        self.assertFalse(results["Create ~/.config/capstan"]["changed"])
+        self.assertFalse(results["Write Capstan's backends.yaml"]["changed"])
+
+    def test_leaves_an_existing_file_alone_when_the_setting_is_absent(self):
+        backends = self.backends_file()
+        backends.parent.mkdir(parents=True)
+        backends.write_text(
+            "repos:\n"
+            "  github.com/w3irdrobot/agentfiles:\n"
+            "    backend: repo-files\n"
+        )
+        before = backends.read_bytes()
+
+        results = self.run_tasks()
+
+        for name in ("Create ~/.config/capstan", "Write Capstan's backends.yaml"):
+            self.assertTrue(results[name]["skipped"])
+        self.assertEqual(backends.read_bytes(), before)
 
 
 @needs_ansible
@@ -535,29 +671,62 @@ class LinkTaskTest(unittest.TestCase):
 
 
 @needs_ansible
-class TimerAfterLingerTest(unittest.TestCase):
+class LingerTaskTest(unittest.TestCase):
+    def test_base_enables_lingering_even_with_the_pull_timer_off(self):
+        tasks = yaml.safe_load((ANSIBLE_DIR / "roles/base/tasks/main.yaml").read_text())
+        task = task_named(tasks, "Enable lingering for the execution user")
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            marker = scratch / EXEC_USER
+            loginctl = scratch / "loginctl"
+            loginctl.write_text(textwrap.dedent("""\
+                #!/bin/sh
+                [ "$1" = enable-linger ] && touch "$LINGER_DIR/$2"
+                """))
+            loginctl.chmod(0o755)
+            command = task["ansible.builtin.command"]
+            command["creates"] = command["creates"].replace("/var/lib/systemd/linger", tmp)
+            task["environment"] = {
+                "PATH": f"{tmp}:{os.environ['PATH']}",
+                "LINGER_DIR": tmp,
+            }
+            play = local_play([task])
+            extra = fleet_hostvars("defaults:\n  agentfiles_pull_timer: false\n")
+
+            result = run_playbook(play, extra)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertTrue(task_results(result)[task["name"]]["changed"])
+            self.assertTrue(marker.exists())
+
+            result = run_playbook(play, extra)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(task_results(result)[task["name"]]["changed"])
+
+
+@needs_ansible
+class TimerWaitsForUserManagerTest(unittest.TestCase):
     """The timer task waits until the user manager and its units really exist.
 
-    The enable task keeps the `when` the role ships; the linger, unit, and bus
-    tasks are stubbed to report each scenario's outcome.
+    The enable task keeps the `when` the role ships. The unit and bus tasks
+    are stubbed to report each scenario's outcome.
     """
 
-    # (label, check mode, linger changed, units changed, bus exists, timer task runs)
+    # (label, check mode, units changed, bus exists, timer task runs)
     SCENARIOS = [
-        ("fresh node check run", True, True, True, False, False),
-        ("timer newly turned on, check run", True, False, True, True, False),
-        ("configured node check run", True, False, False, True, True),
-        ("fresh node real run", False, True, True, True, True),
+        ("fresh node check run", True, True, False, False),
+        ("timer newly turned on, check run", True, True, True, False),
+        ("missing bus, check run", True, False, False, False),
+        ("configured node check run", True, False, True, True),
+        ("fresh node real run", False, True, True, True),
     ]
 
-    def test_timer_start_waits_for_lingering_and_units(self):
+    def test_timer_start_waits_for_the_bus_and_units(self):
         enable = task_named(load_tasks("sync_timer.yaml"),
                             "Enable and start keel-agentfiles-sync.timer")
-        for label, check_mode, linger, units, bus, runs in self.SCENARIOS:
+        for label, check_mode, units, bus, runs in self.SCENARIOS:
             with self.subTest(label):
                 expected = "not (timer is skipped)" if runs else "timer is skipped"
                 tasks = [
-                    self.stub("keel_agentfiles_linger", changed=linger),
                     self.stub("keel_agentfiles_units", changed=units),
                     {"name": "Stub bus",
                      "ansible.builtin.set_fact": {

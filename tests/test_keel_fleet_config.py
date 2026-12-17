@@ -31,6 +31,10 @@ DEFAULT_HOSTVARS = {
     "keel_enable_claude": True,
     "keel_enable_codex": True,
     "keel_enable_agy": True,
+    "keel_enable_maple": True,
+    "keel_enable_paseo": True,
+    "keel_enable_paseo_relay": False,
+    "keel_enable_anytype": False,
     "keel_enable_capstan": True,
     "keel_enable_agentfiles_pull_timer": True,
     "keel_nix_max_jobs": 2,
@@ -119,9 +123,15 @@ class DefaultsTests(FleetConfigTestCase):
               git_signing: true
               kache: false
               nix_max_jobs: 8
+              paseo_relay: true
+              anytype: true
             nodes:
               builder-2:
                 agy: false
+                maple: false
+                paseo: false
+                paseo_relay: false
+                anytype: false
                 cargo_jobs: 2
         """))
 
@@ -132,11 +142,19 @@ class DefaultsTests(FleetConfigTestCase):
         self.assertFalse(first["keel_enable_kache"])
         self.assertEqual(first["keel_nix_max_jobs"], 8)
         self.assertTrue(first["keel_enable_agy"])
+        self.assertTrue(first["keel_enable_maple"])
+        self.assertTrue(first["keel_enable_paseo"])
+        self.assertTrue(first["keel_enable_paseo_relay"])
+        self.assertTrue(first["keel_enable_anytype"])
         self.assertEqual(first["keel_cargo_jobs"], 4)
 
         second = hostvars["builder-2"]
         self.assertEqual(second["keel_git_name"], "Alex")
         self.assertFalse(second["keel_enable_agy"])
+        self.assertFalse(second["keel_enable_maple"])
+        self.assertFalse(second["keel_enable_paseo"])
+        self.assertFalse(second["keel_enable_paseo_relay"])
+        self.assertFalse(second["keel_enable_anytype"])
         self.assertEqual(second["keel_cargo_jobs"], 2)
         self.assertFalse(second["keel_enable_kache"])
 
@@ -292,6 +310,133 @@ class ValidationTests(FleetConfigTestCase):
         )
 
         self.assert_invalid(result, "fleet directory not found")
+
+
+class CapstanBackendsTests(FleetConfigTestCase):
+    DESIGN_EXAMPLE = """
+        defaults:
+          capstan_backends:
+            github.com/w3irdrobot/agentfiles:
+              backend: anytype
+              space: Personal
+    """
+    DESIGN_EXAMPLE_MAPPING = {
+        "github.com/w3irdrobot/agentfiles": {
+            "backend": "anytype",
+            "space": "Personal",
+        }
+    }
+
+    def test_capstan_backends_is_absent_from_hostvars_by_default(self):
+        hostvars = self.assert_hostvars(self.run_config())
+
+        self.assertNotIn("keel_capstan_backends", hostvars["builder-1"])
+
+    def test_accepts_the_designs_example_into_every_nodes_hostvars(self):
+        hostvars = self.assert_hostvars(self.run_config(config=self.DESIGN_EXAMPLE))
+
+        for node_hostvars in hostvars.values():
+            self.assertEqual(
+                node_hostvars["keel_capstan_backends"], self.DESIGN_EXAMPLE_MAPPING
+            )
+
+    def test_a_node_level_value_replaces_the_default_whole(self):
+        hostvars = self.assert_hostvars(self.run_config(config="""
+            defaults:
+              capstan_backends:
+                github.com/w3irdrobot/agentfiles:
+                  backend: anytype
+                  space: Personal
+            nodes:
+              builder-2:
+                capstan_backends:
+                  github.com/w3irdrobot/other-repo:
+                    backend: anytype
+                    space: Work
+        """))
+
+        self.assertEqual(
+            hostvars["builder-1"]["keel_capstan_backends"],
+            self.DESIGN_EXAMPLE_MAPPING,
+        )
+        self.assertEqual(
+            hostvars["builder-2"]["keel_capstan_backends"],
+            {"github.com/w3irdrobot/other-repo": {
+                "backend": "anytype", "space": "Work",
+            }},
+        )
+
+    def test_rejects_a_non_mapping_value_in_defaults_and_nodes(self):
+        for config in (
+            "defaults:\n  capstan_backends:\n    - backend: anytype\n",
+            "nodes:\n  builder-1:\n    capstan_backends:\n      - backend: anytype\n",
+        ):
+            with self.subTest(config=config.splitlines()[0]):
+                result = self.run_config(config=config)
+
+                self.assert_invalid(result, "capstan_backends must be a mapping")
+
+    def test_rejects_empty_and_non_string_repository_keys(self):
+        # The YAML key as written, and how the error names it.
+        cases = (
+            ('""', "''"),
+            ("7", "7"),
+        )
+        for key, shown in cases:
+            with self.subTest(key=shown):
+                result = self.run_config(config=f"""
+                    defaults:
+                      capstan_backends:
+                        {key}:
+                          backend: anytype
+                """)
+
+                self.assert_invalid(
+                    result, "capstan_backends keys must be non-empty strings: " + shown
+                )
+
+    def test_rejects_an_entry_without_a_backend(self):
+        for entry in ("space: Personal\n", "backend: \"\"\n"):
+            with self.subTest(entry=entry.split(":")[0]):
+                result = self.run_config(config=f"""
+                    defaults:
+                      capstan_backends:
+                        github.com/w3irdrobot/agentfiles:
+                          {entry}
+                """)
+
+                self.assert_invalid(
+                    result,
+                    "capstan_backends['github.com/w3irdrobot/agentfiles'] must "
+                    "have a non-empty string backend",
+                )
+
+    def test_rejects_an_entry_that_is_not_a_mapping(self):
+        result = self.run_config(config="""
+            defaults:
+              capstan_backends:
+                github.com/w3irdrobot/agentfiles: anytype
+        """)
+
+        self.assert_invalid(
+            result,
+            "capstan_backends['github.com/w3irdrobot/agentfiles'] must be a mapping",
+        )
+
+    def test_rejects_a_non_string_entry_value(self):
+        result = self.run_config(config="""
+            defaults:
+              capstan_backends:
+                github.com/w3irdrobot/agentfiles:
+                  backend: anytype
+                  space: 5
+        """)
+
+        self.assert_invalid(
+            result,
+            "capstan_backends['github.com/w3irdrobot/agentfiles'].space must "
+            "be a string",
+        )
 
 
 if __name__ == "__main__":
