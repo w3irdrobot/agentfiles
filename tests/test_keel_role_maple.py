@@ -396,7 +396,7 @@ class UpgradeMapleTest(SignedReleaseFixture):
         self.bundle.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
 
 
-@unittest.skipUnless(JQ, "jq required via KEEL_TOOLS or PATH")
+@needs_signing_tools
 class ActivateMapleTest(SignedReleaseFixture):
     """The ExecStartPre swap, in a scratch HOME."""
 
