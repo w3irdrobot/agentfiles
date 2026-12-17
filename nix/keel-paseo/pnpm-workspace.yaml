@@ -1,0 +1,11 @@
+# pnpm 11+ replaced onlyBuiltDependencies with allowBuilds.
+# This list only matters for local installs, such as regenerating the
+# lockfile; the Nix build passes --ignore-scripts. node-pty and esbuild are
+# allowlisted because their install scripts fall back to building from source
+# when no matching prebuilt binary is available. msgpackr-extract's script only
+# rebuilds from source too, and its linux-x64/arm64 prebuilds cover us, so it
+# stays disabled.
+allowBuilds:
+  esbuild: true
+  node-pty: true
+  msgpackr-extract: false

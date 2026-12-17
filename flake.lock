@@ -16,30 +16,9 @@
         "type": "github"
       }
     },
-    "paseo": {
-      "inputs": {
-        "nixpkgs": [
-          "nixpkgs"
-        ]
-      },
-      "locked": {
-        "lastModified": 1797448390,
-        "narHash": "sha256-fzBuU5GKpCYn+6Gv/rCNHn52Lr5My+YwL+w4nsnNfCc=",
-        "owner": "getpaseo",
-        "repo": "paseo",
-        "rev": "0b53c93fff251358aa68c46d29aaf47c07585372",
-        "type": "github"
-      },
-      "original": {
-        "owner": "getpaseo",
-        "repo": "paseo",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs",
-        "paseo": "paseo"
+        "nixpkgs": "nixpkgs"
       }
     }
   },

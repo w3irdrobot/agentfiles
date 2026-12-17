@@ -6,10 +6,12 @@ rest run the rendered shell helper in a clean bash, run the build helper
 against a stub nix, and inspect the role's task structure.
 """
 
+import getpass
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import textwrap
@@ -356,6 +358,8 @@ class DirectoryOwnershipTest(unittest.TestCase):
         "/home/{{ keel_exec_user }}/.local/state",
         "/home/{{ keel_exec_user }}/.local/state/keel",
         "/home/{{ keel_exec_user }}/.local/state/keel/flake",
+        "/home/{{ keel_exec_user }}/.local/state/keel/flake/nix",
+        "/home/{{ keel_exec_user }}/.local/state/keel/flake/nix/keel-paseo",
     ]
 
     def directory_tasks(self):
@@ -386,6 +390,57 @@ class DirectoryOwnershipTest(unittest.TestCase):
         self.assertEqual(len(tasks), 1, "~/.bashrc.d is not managed")
         self.assertEqual(tasks[0].get("owner"), self.EXEC_USER)
         self.assertEqual(tasks[0].get("group"), self.EXEC_USER)
+
+
+def flake_path_references():
+    """Repo paths flake.nix builds from, such as nix/keel-paseo."""
+    text = (ROOT / "flake.nix").read_text()
+    return sorted(set(re.findall(r"\./((?:[\w.-]+/)*[\w.-]+)", text)))
+
+
+class FlakeContentSyncTest(unittest.TestCase):
+    """The synced flake carries everything flake.nix builds, so
+    keel-nix-build-link works against the state flake on a real node."""
+
+    def task(self, name):
+        tasks = load_role_yaml("tasks/main.yaml")
+        return next(t for t in tasks if t.get("name") == name)
+
+    def test_every_path_flake_nix_references_is_synced(self):
+        role_tasks = (ROLE_DIR / "tasks" / "main.yaml").read_text()
+        for ref in flake_path_references():
+            self.assertIn(
+                ref, role_tasks,
+                f"flake.nix builds ./{ref} but the nix role does not sync it")
+
+    def test_the_file_list_is_the_tracked_package_files(self):
+        tracked = subprocess.run(
+            ["git", "ls-files", "nix/keel-paseo"], cwd=ROOT, check=True,
+            capture_output=True, text=True).stdout.split()
+        self.assertEqual(
+            sorted(load_role_yaml("vars/main.yaml")["keel_flake_paseo_files"]),
+            sorted(Path(path).name for path in tracked))
+
+    def test_the_paseo_package_is_copied_with_exec_user_ownership(self):
+        copy = self.task("Sync the Paseo package the flake builds")
+        module = copy["ansible.builtin.copy"]
+        self.assertEqual(copy["loop"], "{{ keel_flake_paseo_files }}")
+        self.assertEqual(
+            module["src"],
+            "{{ keel_agentfiles_root }}/nix/keel-paseo/{{ item }}")
+        self.assertEqual(
+            module["dest"],
+            "/home/{{ keel_exec_user }}/.local/state/keel/flake/nix/"
+            "keel-paseo/{{ item }}")
+        self.assertEqual(module["owner"], "{{ keel_exec_user }}")
+        self.assertEqual(module["group"], "{{ keel_exec_user }}")
+        self.assertEqual(module["mode"], "0644")
+
+    def test_the_listing_sees_directories_and_hidden_entries(self):
+        listing = self.task("List the synced Paseo package directory")
+        module = listing["ansible.builtin.find"]
+        self.assertEqual(module["file_type"], "any")
+        self.assertIs(module["hidden"], True)
 
 
 SOCKET_FCONTEXT_PATTERN = "/nix/var/nix/daemon-socket(/.*)?"
@@ -642,6 +697,161 @@ class SelinuxLabelingExecutionTest(unittest.TestCase):
             self.assertEqual(self.logged_calls(sandbox),
                              ["selinuxenabled", "semanage fcontext -l"])
             self.assertFalse(sandbox["fcontexts"].exists())
+
+
+def rewrite_home(value, home):
+    """Point a task structure's /home/<exec user> paths at the test home."""
+    if isinstance(value, str):
+        return value.replace("/home/{{ keel_exec_user }}", str(home))
+    if isinstance(value, list):
+        return [rewrite_home(item, home) for item in value]
+    if isinstance(value, dict):
+        return {key: rewrite_home(item, home) for key, item in value.items()}
+    return value
+
+
+@unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
+                     "ansible-playbook not available via KEEL_TOOLS or PATH")
+class FlakeSyncExecutionTest(unittest.TestCase):
+    """Run the role's real chain, copy, and prune tasks against a temporary
+    home, from a scratch checkout holding this repo's flake and package
+    files, so the synced flake is exercised exactly as a node receives it.
+
+    The tasks hardcode /home/<exec user> paths, so the play rewrites them to
+    the temporary home; the rest of the role stays out because it targets
+    root-owned paths a test run has no business touching.
+    """
+
+    SYNC_TASKS = (
+        "Ensure the exec user's state chain exists",
+        "Sync flake.nix and flake.lock for the Nix tool roles",
+        "Sync the Paseo package the flake builds",
+        "List the synced Paseo package directory",
+        "Remove synced Paseo package entries outside the file list",
+    )
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name) / "home"
+        self.flake_dir = self.home / ".local" / "state" / "keel" / "flake"
+        self.package_dir = self.flake_dir / "nix" / "keel-paseo"
+        self.package_files = load_role_yaml(
+            "vars/main.yaml")["keel_flake_paseo_files"]
+
+        # A scratch checkout, so a test can leave a pnpm install's output in
+        # it without touching the repo.
+        self.checkout = Path(temp.name) / "agentfiles"
+        (self.checkout / "nix" / "keel-paseo").mkdir(parents=True)
+        for name in ("flake.nix", "flake.lock"):
+            shutil.copyfile(ROOT / name, self.checkout / name)
+        for name in self.package_files:
+            shutil.copyfile(ROOT / "nix" / "keel-paseo" / name,
+                            self.checkout / "nix" / "keel-paseo" / name)
+
+    def sync_tasks(self):
+        """The sync tasks with their /home/<exec user> paths in the test home."""
+        tasks = [task for task in load_role_yaml("tasks/main.yaml")
+                 if task.get("name") in self.SYNC_TASKS]
+        self.assertEqual([task["name"] for task in tasks],
+                         list(self.SYNC_TASKS),
+                         "the role's sync tasks changed")
+        return rewrite_home(tasks, self.home)
+
+    def run_sync(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            playbook = Path(tmp) / "flake-sync.yaml"
+            playbook.write_text(yaml.safe_dump([{
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "vars": {
+                    **load_role_yaml("vars/main.yaml"),
+                    "keel_exec_user": getpass.getuser(),
+                    "keel_agentfiles_root": str(self.checkout),
+                },
+                "tasks": self.sync_tasks(),
+            }]))
+            env = dict(os.environ,
+                       ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+            result = subprocess.run(
+                [str(REAL_ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local",
+                 str(playbook)],
+                cwd=ROOT, env=env, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0,
+                         msg=result.stdout + result.stderr)
+        return parse_recap_counts(result.stdout)
+
+    def assert_owned_by_the_current_user(self, path, mode):
+        info = os.stat(path)
+        self.assertEqual(info.st_uid, os.getuid(), path)
+        self.assertEqual(stat.S_IMODE(info.st_mode), mode, path)
+
+    def assert_synced_flake_matches_the_repo(self):
+        for name in ("flake.nix", "flake.lock"):
+            self.assertEqual((self.flake_dir / name).read_bytes(),
+                             (ROOT / name).read_bytes(), name)
+
+        synced_entries = {path.relative_to(self.package_dir).as_posix()
+                          for path in self.package_dir.rglob("*")}
+        self.assertEqual(synced_entries, set(self.package_files))
+        for name in self.package_files:
+            synced = self.package_dir / name
+            self.assertEqual(synced.read_bytes(),
+                             (ROOT / "nix" / "keel-paseo" / name).read_bytes(),
+                             name)
+            self.assert_owned_by_the_current_user(synced, 0o644)
+
+        # Every directory level of the state chain is exec-user owned, the
+        # way a node needs it for keel-nix-build-link.
+        chain = (
+            self.home / ".local",
+            self.home / ".local" / "state",
+            self.home / ".local" / "state" / "keel",
+            self.flake_dir,
+            self.flake_dir / "nix",
+            self.package_dir,
+        )
+        for directory in chain:
+            self.assert_owned_by_the_current_user(directory, 0o755)
+
+    def test_first_run_syncs_the_flake_and_the_package(self):
+        counts = self.run_sync()
+        self.assertGreater(counts["changed"], 0)
+        self.assert_synced_flake_matches_the_repo()
+
+    def test_rerun_changes_nothing(self):
+        self.run_sync()
+        counts = self.run_sync()
+        self.assertEqual(counts["changed"], 0,
+                         "the flake sync is not idempotent")
+
+    def write_pnpm_tree(self, package_dir):
+        """What `pnpm install` leaves in the package directory, hidden
+        entries included."""
+        modules = package_dir / "node_modules"
+        store = modules / ".pnpm" / "@getpaseo+cli@0.21.5" / "node_modules"
+        store.mkdir(parents=True)
+        (store / "index.js").write_text("generated")
+        (modules / ".modules.yaml").write_text("generated")
+        (modules / "@getpaseo").mkdir()
+        (modules / "@getpaseo" / "cli").symlink_to(store)
+        (package_dir / ".pnpm-debug.log").write_text("generated")
+
+    def test_a_pnpm_tree_in_the_checkout_is_not_synced(self):
+        self.write_pnpm_tree(self.checkout / "nix" / "keel-paseo")
+        self.run_sync()
+        self.assert_synced_flake_matches_the_repo()
+
+    def test_entries_outside_the_file_list_are_pruned(self):
+        self.run_sync()
+        # Left by an older sync that copied the whole directory, or by a file
+        # dropped from the list.
+        self.write_pnpm_tree(self.package_dir)
+        (self.package_dir / "removed-upstream.nix").write_text("stale")
+        counts = self.run_sync()
+        self.assertGreater(counts["changed"], 0)
+        self.assert_synced_flake_matches_the_repo()
 
 
 if __name__ == "__main__":

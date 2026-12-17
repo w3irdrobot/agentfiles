@@ -3,14 +3,10 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    paseo = {
-      url = "github:getpaseo/paseo";
-      inputs.nixpkgs.follows = "nixpkgs";
-    };
   };
 
   outputs =
-    { nixpkgs, paseo, ... }:
+    { nixpkgs, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -128,7 +124,7 @@
         keel-kache = pkgs.kache;
         keel-claude-code = pkgs.claude-code;
         keel-codex = pkgs.codex;
-        keel-paseo = paseo.packages.${pkgs.stdenv.hostPlatform.system}.paseo;
+        keel-paseo = pkgs.callPackage ./nix/keel-paseo { };
         default = capstanTools pkgs;
       });
 

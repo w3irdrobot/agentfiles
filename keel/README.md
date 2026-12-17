@@ -191,8 +191,10 @@ checkout.
 - **`nix`:** Installs Fedora's `nix` and `nix-daemon`, configures
   `/etc/nix/nix.conf` (flakes, sandbox, untrusted execution user, build/GC
   limits), adds `~/.local/bin` and `NIX_REMOTE=daemon` via
-  `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs
-  `flake.nix` + `flake.lock` into `~/.local/state/keel/flake/`, and installs
+  `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs the flake
+  (`flake.nix`, `flake.lock`, and the tracked files of the
+  `nix/keel-paseo/` package it builds, removing anything else in the synced
+  package directory) into `~/.local/state/keel/flake/`, and installs
   `/usr/local/libexec/keel-nix-build-link`.
 - **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
   `jq`, and `minisign`) into `~/.local/state/keel/node-tools` and links all
@@ -224,13 +226,17 @@ checkout.
   node, run `maple-agent login`, then `maple-agent remote enable` and pair.
   If the host exited before pairing, start it with
   `systemctl --user start maple-agent.service` after pairing.
-- **`paseo`:** Builds `keel-paseo` from the pinned `github:getpaseo/paseo`
-  flake input into `~/.local/state/keel/paseo`, links `~/.local/bin/paseo`,
-  and runs `paseo.service` for the execution user with the auto-updater off
-  (D-075). `/usr/local/libexec/keel-paseo-config` edits `~/.paseo/config.json`
-  in place (mode `0600`), setting `daemon.listen` to the node's
-  `tailscale ip -4` address on port 6767, `daemon.relay.enabled` to
-  `paseo_relay` (default `false`; set `true` on nodes you want to reach from
+- **`paseo`:** Installs `keel-paseo`, the pinned `@getpaseo/cli` npm release
+  (currently 0.21.5) with its dependencies locked by `pnpm` in
+  `nix/keel-paseo/`, into `~/.local/state/keel/paseo`, and links
+  `~/.local/bin/paseo` (D-085). The npm package is prebuilt, so no Paseo
+  TypeScript is compiled on the node: the Nix build installs dependencies with
+  `--ignore-scripts` and `node-pty` loads the prebuilt binary it ships.
+  `paseo.service` runs the daemon for the execution user with the auto-updater
+  off (D-075). `/usr/local/libexec/keel-paseo-config` edits
+  `~/.paseo/config.json` in place (mode `0600`), setting `daemon.listen` to
+  the node's `tailscale ip -4` address on port 6767, `daemon.relay.enabled`
+  to `paseo_relay` (default `false`; set `true` on nodes you want to reach from
   a phone on another tailnet), and replacing `agents.providers` with the
   node's enabled agents while leaving `daemon.auth.password` and all other
   keys alone (D-076, D-077); any change restarts the service. The provider map
@@ -364,14 +370,36 @@ keel configure --upgrade maple -- --limit personal-1,personal-2
 newer version and a `[note]` when an upgrade is staged and waiting for a
 restart. `--upgrade` accepts only `maple` for now.
 
-Everything else upgrades through its pins: Paseo, Claude Code, and Codex by
-bumping `flake.lock` in agentfiles (the `paseo`, `keel-claude-code`, and
-`keel-codex` inputs), agy and Anytype by bumping their pinned versions and
-digests in the role defaults. After a pin bump, run `keel configure` for
-every node, one node, or several with `-- --limit`, and the roles rebuild and
-relink (D-081). A Paseo pin bump rebuilds and relinks the binary, but the
-running daemon keeps the old version until `paseo.service` restarts (a reboot,
-or `systemctl --user restart paseo.service`).
+Everything else upgrades through its pins: Claude Code and Codex by
+bumping `flake.lock` in agentfiles (the `keel-claude-code` and
+`keel-codex` inputs), Paseo by bumping the npm pin (below), agy and Anytype by
+bumping their pinned versions and digests in the role defaults. After a pin
+bump, run `keel configure` for every node, one node, or several with
+`-- --limit`, and the roles rebuild and relink (D-081). A Paseo pin bump
+rebuilds and relinks the binary, but the running daemon keeps the old version
+until `paseo.service` restarts (a reboot, or `systemctl --user restart
+paseo.service`).
+
+#### Upgrading Paseo
+
+Paseo is pinned in `nix/keel-paseo/`, not in `flake.lock`. To bump it:
+
+1. Set the new version in `nix/keel-paseo/package.json` (`@getpaseo/cli`),
+   set the same version in `nix/keel-paseo/default.nix` (`version`), and
+   regenerate the lockfile with `pnpm install --lockfile-only` in that
+   directory. pnpm 11+ reads the dependency install-script allowlist
+   (`allowBuilds`) from `pnpm-workspace.yaml`.
+2. Verify the new release before bumping: `npm audit signatures` against a
+   scratch install of the new `@getpaseo/cli`
+   (`npm install --ignore-scripts @getpaseo/cli@<version>`), and check that
+   the `@getpaseo/*` packages carry SLSA provenance
+   (`npm view @getpaseo/cli@<version> dist.attestations`). Record the command
+   and result in the change that bumps the pin.
+3. Rebuild `nix build .#keel-paseo`; because the `pnpmDeps.hash` in
+   `nix/keel-paseo/default.nix` no longer matches, set `hash = ""` and take
+   the `got: sha256-...` from the error.
+4. Update the version mentioned in this README and run `keel configure` for
+   the nodes.
 
 ### Connect with `keel ssh`
 

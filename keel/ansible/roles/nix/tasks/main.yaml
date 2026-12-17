@@ -123,9 +123,10 @@
     mode: "0644"
 
 # The flake the Nix tool roles build from lives under the exec user's state
-# directory. Every level of that chain is listed: the file module sets
-# ownership on the path it is given, so a parent that already exists with
-# root ownership stays root-owned unless it is managed here too.
+# directory, and flake.nix builds ./nix/keel-paseo from inside it. Every
+# level of that chain is listed: the file module sets ownership on the path
+# it is given, so a parent that already exists with root ownership stays
+# root-owned unless it is managed here too.
 - name: Ensure the exec user's state chain exists
   ansible.builtin.file:
     path: "{{ item }}"
@@ -138,6 +139,8 @@
     - "/home/{{ keel_exec_user }}/.local/state"
     - "/home/{{ keel_exec_user }}/.local/state/keel"
     - "/home/{{ keel_exec_user }}/.local/state/keel/flake"
+    - "/home/{{ keel_exec_user }}/.local/state/keel/flake/nix"
+    - "/home/{{ keel_exec_user }}/.local/state/keel/flake/nix/keel-paseo"
 
 - name: Sync flake.nix and flake.lock for the Nix tool roles
   ansible.builtin.copy:
@@ -149,6 +152,39 @@
   loop:
     - flake.nix
     - flake.lock
+
+# flake.nix builds ./nix/keel-paseo, so the synced flake carries the
+# package's files too; without them every keel-nix-build-link call fails on
+# a real node.
+- name: Sync the Paseo package the flake builds
+  ansible.builtin.copy:
+    src: "{{ keel_agentfiles_root }}/nix/keel-paseo/{{ item }}"
+    dest: "/home/{{ keel_exec_user }}/.local/state/keel/flake/nix/keel-paseo/{{ item }}"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0644"
+  loop: "{{ keel_flake_paseo_files }}"
+
+# Copy never deletes, so anything else in the synced package directory (a
+# file dropped from the list, or a pnpm tree an older sync copied over) would
+# stay in the flake and its store snapshot. Listing the top level is enough:
+# each entry outside the list is removed with everything under it, hidden
+# entries included (pnpm leaves dotfiles such as .pnpm-debug.log).
+- name: List the synced Paseo package directory
+  ansible.builtin.find:
+    paths: "/home/{{ keel_exec_user }}/.local/state/keel/flake/nix/keel-paseo"
+    file_type: any
+    hidden: true
+  register: keel_flake_paseo_synced
+
+- name: Remove synced Paseo package entries outside the file list
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ keel_flake_paseo_synced.files }}"
+  loop_control:
+    label: "{{ item.path }}"
+  when: item.path | basename not in keel_flake_paseo_files
 
 - name: Ensure /usr/local/libexec exists
   ansible.builtin.file:
