@@ -21,6 +21,12 @@ together.
   ([Capstan tickets](tickets.md)).
 - `capstan-handoff` — start Hamster in this Paseo workspace, untracked by the
   caller; `--repo` names the target checkout when the session isn't in it.
+  `--base <branch>` stacks the feature on a branch on origin, such as another
+  feature's open `feat/<feature>`: tickets start there and the PR targets it.
+  Handoff saves it in Hamster's state as `base` in
+  `~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/feature.yaml` and
+  refuses a branch origin doesn't have. Without it, the feature branches from
+  and merges into origin's default branch.
 
 ## Running
 
@@ -198,7 +204,7 @@ is a small hook to start from.
 | `--repo` | the repo's `host/owner/name` |
 | `--feature`, `--ticket` | the feature name and the ticket or check ID |
 | `--branch` | `wip/<feature>/<ticket>`, which the command creates locally |
-| `--base` | the branch on origin it starts from |
+| `--base` | the branch on origin it starts from: `feat/<feature>` once it exists, before that the feature's base (`--base` at handoff, or the default branch) |
 | `--commit` | the commit on origin's `--base` that the branch must start at |
 | `--title` | a short name for the workspace |
 

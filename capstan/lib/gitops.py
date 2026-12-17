@@ -75,11 +75,22 @@ def default_branch(repo):
     return head.stdout.strip()
 
 
-def feature_base(repo, feature):
-    """The origin branch a ticket starts from: `feat/<feature>`, or the default branch.
+def missing_base(feature, base):
+    return GitError(f"origin has no {base} for {feature} to stack on")
 
-    Asks origin directly, so a single-branch clone or a stale fetch can't hide
-    the feature branch.
+
+def check_base(repo, feature, base):
+    """Refuse a stacked feature's base unless origin has it."""
+    if origin_tip(repo, base) is None:
+        raise missing_base(feature, base)
+
+
+def feature_base(repo, feature, stacked_on=None):
+    """The origin branch a ticket starts from: `feat/<feature>`, or the feature's base.
+
+    The base is `stacked_on` for a stacked feature and the default branch
+    otherwise. Asks origin directly, so a single-branch clone or a stale fetch
+    can't hide the feature branch.
     """
     feat = f"feat/{feature}"
     lookup = git(repo, "ls-remote", "--exit-code", "origin", f"refs/heads/{feat}", check=False)
@@ -88,6 +99,9 @@ def feature_base(repo, feature):
     # 2 means origin answered and has no such branch; anything else is a failed lookup.
     if lookup.returncode != 2:
         raise GitError(f"couldn't ask origin for {feat}: {lookup.stderr.strip()}")
+    if stacked_on is not None:
+        check_base(repo, feature, stacked_on)
+        return stacked_on
     symref = output(repo, "ls-remote", "--symref", "origin", "HEAD").splitlines()[0]
     if not symref.startswith("ref: refs/heads/"):
         raise GitError(f"can't tell origin's default branch from: {symref}")
@@ -97,8 +111,8 @@ def feature_base(repo, feature):
 DESLOP_SKIP_LIMIT = 35
 
 
-def check_deslop_skip(repo, feature, tip):
-    branch = feature_base(repo, feature)
+def check_deslop_skip(repo, feature, tip, stacked_on=None):
+    branch = feature_base(repo, feature, stacked_on)
     base = f"refs/remotes/origin/{branch}"
     git(repo, "fetch", "--quiet", "origin", f"+refs/heads/{branch}:{base}")
     start = output(repo, "merge-base", base, tip)
@@ -148,9 +162,11 @@ def check_approvals(wip, tip, qa_commit, deslop_commit):
 
 
 def merge_ticket(repo, feature, ticket_id, *, qa_commit, deslop_commit,
-                 preserve_commits=False, message=None):
+                 preserve_commits=False, message=None, stacked_on=None):
     """Land the approved tip of `wip/<feature>/<ticket_id>` on `feat/<feature>`.
 
+    A missing `feat/<feature>` starts from `stacked_on`, or from the default
+    branch for an unstacked feature.
     Returns `{"result": "merged", "commit": ..., "tip": ...}` or
     `{"result": "conflict", "paths": [...]}`; nothing is pushed on a conflict.
     """
@@ -162,7 +178,14 @@ def merge_ticket(repo, feature, ticket_id, *, qa_commit, deslop_commit,
         raise GitError(f"origin has no {wip}")
     tip = output(repo, "rev-parse", remote_wip)
     check_approvals(wip, tip, qa_commit, deslop_commit)
-    base = remote_feat if ref_exists(repo, remote_feat) else default_branch(repo)
+    if ref_exists(repo, remote_feat):
+        base = remote_feat
+    elif stacked_on is None:
+        base = default_branch(repo)
+    else:
+        base = f"refs/remotes/origin/{stacked_on}"
+        if not ref_exists(repo, base):
+            raise missing_base(feature, stacked_on)
     start = output(repo, "rev-parse", base)
 
     with scratch_worktree(repo, start) as checkout:

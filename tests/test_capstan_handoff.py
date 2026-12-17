@@ -16,6 +16,14 @@ import cli  # noqa: E402
 import gitops  # noqa: E402
 
 
+ISOLATED_GIT = {
+    "GIT_CONFIG_GLOBAL": os.devnull,
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_AUTHOR_NAME": "Test",
+    "GIT_AUTHOR_EMAIL": "test@example.invalid",
+    "GIT_COMMITTER_NAME": "Test",
+    "GIT_COMMITTER_EMAIL": "test@example.invalid",
+}
 REPO_FILES_CLOSE_OUT = "Retire the tickets in the repository at close-out."
 EXTERNAL_CLOSE_OUT = (
     "Close the feature through its ticket backend with `capstan-ticket close`."
@@ -35,9 +43,10 @@ class HandoffTests(unittest.TestCase):
         self.config = {}
         self.launches = []
         patches = (
-            mock.patch.dict(os.environ, {"PASEO_WORKSPACE_ID": "workspace-1"}),
+            mock.patch.dict(os.environ, {"PASEO_WORKSPACE_ID": "workspace-1", **ISOLATED_GIT}),
             mock.patch.object(cli.fleet, "paseo", self.launch),
             mock.patch.object(cli.fleet, "load_backends_config", return_value=self.config),
+            mock.patch.object(cli.fleet, "STATE_ROOT", self.folder / "state"),
         )
         for patch in patches:
             patch.start()
@@ -51,6 +60,39 @@ class HandoffTests(unittest.TestCase):
         with chdir(cwd), redirect_stdout(io.StringIO()):
             cli.handoff(["f", *options])
         return self.launches[-1]
+
+    def push_parent_feature(self):
+        """Give the repo a local origin, as KEY, holding feat/parent."""
+        origin = self.folder / "origin.git"
+        gitops.git(self.folder, "init", "--quiet", "--bare", str(origin))
+        gitops.git(self.repo, "remote", "add", "origin", f"https://{self.KEY}.git")
+        gitops.git(self.repo, "config", f"url.{origin}.insteadOf", f"https://{self.KEY}.git")
+        gitops.git(self.repo, "commit", "--quiet", "--allow-empty", "-m", "Parent feature")
+        gitops.git(self.repo, "push", "--quiet", "origin", "HEAD:refs/heads/feat/parent")
+
+    def test_base_is_saved_for_hamster_and_named_in_its_prompt(self):
+        self.push_parent_feature()
+
+        prompt = self.handoff(self.repo, "--docs", "docs/designs/f", "--base", "feat/parent")
+
+        self.assertEqual(cli.fleet.load_feature_state(self.KEY, "f"), {"base": "feat/parent"})
+        self.assertEqual(cli.stacked_on(self.KEY, "f"), "feat/parent")
+        self.assertIn("The feature stacks on `feat/parent`", prompt)
+
+    def test_a_base_missing_from_origin_stops_the_handoff(self):
+        self.push_parent_feature()
+
+        with self.assertRaisesRegex(gitops.GitError, "origin has no feat/gone for f to stack on"):
+            self.handoff(self.repo, "--docs", "docs/designs/f", "--base", "feat/gone")
+        self.assertEqual(self.launches, [])
+        self.assertFalse(cli.fleet.feature_state_path(self.KEY, "f").exists())
+
+    def test_without_a_base_nothing_is_saved_or_said(self):
+        prompt = self.handoff(self.repo, "--docs", "docs/designs/f")
+
+        self.assertFalse(cli.fleet.feature_state_path(self.KEY, "f").exists())
+        self.assertIsNone(cli.stacked_on(self.KEY, "f"))
+        self.assertNotIn("stacks on", prompt)
 
     def test_from_the_checkout_hamster_gets_the_repo_and_its_docs(self):
         prompt = self.handoff(self.repo)

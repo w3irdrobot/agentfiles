@@ -28,6 +28,12 @@ feature handed off with `--docs`. For an external backend there is no ticket
 directory; use `capstan-ticket … --feature <feature>` throughout. Either way
 `<state>` is `~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/`.
 
+`<base>` is the branch the feature starts from and merges into: the `base` in
+`<state>/feature.yaml` when the feature is stacked on another branch, such as
+another feature's open `feat/<parent>`, and origin's default branch,
+`<default>`, otherwise. `capstan-handoff --base` writes that file, and
+Capstan's commands read it.
+
 When your session's folder isn't that checkout, your prompt names the checkout.
 Then add `--repo <checkout>` to `capstan-plan`, `capstan-ticket`,
 `capstan-dispatch`, `capstan-gate`, `capstan-merge`, and `capstan-cleanup`, run
@@ -49,6 +55,7 @@ has one, so it shows in Paseo:
   failure, a failed final review
 - a live trial that tickets wait on, once the tickets it tries have merged
 - a feature branch that has grown past twice the plan's expected size
+- force-pushing a stacked feature rebased onto `<default>` after its base merged
 - opening the pull request, deploying, or anything else outside the fleet
 
 Everything else you decide, and write down in `<state>/hamster.md`. The user
@@ -56,7 +63,8 @@ can step in at any time; what they say beats this skill.
 
 ## Start or resume
 
-1. Read `<state>/hamster.md` and `<state>/tickets/*.yaml` if they exist, and
+1. Read `<state>/hamster.md`, `<state>/feature.yaml`, and
+   `<state>/tickets/*.yaml` if they exist, and
    run `capstan-status`. Use them to see which agents run, which gates passed,
    and what merged. If the record says retirement started, skip to Closing
    out and check the feature branch and any existing PR.
@@ -74,7 +82,10 @@ can step in at any time; what they say beats this skill.
    `capstan-sync`. `capstan-sync --pull --all-hosts` from this node does them all.
 4. On a fresh start, create the feature branch. Commit the design docs if the
    Architect didn't; on an external backend there is nothing to commit. Check
-   that `git log origin/<default>..HEAD` holds only the design commits, then push with
+   that `git log origin/<base>..HEAD` holds only the design commits. On a
+   stacked feature, also check that `origin/<base>` is an ancestor of `HEAD`;
+   if the design commits sit on `<default>` instead, rebase them onto
+   `origin/<base>`. Then push with
    `git push origin HEAD:refs/heads/feat/<feature>`. Workers branch from it and
    read their ticket there, so it must exist before the first dispatch.
 
@@ -141,7 +152,7 @@ reaches this one. Leave the workspace; `capstan-cleanup` removes it
 after the PR merges.
 
 After each merge, record the branch's size next to the plan's estimate:
-`git diff --shortstat origin/<default>...origin/feat/<feature>`, counting
+`git diff --shortstat origin/<base>...origin/feat/<feature>`, counting
 insertions plus deletions. Nobody else in the pipeline watches the total, and
 every QA round and fix ticket only adds to it. When it passes twice the
 expected size, let running workers finish but dispatch nothing new, and ask
@@ -228,9 +239,9 @@ Run feature checks while the tickets are still in place. Dispatch checks
 ticket statuses from the backend before it starts a worker; on `repo-files`
 those are your working-copy files, so keep them until close-out.
 
-If `origin/<default>` has moved, rebase `feat/<feature>` onto it and push
+If `origin/<base>` has moved, rebase `feat/<feature>` onto it and push
 before dispatching feature checks, so they run once. Rebasing onto a newer
-default branch voids earlier Cross-OS QA and final review results, however
+base voids earlier Cross-OS QA and final review results, however
 clean the rebase was — upstream can change signatures, drop dependencies, or
 add tests the feature now fails. After a later rebase, rerun Cross-OS QA as
 `qa-<os>-N` on the new tip. If final review already ran, rerun it as
@@ -265,6 +276,10 @@ the user, even if the PR is still waiting for review.
 5. Once every OS passes on the current tip,
    `capstan-dispatch <feature> final-review --role final-reviewer`.
    Dispatch keeps it off the families that implemented the most tickets.
+   On a stacked feature, pass `--notes` a file saying the feature starts from
+   `<base>`, so the reviewer reads `git diff origin/<base>...HEAD` instead of
+   the diff against the default branch, and keep that line in a later
+   review's notes.
 6. A `fail` goes to the user. For each failure, and each note worth their
    time, recommend one of three things with your reason: fix it, record it (an
    open question or an accepted decision in the design), or drop it. Show the
@@ -286,7 +301,7 @@ the user, even if the PR is still waiting for review.
 ## Closing out
 
 1. Once final review passes, or the user chose to ship after the second one,
-   run `git fetch origin`. Check that `origin/<default>` is an ancestor of
+   run `git fetch origin`. Check that `origin/<base>` is an ancestor of
    `origin/feat/<feature>`. If it isn't, keep the tickets active, rebase and
    rerun the checks under "Feature checks", then start close-out again from
    the new reviewed tip.
@@ -324,9 +339,22 @@ the user, even if the PR is still waiting for review.
      would duplicate the blocks. Then run `capstan-ticket close
      --feature <feature>` to mark the Feature closed.
 3. Show the user the review evidence and PR body draft and ask to open the PR.
-   Open it only on their yes, record its number in `<state>/hamster.md`, and
-   follow the shared PR assignment instructions.
-4. After the PR merges, or the user closes it unmerged, run
+   Open it only on their yes, against the base:
+   `gh pr create --base <base> --head feat/<feature>`. Record its number in
+   `<state>/hamster.md`, and follow the shared PR assignment instructions.
+4. A stacked PR waits on its base. Before opening it, and whenever you're
+   back on the feature, run `gh pr view <base> --json state,headRefOid`. Once
+   it says `MERGED`, move the feature onto `<default>` with a rebase, never a
+   merge commit: from your checkout at `origin/feat/<feature>`, run
+   `git rebase --onto origin/<default> <headRefOid>`, which replays only this
+   feature's commits even when the base was squash-merged. Bring a conflict to
+   the user. Otherwise show them `git log --oneline origin/<default>..HEAD` and
+   ask before force-pushing. On their yes, push with
+   `--force-with-lease=refs/heads/feat/<feature>:<old tip>`, retarget an open
+   PR with `gh pr edit <number> --base <default>`, change `base` in
+   `<state>/feature.yaml` to `<default>`, and record it all in
+   `<state>/hamster.md`.
+5. After the PR merges, or the user closes it unmerged, run
    `capstan-cleanup <feature> --pr <number>` and bring the user anything it
    kept. If the user drops the feature before it has a PR, delete the
    heartbeat and run `capstan-cleanup <feature> --abandon` instead.
@@ -335,7 +363,8 @@ On resume, use the saved close-out record and check for an existing PR. If
 it merged or closed, go straight to cleanup using the PR number from the
 record, or from `gh pr view feat/<feature>` if it wasn't recorded. If it is
 open, record its number if missing, finish any assignment step interrupted
-while opening it, then wait for the merge. For
+while opening it, run step 4's check on a stacked feature, then wait for the
+merge. For
 `repo-files`, if there is no PR and retirement was committed,
 verify the retirement commit against the recorded reviewed parent and deleted
 paths, then push or use the already-pushed commit. If the hash was never

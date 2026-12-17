@@ -233,7 +233,7 @@ def host_add(argv):
     return 0
 
 
-def hamster_prompt(feature, repo, docs, starts_in_repo, retires_in_repo):
+def hamster_prompt(feature, repo, docs, starts_in_repo, retires_in_repo, stacked_on=None):
     if retires_in_repo:
         retirement = "Retire the tickets in the repository at close-out."
     else:
@@ -245,6 +245,11 @@ def hamster_prompt(feature, repo, docs, starts_in_repo, retires_in_repo):
         "Load the capstan-hamster skill and follow it. The user talks to you directly "
         "from here on."
     )
+    if stacked_on:
+        prompt += (
+            f" The feature stacks on `{stacked_on}`: it starts from that branch and its "
+            "pull request targets it, not the default branch."
+        )
     if not starts_in_repo:
         prompt += (
             f" Your session's folder isn't that checkout, so pass `--repo {repo}` to "
@@ -263,6 +268,9 @@ def handoff(argv):
     parser.add_argument("--docs",
                         help="design and ticket directory, relative to the repository or "
                         "absolute (overrides the configured backend)")
+    parser.add_argument("--base", metavar="BRANCH",
+                        help="stack the feature on this branch on origin, such as another "
+                        "feature's feat/<feature> (default: origin's default branch)")
     parser.add_argument("--provider", default=DEFAULT_HAMSTER_PROVIDER)
     parser.add_argument("--thinking", default=DEFAULT_HAMSTER_THINKING)
     parser.add_argument("--prompt-file", help="use this prompt instead of the default")
@@ -294,7 +302,11 @@ def handoff(argv):
                 raise fleet.FleetError(f"{docs} isn't a directory; --docs is relative to {repo}")
         # Hamster starts in the workspace's folder, which is where this runs.
         starts_in_repo = Path.cwd().resolve().is_relative_to(repo)
-        prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo, retires_in_repo)
+        prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo, retires_in_repo,
+                                stacked_on=args.base)
+    if args.base is not None:
+        # Saved before Hamster starts, so its first dispatch already uses it.
+        record_base(repo_root(args.repo), args.feature, args.base)
 
     # Hamster runs unattended like its workers; Capstan's scripts and the
     # skill's rules are its gates, and the PR and deploys still go to the user.
@@ -312,6 +324,20 @@ def handoff(argv):
     )
     print(json.dumps(launched, indent=2))
     return 0
+
+
+def record_base(repo, feature, base):
+    """Save the branch a stacked feature starts from and merges into, once origin has it."""
+    gitops.check_name("feature", feature)
+    key = checkout_key(repo)
+    gitops.check_base(repo, feature, base)
+    fleet.save_feature_state(key, feature, {**fleet.load_feature_state(key, feature),
+                                            "base": base})
+
+
+def stacked_on(key, feature):
+    """The branch a stacked feature starts from, or None for the default branch."""
+    return fleet.load_feature_state(key, feature).get("base")
 
 
 def ticket_summary(ticket, ready_ids):
@@ -761,7 +787,8 @@ def merge(argv):
         result = gitops.merge_ticket(
             repo, args.feature, args.ticket, qa_commit=state["qa_passed"],
             deslop_commit=state["deslop_passed"],
-            preserve_commits=ticket.preserve_commits, message=args.message)
+            preserve_commits=ticket.preserve_commits, message=args.message,
+            stacked_on=stacked_on(key, args.feature))
     if result["result"] == "merged":
         # capstan-cleanup removes a worktree only while it's still at the merged tip.
         with state_lock("dispatch"):
@@ -802,7 +829,7 @@ def place_ticket(repo, key, feature, ticket, role, pick):
         # Asked only of the host matching picks, so others aren't probed for nothing.
         refused.append(f"; {host.label}: its Git credentials can't push to {key}")
         fleet_hosts = [other for other in fleet_hosts if other is not host]
-    base = gitops.feature_base(repo, feature)
+    base = gitops.feature_base(repo, feature, stacked_on(key, feature))
     title = f"{feature} {ticket.id}"
     workspace = workspaces.set_up(host, repo, key, feature, ticket.id, base, title)
     placement = {
@@ -1007,7 +1034,8 @@ def gate(argv):
                                    "a rewritten branch needs a fresh Deslop pass")
 
     if args.skip_small:
-        lines = gitops.check_deslop_skip(repo, args.feature, args.commit)
+        lines = gitops.check_deslop_skip(repo, args.feature, args.commit,
+                                         stacked_on(key, args.feature))
 
     with state_lock("dispatch"):
         state = fleet.load_ticket_state(key, args.feature, args.ticket)

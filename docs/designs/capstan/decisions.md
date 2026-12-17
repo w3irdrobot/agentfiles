@@ -718,3 +718,27 @@ reached 22,000 lines without anyone being asked.
 
 **Tradeoff:** Line counts are a crude measure and the estimate is a guess, so
 a good feature will sometimes trip it. It costs one question when that happens.
+
+## D-037 — A feature can stack on another feature's branch
+
+Accepted: 2026-12-17
+
+**Choice:** A feature has a base branch: origin's default branch, unless
+`capstan-handoff --base <branch>` names another, such as an open
+`feat/<parent>`. Handoff refuses a branch origin doesn't have and saves the
+base as `base` in the feature's local state, `feature.yaml` beside its
+ticket state. Until `feat/<feature>` exists, ticket workspaces, a workspace
+hook's `--base`, the merge that creates the branch, and the Deslop skip count
+start from the base. Hamster measures the size (D-036) and points the Final
+Reviewer at `origin/<base>`, and opens the PR against it. Once the base's PR
+merges, Hamster rebases the feature onto the default branch, never merging
+it in, and retargets the PR, asking me before the force push.
+
+**Why:** Some features need another one that's still in review, such as
+`sigstore-platform` on `sigstore-rollout`. Started from the default branch,
+the feature lacks the code it builds on. Measured from it, the parent's lines
+count against the child's estimate and trip the size check at once.
+
+**Tradeoff:** The base lives only in the state on the node that ran
+handoff, like the rest of Hamster's records. A stacked feature costs one
+history rewrite, and one question to me, when its parent merges.
