@@ -237,8 +237,9 @@ checkout.
   enables `claude`, `codex`, `antigravity`, and (on x86_64) `maple` as a
   custom ACP provider when their `keel.yaml` toggles are on, and sets every
   disabled provider plus Paseo's other built-ins (`copilot`, `opencode`,
-  `muse`, `pi`) to `{"enabled": false}`. The role fails if Tailscale has no
-  IPv4 yet. The daemon password stays manual: SSH to the node and run
+  `muse`, `pi`) to `{"enabled": false}`. When Tailscale has no IPv4 yet, the
+  role skips Paseo and `keel configure` reruns it after the node joins
+  Tailscale (D-086). The daemon password stays manual: SSH to the node and run
   `paseo daemon set-password` (D-078). To register Maple Agent on a machine
   Keel doesn't manage, add an entry under `agents.providers` in
   `~/.paseo/config.json` and restart Paseo:
@@ -276,11 +277,14 @@ Fleets scaffolded before `keel-base` need this line in the node object in
 data_volume_id = module.node_1.data_volume_id
 ```
 
-The first configure run needs a terminal. Keel checks the node's Tailscale
-state over SSH and, when it isn't `Running`, runs
-`tailscale up --hostname <node>` attached to the terminal for the browser
-login. It then polls the workstation's `tailscale status --json`, verifies root
-SSH over the node's Tailscale IP, and prints:
+A fresh node needs one `keel configure`, run from a terminal. Because Tailscale
+isn't logged in yet during the first playbook pass, the `paseo` role skips
+cleanly. After the playbook finishes, Keel checks the node's Tailscale state
+over SSH and, when it isn't `Running`, runs `tailscale up --hostname <node>`
+attached to the terminal for the browser login. It then polls the workstation's
+`tailscale status --json`, verifies root SSH over the node's Tailscale IP,
+runs a second `--tags paseo` pass limited to the nodes that just joined (when
+Paseo is enabled, D-086), and prints:
 
 ```text
 keel: verified SSH to personal-1 over Tailscale (100.x.y.z)
@@ -290,10 +294,10 @@ keel: close bootstrap port 22 when ready:
 
 `KEEL_TAILSCALE_JOIN_TIMEOUT` (default `30` seconds) and
 `KEEL_TAILSCALE_JOIN_INTERVAL` (default `2` seconds) control that polling. Run
-`keel plan && keel apply` after the verification to remove the bootstrap port
-22 rule. Later configure runs reach the node over Tailscale, skip the login,
-and omit the reminder when every target node is reached over Tailscale and
-already `Running`.
+`keel plan && keel apply` after configure finishes to remove the bootstrap port
+22 rule. Later configure runs reach the node over Tailscale, run the playbook
+once, skip the login, and omit the reminder when every target node is reached
+over Tailscale and already `Running`.
 
 Arguments after `--` pass straight to `ansible-playbook`. `--check` or `-C`
 (including a bundle like `-CD`), `--syntax-check`, `--list-hosts`,
@@ -470,10 +474,12 @@ to the roles.
    `keel plan --bootstrap-ssh` and `keel apply`.
 3. Run `keel configure -- --check --diff` over bootstrap SSH and confirm **0
    failed tasks** on the fresh node.
-4. Run `keel configure` over bootstrap SSH and confirm all eleven roles
+4. Run one `keel configure` over bootstrap SSH and confirm all eleven roles
    (`base`, `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`,
-   `maple`, `paseo`, `agentfiles`) succeed, interactive Tailscale login works, and
-   the port-22 reminder prints.
+   `maple`, `paseo`, `agentfiles`) succeed: `paseo` skips cleanly before
+   Tailscale login, interactive Tailscale login and SSH verification succeed,
+   the automatic `--tags paseo` second pass configures Paseo, and the port-22
+   reminder prints.
 5. Run `keel plan && keel apply` to close bootstrap port 22.
 6. Log in and pair Maple Agent, then re-run `keel configure` over Tailscale.
    Once `maple-agent.service` is active, confirm **0 changed tasks** on a rerun.

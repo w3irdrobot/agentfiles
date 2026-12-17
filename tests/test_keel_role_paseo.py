@@ -318,15 +318,23 @@ class PaseoRoleTest(unittest.TestCase):
             "daemon.relay.enabled to false, and agents.providers for this node.",
             result.stdout,
         )
+        self.assertNotIn("skipping Paseo", result.stdout)
 
-    def test_fails_when_tailscale_has_no_ip(self):
+    def test_skips_cleanly_when_tailscale_has_no_ip(self):
         (self.home / "tailscale-ip").unlink()
-        result = self.run_role()
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("Tailscale is not up on localhost; run `keel configure` after it is",
-                      result.stdout)
+        result = self.run_role_ok()
+        self.assertEqual(changed_tasks(result), [])
+        self.assertIn(
+            "Tailscale has no IPv4 on localhost; skipping Paseo. "
+            "`keel configure` configures Paseo after the node joins Tailscale.",
+            result.stdout,
+        )
+        self.assertFalse(self.helper.exists())
         self.assertFalse(self.config.exists())
+        self.assertFalse(self.unit.exists())
         self.assertFalse((self.home / ".local/state/keel/paseo").exists())
+        self.assertFalse((self.home / ".local/bin").exists())
+        self.assertEqual(self.systemctl_calls(), [])
 
     def test_disabled_role_does_nothing(self):
         result = self.run_role_ok(keel_enable_paseo=False)

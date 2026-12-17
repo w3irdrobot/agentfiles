@@ -18,179 +18,188 @@
 
     - name: Keep the first Tailscale IPv4
       ansible.builtin.set_fact:
-        keel_paseo_tailscale_ipv4: "{{ keel_paseo_tailscale_ip.stdout_lines | first | default('') }}"
+        keel_paseo_tailscale_ipv4: "{{ keel_paseo_tailscale_ip.stdout_lines | default([]) | first | default('') }}"
 
-    - name: Require Tailscale to be up
-      ansible.builtin.fail:
-        msg: "Tailscale is not up on {{ inventory_hostname }}; run `keel configure` after it is"
+    - name: Skip Paseo until Tailscale is up
+      ansible.builtin.debug:
+        msg: >-
+          Tailscale has no IPv4 on {{ inventory_hostname }}; skipping Paseo.
+          `keel configure` configures Paseo after the node joins Tailscale.
       when:
         - keel_paseo_tailscale_ipv4 == ''
         - not ansible_check_mode
 
-    - name: Check for the paseo out-link
-      ansible.builtin.stat:
-        path: "{{ keel_paseo_out_link }}"
-      register: keel_paseo_out_link_stat
-
-    # The command module skips itself in --check, where nothing may be built.
-    - name: Build paseo
-      ansible.builtin.command:
-        argv:
-          - "{{ keel_nix_build_link }}"
-          - "{{ keel_nix_flake_dir }}"
-          - keel-paseo
-          - "{{ keel_paseo_out_link }}"
-      become: true
-      become_user: "{{ keel_exec_user }}"
-      register: keel_paseo_build
-      changed_when: keel_paseo_build.stdout == "CHANGED"
-
-    - name: Ensure ~/.local/bin exists
-      ansible.builtin.file:
-        path: "{{ keel_exec_home }}/.local/bin"
-        state: directory
-        owner: "{{ keel_exec_user }}"
-        group: "{{ keel_exec_user }}"
-        mode: "0755"
-
-    # A fresh node's --check run has no out-link to point at yet.
-    - name: Link ~/.local/bin/paseo
-      ansible.builtin.file:
-        src: "{{ keel_paseo_out_link }}/bin/paseo"
-        dest: "{{ keel_exec_home }}/.local/bin/paseo"
-        state: link
-        owner: "{{ keel_exec_user }}"
-        group: "{{ keel_exec_user }}"
-        follow: false
-      when: keel_paseo_out_link_stat.stat.exists or not ansible_check_mode
-
-    - name: Ensure /usr/local/libexec exists
-      ansible.builtin.file:
-        path: /usr/local/libexec
-        state: directory
-        owner: root
-        group: root
-        mode: "0755"
-
-    - name: Install the keel-paseo-config helper
-      ansible.builtin.copy:
-        src: keel-paseo-config
-        dest: "{{ keel_paseo_config_helper }}"
-        owner: root
-        group: root
-        mode: "0755"
-      register: keel_paseo_helper
-
-    - name: Create ~/.paseo
-      ansible.builtin.file:
-        path: "{{ keel_paseo_home }}"
-        state: directory
-        owner: "{{ keel_exec_user }}"
-        group: "{{ keel_exec_user }}"
-        mode: "0700"
-
-    - name: Build Paseo's provider map
-      vars:
-        disabled_entry:
-          enabled: false
-        disabled_builtins: "{{ dict(keel_paseo_builtin_providers | product([disabled_entry])) }}"
-        maple_installed: "{{ keel_enable_maple | bool and ansible_facts['architecture'] == 'x86_64' }}"
-        managed_providers:
-          claude: "{{ {'command': [keel_exec_home ~ '/.local/bin/claude']} if keel_enable_claude | bool else disabled_entry }}"
-          codex: "{{ {'command': [keel_exec_home ~ '/.local/bin/codex'], 'enabled': true} if keel_enable_codex | bool else disabled_entry }}"
-          antigravity: "{{ {'enabled': true} if keel_enable_agy | bool else disabled_entry }}"
-          maple: "{{ {'extends': 'acp', 'label': 'Maple Work', 'command': [keel_exec_home ~ '/.local/bin/maple-agent', 'acp']} if maple_installed | bool else disabled_entry }}"
-      ansible.builtin.set_fact:
-        keel_paseo_providers: "{{ disabled_builtins | combine(managed_providers) }}"
-
-    # Runs in --check too, with the helper's own --check, once the helper
-    # is in place.
-    - name: Set Keel's keys in ~/.paseo/config.json
-      ansible.builtin.command:
-        argv: >-
-          {{ ['python3', '-I', keel_paseo_config_helper, keel_paseo_home ~ '/config.json',
-              '--set', 'daemon.listen=' ~ (keel_paseo_listen | to_json),
-              '--set', 'daemon.relay.enabled=' ~ (keel_enable_paseo_relay | bool | to_json),
-              '--set', 'agents.providers=' ~ (keel_paseo_providers | to_json)]
-             + (['--check'] if ansible_check_mode else []) }}
-      vars:
-        keel_paseo_listen: "{{ keel_paseo_tailscale_ipv4 }}:{{ keel_paseo_port }}"
-      become: true
-      become_user: "{{ keel_exec_user }}"
-      check_mode: false
-      register: keel_paseo_config
-      changed_when: keel_paseo_config.stdout == "CHANGED"
-      when:
-        - keel_paseo_tailscale_ipv4 != ''
-        - not (ansible_check_mode and keel_paseo_helper is changed)
-
-    - name: Report what a real run would set in ~/.paseo/config.json
-      ansible.builtin.debug:
-        msg: >-
-          A real run sets daemon.listen to
-          {{ keel_paseo_tailscale_ipv4 or "the node's Tailscale IPv4" }}:{{ keel_paseo_port }},
-          daemon.relay.enabled to {{ keel_enable_paseo_relay | bool | to_json }},
-          and agents.providers for this node.
-      changed_when: true
-      when:
-        - ansible_check_mode
-        - keel_paseo_tailscale_ipv4 == '' or keel_paseo_helper is changed
-
-    - name: Create the Paseo user unit directory
-      ansible.builtin.file:
-        path: "{{ keel_paseo_unit_dir }}"
-        state: directory
-        owner: "{{ keel_exec_user }}"
-        group: "{{ keel_exec_user }}"
-        mode: "0755"
-
-    - name: Install paseo.service
-      ansible.builtin.template:
-        src: paseo.service.j2
-        dest: "{{ keel_paseo_unit_dir }}/paseo.service"
-        owner: "{{ keel_exec_user }}"
-        group: "{{ keel_exec_user }}"
-        mode: "0644"
-      register: keel_paseo_unit
-
-    - name: Look up the execution user's UID
-      ansible.builtin.getent:
-        database: passwd
-        key: "{{ keel_exec_user }}"
-
-    - name: Wait for the execution user's systemd bus
-      ansible.builtin.wait_for:
-        path: "{{ keel_paseo_bus }}"
-        timeout: 30
-      when: not ansible_check_mode
-
-    - name: Check for the execution user's systemd bus
-      ansible.builtin.stat:
-        path: "{{ keel_paseo_bus }}"
-      register: keel_paseo_user_bus
-      when: ansible_check_mode
-
-    - name: Manage the Paseo user service
-      become: true
-      become_user: "{{ keel_exec_user }}"
-      environment: "{{ keel_paseo_systemd_env }}"
-      when: >-
-        not (ansible_check_mode
-             and (keel_paseo_unit is changed
-                  or not keel_paseo_user_bus.stat.exists))
-      vars:
-        keel_paseo_needs_restart: "{{ keel_paseo_unit is changed or keel_paseo_config is changed }}"
+    # On a fresh node Tailscale joins after the first playbook pass, so a real
+    # run skips the rest of the role here and `keel configure` reruns `--tags
+    # paseo` once the node is on the tailnet (D-086). Keep `--check` running
+    # through so dry runs still show what a real run would configure.
+    - name: Build, configure, and run Paseo
+      when: keel_paseo_tailscale_ipv4 != '' or ansible_check_mode
       block:
-        - name: Enable paseo.service
-          ansible.builtin.systemd_service:
-            name: paseo.service
-            scope: user
-            enabled: true
-            daemon_reload: "{{ keel_paseo_unit is changed }}"
+        - name: Check for the paseo out-link
+          ansible.builtin.stat:
+            path: "{{ keel_paseo_out_link }}"
+          register: keel_paseo_out_link_stat
 
-        # The daemon reads its config and unit only at start.
-        - name: Start paseo.service
-          ansible.builtin.systemd_service:
-            name: paseo.service
-            scope: user
-            state: "{{ 'restarted' if keel_paseo_needs_restart | bool else 'started' }}"
+        # The command module skips itself in --check, where nothing may be built.
+        - name: Build paseo
+          ansible.builtin.command:
+            argv:
+              - "{{ keel_nix_build_link }}"
+              - "{{ keel_nix_flake_dir }}"
+              - keel-paseo
+              - "{{ keel_paseo_out_link }}"
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          register: keel_paseo_build
+          changed_when: keel_paseo_build.stdout == "CHANGED"
+
+        - name: Ensure ~/.local/bin exists
+          ansible.builtin.file:
+            path: "{{ keel_exec_home }}/.local/bin"
+            state: directory
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0755"
+
+        # A fresh node's --check run has no out-link to point at yet.
+        - name: Link ~/.local/bin/paseo
+          ansible.builtin.file:
+            src: "{{ keel_paseo_out_link }}/bin/paseo"
+            dest: "{{ keel_exec_home }}/.local/bin/paseo"
+            state: link
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            follow: false
+          when: keel_paseo_out_link_stat.stat.exists or not ansible_check_mode
+
+        - name: Ensure /usr/local/libexec exists
+          ansible.builtin.file:
+            path: /usr/local/libexec
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the keel-paseo-config helper
+          ansible.builtin.copy:
+            src: keel-paseo-config
+            dest: "{{ keel_paseo_config_helper }}"
+            owner: root
+            group: root
+            mode: "0755"
+          register: keel_paseo_helper
+
+        - name: Create ~/.paseo
+          ansible.builtin.file:
+            path: "{{ keel_paseo_home }}"
+            state: directory
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0700"
+
+        - name: Build Paseo's provider map
+          vars:
+            disabled_entry:
+              enabled: false
+            disabled_builtins: "{{ dict(keel_paseo_builtin_providers | product([disabled_entry])) }}"
+            maple_installed: "{{ keel_enable_maple | bool and ansible_facts['architecture'] == 'x86_64' }}"
+            managed_providers:
+              claude: "{{ {'command': [keel_exec_home ~ '/.local/bin/claude']} if keel_enable_claude | bool else disabled_entry }}"
+              codex: "{{ {'command': [keel_exec_home ~ '/.local/bin/codex'], 'enabled': true} if keel_enable_codex | bool else disabled_entry }}"
+              antigravity: "{{ {'enabled': true} if keel_enable_agy | bool else disabled_entry }}"
+              maple: "{{ {'extends': 'acp', 'label': 'Maple Work', 'command': [keel_exec_home ~ '/.local/bin/maple-agent', 'acp']} if maple_installed | bool else disabled_entry }}"
+          ansible.builtin.set_fact:
+            keel_paseo_providers: "{{ disabled_builtins | combine(managed_providers) }}"
+
+        # Runs in --check too, with the helper's own --check, once the helper
+        # is in place.
+        - name: Set Keel's keys in ~/.paseo/config.json
+          ansible.builtin.command:
+            argv: >-
+              {{ ['python3', '-I', keel_paseo_config_helper, keel_paseo_home ~ '/config.json',
+                  '--set', 'daemon.listen=' ~ (keel_paseo_listen | to_json),
+                  '--set', 'daemon.relay.enabled=' ~ (keel_enable_paseo_relay | bool | to_json),
+                  '--set', 'agents.providers=' ~ (keel_paseo_providers | to_json)]
+                 + (['--check'] if ansible_check_mode else []) }}
+          vars:
+            keel_paseo_listen: "{{ keel_paseo_tailscale_ipv4 }}:{{ keel_paseo_port }}"
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          check_mode: false
+          register: keel_paseo_config
+          changed_when: keel_paseo_config.stdout == "CHANGED"
+          when:
+            - keel_paseo_tailscale_ipv4 != ''
+            - not (ansible_check_mode and keel_paseo_helper is changed)
+
+        - name: Report what a real run would set in ~/.paseo/config.json
+          ansible.builtin.debug:
+            msg: >-
+              A real run sets daemon.listen to
+              {{ keel_paseo_tailscale_ipv4 or "the node's Tailscale IPv4" }}:{{ keel_paseo_port }},
+              daemon.relay.enabled to {{ keel_enable_paseo_relay | bool | to_json }},
+              and agents.providers for this node.
+          changed_when: true
+          when:
+            - ansible_check_mode
+            - keel_paseo_tailscale_ipv4 == '' or keel_paseo_helper is changed
+
+        - name: Create the Paseo user unit directory
+          ansible.builtin.file:
+            path: "{{ keel_paseo_unit_dir }}"
+            state: directory
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0755"
+
+        - name: Install paseo.service
+          ansible.builtin.template:
+            src: paseo.service.j2
+            dest: "{{ keel_paseo_unit_dir }}/paseo.service"
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0644"
+          register: keel_paseo_unit
+
+        - name: Look up the execution user's UID
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ keel_exec_user }}"
+
+        - name: Wait for the execution user's systemd bus
+          ansible.builtin.wait_for:
+            path: "{{ keel_paseo_bus }}"
+            timeout: 30
+          when: not ansible_check_mode
+
+        - name: Check for the execution user's systemd bus
+          ansible.builtin.stat:
+            path: "{{ keel_paseo_bus }}"
+          register: keel_paseo_user_bus
+          when: ansible_check_mode
+
+        - name: Manage the Paseo user service
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          environment: "{{ keel_paseo_systemd_env }}"
+          when: >-
+            not (ansible_check_mode
+                 and (keel_paseo_unit is changed
+                      or not keel_paseo_user_bus.stat.exists))
+          vars:
+            keel_paseo_needs_restart: "{{ keel_paseo_unit is changed or keel_paseo_config is changed }}"
+          block:
+            - name: Enable paseo.service
+              ansible.builtin.systemd_service:
+                name: paseo.service
+                scope: user
+                enabled: true
+                daemon_reload: "{{ keel_paseo_unit is changed }}"
+
+            # The daemon reads its config and unit only at start.
+            - name: Start paseo.service
+              ansible.builtin.systemd_service:
+                name: paseo.service
+                scope: user
+                state: "{{ 'restarted' if keel_paseo_needs_restart | bool else 'started' }}"

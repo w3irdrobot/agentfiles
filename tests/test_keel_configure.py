@@ -137,7 +137,10 @@ STUBS = {
             (scratch / "inventory-dir-mode.txt").write_text(oct(dir_mode))
             exit_code = scratch / "ansible-exit.txt"
             if exit_code.exists():
-                sys.exit(int(exit_code.read_text().strip()))
+                codes = exit_code.read_text().splitlines()
+                if len(codes) > 1:
+                    exit_code.write_text("\\n".join(codes[1:]) + "\\n")
+                sys.exit(int(codes[0].strip()))
         """),
     "ssh": RECORD_CALL + textwrap.dedent("""\
         args = sys.argv[1:]
@@ -270,12 +273,14 @@ class ConfigureTestCase(unittest.TestCase):
             input_bytes=input_bytes,
         )
 
-    def calls(self, command):
+    def all_calls(self):
         log = self.scratch / "calls.jsonl"
         if not log.exists():
             return []
-        calls = [json.loads(line) for line in log.read_text().splitlines()]
-        return [call for call in calls if call["command"] == command]
+        return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def calls(self, command):
+        return [call for call in self.all_calls() if call["command"] == command]
 
     def only_call(self, command):
         calls = self.calls(command)
@@ -668,6 +673,10 @@ class TailscaleJoinTests(ConfigureTestCase):
             if call["args"][-1:] == ["true"]
         ]
 
+    def enable_tailscale_join(self, ips):
+        (self.scratch / "join-updates-tailscale.txt").write_text("yes\n")
+        (self.scratch / "join-ips.json").write_text(json.dumps(ips))
+
     def test_needs_login_without_a_terminal_fails_clearly(self):
         result = self.keel("configure", "builder-1", env=self.join_env)
 
@@ -676,10 +685,7 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertEqual(self.join_calls(), [])
 
     def test_interactive_join_verifies_tailscale_ssh_and_prints_reminder(self):
-        (self.scratch / "join-updates-tailscale.txt").write_text("yes\n")
-        (self.scratch / "join-ips.json").write_text(json.dumps({
-            "builder-1": "100.64.0.10",
-        }))
+        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
 
         returncode, output = self.run_pty(
             "configure", "builder-1", env=self.join_env,
@@ -739,9 +745,170 @@ class TailscaleJoinTests(ConfigureTestCase):
         result = self.keel("configure", "builder-1", env=self.join_env)
 
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls("ansible-playbook")), 1)
         self.assertEqual(self.join_calls(), [])
         self.assertEqual(self.verify_calls(), [])
         self.assertNotIn("keel plan && keel apply", result.stdout)
+
+    def test_fresh_node_runs_paseo_second_pass_after_tailscale_ssh_verify(self):
+        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+
+        returncode, output = self.run_pty(
+            "configure", "builder-1", env=self.join_env,
+            input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
+        )
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        first, second = playbooks
+        self.assertEqual(second["args"][:3], first["args"][:3])
+        self.assertEqual(
+            second["args"][3:],
+            ["--limit", "builder-1", "--tags", "paseo"],
+        )
+        self.assertEqual(second["ansible_config"], first["ansible_config"])
+        self.assertFalse(second["has_encryption"])
+        self.assertFalse(second["has_bws_token"])
+
+        all_calls = self.all_calls()
+        playbook_indices = [
+            index for index, call in enumerate(all_calls)
+            if call["command"] == "ansible-playbook"
+        ]
+        join_indices = [
+            index for index, call in enumerate(all_calls)
+            if call["command"] == "ssh"
+            and "tailscale" in call["args"]
+            and "up" in call["args"]
+        ]
+        verify_indices = [
+            index for index, call in enumerate(all_calls)
+            if call["command"] == "ssh" and call["args"][-1:] == ["true"]
+        ]
+        self.assertLess(playbook_indices[0], join_indices[0])
+        self.assertLess(join_indices[0], verify_indices[0])
+        self.assertLess(verify_indices[0], playbook_indices[1])
+
+    def test_second_pass_limits_to_joining_nodes_with_paseo_enabled(self):
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            nodes:
+              builder-2:
+                paseo: false
+            """))
+        self.write_remote_states({
+            "198.51.100.10": "NeedsLogin",
+            "198.51.100.11": "NeedsLogin",
+        })
+        self.enable_tailscale_join({
+            "builder-1": "100.64.0.10",
+            "builder-2": "100.64.0.11",
+        })
+
+        returncode, output = self.run_pty("configure", env=self.join_env)
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["--limit", "builder-1", "--tags", "paseo"],
+        )
+
+    def test_second_pass_joins_multiple_newly_joined_nodes_in_limit(self):
+        (self.scratch / "keel.yaml").write_text("defaults: {}\n")
+        self.write_remote_states({
+            "198.51.100.10": "NeedsLogin",
+            "198.51.100.11": "NeedsLogin",
+        })
+        self.enable_tailscale_join({
+            "builder-1": "100.64.0.10",
+            "builder-2": "100.64.0.11",
+        })
+
+        returncode, output = self.run_pty("configure", env=self.join_env)
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["--limit", "builder-1,builder-2", "--tags", "paseo"],
+        )
+
+    def test_second_pass_skips_nodes_already_on_tailscale(self):
+        (self.scratch / "keel.yaml").write_text("defaults: {}\n")
+        self.write_local_tailscale([
+            self.peer("builder-1", ["100.64.0.10"]),
+        ])
+        self.write_remote_states({
+            "100.64.0.10": "Running",
+            "198.51.100.11": "NeedsLogin",
+        })
+        self.enable_tailscale_join({"builder-2": "100.64.0.11"})
+
+        returncode, output = self.run_pty("configure", env=self.join_env)
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["--limit", "builder-2", "--tags", "paseo"],
+        )
+
+    def test_joining_node_with_paseo_disabled_skips_second_pass(self):
+        (self.scratch / "keel.yaml").write_text(
+            "defaults:\n  paseo: false\n"
+        )
+        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+
+        returncode, output = self.run_pty(
+            "configure", "builder-1", env=self.join_env,
+        )
+
+        self.assertEqual(returncode, 0, output)
+        self.assertEqual(len(self.calls("ansible-playbook")), 1)
+        self.assertIn("keel plan && keel apply", output)
+
+    def test_second_pass_keeps_upgrade_var_and_drops_caller_tags_and_limit(self):
+        (self.scratch / "keel.yaml").write_text("defaults: {}\n")
+        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+
+        returncode, output = self.run_pty(
+            "configure", "--upgrade", "maple", "builder-1",
+            "--", "--tags", "base", "--limit", "all",
+            env=self.join_env,
+        )
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[0]["args"][3:],
+            ["-e", "keel_maple_upgrade=true", "--tags", "base", "--limit", "all"],
+        )
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["-e", "keel_maple_upgrade=true", "--limit", "builder-1", "--tags", "paseo"],
+        )
+
+    def test_failed_second_pass_exits_nonzero_and_removes_inventory(self):
+        (self.scratch / "keel.yaml").write_text("defaults: {}\n")
+        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+        (self.scratch / "ansible-exit.txt").write_text("0\n2\n")
+
+        returncode, output = self.run_pty(
+            "configure", "builder-1", env=self.join_env,
+        )
+
+        self.assertEqual(returncode, 2, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        inventory = Path(playbooks[1]["args"][playbooks[1]["args"].index("-i") + 1])
+        self.assertFalse(inventory.exists())
+        self.assertFalse(inventory.parent.exists())
+        self.assertNotIn("keel plan && keel apply", output)
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
@@ -824,6 +991,7 @@ class ModeTests(ConfigureTestCase):
         result = self.keel("configure", "builder-1", "--bootstrap")
 
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(len(self.calls("ansible-playbook")), 1)
         self.assertEqual(
             self.host("builder-1")["ansible_host"], "198.51.100.10"
         )
