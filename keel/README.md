@@ -191,8 +191,10 @@ checkout.
 - **`nix`:** Installs Fedora's `nix` and `nix-daemon`, configures
   `/etc/nix/nix.conf` (flakes, sandbox, untrusted execution user, build/GC
   limits), adds `~/.local/bin` and `NIX_REMOTE=daemon` via
-  `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs
-  `flake.nix` + `flake.lock` into `~/.local/state/keel/flake/`, and installs
+  `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs the flake
+  (`flake.nix`, `flake.lock`, and the tracked files of the
+  `nix/keel-paseo/` package it builds, removing anything else in the synced
+  package directory) into `~/.local/state/keel/flake/`, and installs
   `/usr/local/libexec/keel-nix-build-link`.
 - **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
   `jq`, and `minisign`) into `~/.local/state/keel/node-tools` and links all
@@ -224,21 +226,26 @@ checkout.
   node, run `maple-agent login`, then `maple-agent remote enable` and pair.
   If the host exited before pairing, start it with
   `systemctl --user start maple-agent.service` after pairing.
-- **`paseo`:** Builds `keel-paseo` from the pinned `github:getpaseo/paseo`
-  flake input into `~/.local/state/keel/paseo`, links `~/.local/bin/paseo`,
-  and runs `paseo.service` for the execution user with the auto-updater off
-  (D-075). `/usr/local/libexec/keel-paseo-config` edits `~/.paseo/config.json`
-  in place (mode `0600`), setting `daemon.listen` to the node's
-  `tailscale ip -4` address on port 6767, `daemon.relay.enabled` to
-  `paseo_relay` (default `false`; set `true` on nodes you want to reach from
+- **`paseo`:** Installs `keel-paseo`, the pinned `@getpaseo/cli` npm release
+  (currently 0.21.5) with its dependencies locked by `pnpm` in
+  `nix/keel-paseo/`, into `~/.local/state/keel/paseo`, and links
+  `~/.local/bin/paseo` (D-085). The npm package is prebuilt, so no Paseo
+  TypeScript is compiled on the node: the Nix build installs dependencies with
+  `--ignore-scripts` and `node-pty` loads the prebuilt binary it ships.
+  `paseo.service` runs the daemon for the execution user with the auto-updater
+  off (D-075). `/usr/local/libexec/keel-paseo-config` edits
+  `~/.paseo/config.json` in place (mode `0600`), setting `daemon.listen` to
+  the node's `tailscale ip -4` address on port 6767, `daemon.relay.enabled`
+  to `paseo_relay` (default `false`; set `true` on nodes you want to reach from
   a phone on another tailnet), and replacing `agents.providers` with the
   node's enabled agents while leaving `daemon.auth.password` and all other
   keys alone (D-076, D-077); any change restarts the service. The provider map
   enables `claude`, `codex`, `antigravity`, and (on x86_64) `maple` as a
   custom ACP provider when their `keel.yaml` toggles are on, and sets every
   disabled provider plus Paseo's other built-ins (`copilot`, `opencode`,
-  `muse`, `pi`) to `{"enabled": false}`. The role fails if Tailscale has no
-  IPv4 yet. The daemon password stays manual: SSH to the node and run
+  `muse`, `pi`) to `{"enabled": false}`. When Tailscale has no IPv4 yet, the
+  role skips Paseo and `keel configure` reruns it after the node joins
+  Tailscale (D-086). The daemon password stays manual: SSH to the node and run
   `paseo daemon set-password` (D-078). To register Maple Agent on a machine
   Keel doesn't manage, add an entry under `agents.providers` in
   `~/.paseo/config.json` and restart Paseo:
@@ -276,11 +283,14 @@ Fleets scaffolded before `keel-base` need this line in the node object in
 data_volume_id = module.node_1.data_volume_id
 ```
 
-The first configure run needs a terminal. Keel checks the node's Tailscale
-state over SSH and, when it isn't `Running`, runs
-`tailscale up --hostname <node>` attached to the terminal for the browser
-login. It then polls the workstation's `tailscale status --json`, verifies root
-SSH over the node's Tailscale IP, and prints:
+A fresh node needs one `keel configure`, run from a terminal. Because Tailscale
+isn't logged in yet during the first playbook pass, the `paseo` role skips
+cleanly. After the playbook finishes, Keel checks the node's Tailscale state
+over SSH and, when it isn't `Running`, runs `tailscale up --hostname <node>`
+attached to the terminal for the browser login. It then polls the workstation's
+`tailscale status --json`, verifies root SSH over the node's Tailscale IP,
+runs a second `--tags paseo` pass limited to the nodes that just joined (when
+Paseo is enabled, D-086), and prints:
 
 ```text
 keel: verified SSH to personal-1 over Tailscale (100.x.y.z)
@@ -290,10 +300,10 @@ keel: close bootstrap port 22 when ready:
 
 `KEEL_TAILSCALE_JOIN_TIMEOUT` (default `30` seconds) and
 `KEEL_TAILSCALE_JOIN_INTERVAL` (default `2` seconds) control that polling. Run
-`keel plan && keel apply` after the verification to remove the bootstrap port
-22 rule. Later configure runs reach the node over Tailscale, skip the login,
-and omit the reminder when every target node is reached over Tailscale and
-already `Running`.
+`keel plan && keel apply` after configure finishes to remove the bootstrap port
+22 rule. Later configure runs reach the node over Tailscale, run the playbook
+once, skip the login, and omit the reminder when every target node is reached
+over Tailscale and already `Running`.
 
 Arguments after `--` pass straight to `ansible-playbook`. `--check` or `-C`
 (including a bundle like `-CD`), `--syntax-check`, `--list-hosts`,
@@ -360,14 +370,36 @@ keel configure --upgrade maple -- --limit personal-1,personal-2
 newer version and a `[note]` when an upgrade is staged and waiting for a
 restart. `--upgrade` accepts only `maple` for now.
 
-Everything else upgrades through its pins: Paseo, Claude Code, and Codex by
-bumping `flake.lock` in agentfiles (the `paseo`, `keel-claude-code`, and
-`keel-codex` inputs), agy and Anytype by bumping their pinned versions and
-digests in the role defaults. After a pin bump, run `keel configure` for
-every node, one node, or several with `-- --limit`, and the roles rebuild and
-relink (D-081). A Paseo pin bump rebuilds and relinks the binary, but the
-running daemon keeps the old version until `paseo.service` restarts (a reboot,
-or `systemctl --user restart paseo.service`).
+Everything else upgrades through its pins: Claude Code and Codex by
+bumping `flake.lock` in agentfiles (the `keel-claude-code` and
+`keel-codex` inputs), Paseo by bumping the npm pin (below), agy and Anytype by
+bumping their pinned versions and digests in the role defaults. After a pin
+bump, run `keel configure` for every node, one node, or several with
+`-- --limit`, and the roles rebuild and relink (D-081). A Paseo pin bump
+rebuilds and relinks the binary, but the running daemon keeps the old version
+until `paseo.service` restarts (a reboot, or `systemctl --user restart
+paseo.service`).
+
+#### Upgrading Paseo
+
+Paseo is pinned in `nix/keel-paseo/`, not in `flake.lock`. To bump it:
+
+1. Set the new version in `nix/keel-paseo/package.json` (`@getpaseo/cli`),
+   set the same version in `nix/keel-paseo/default.nix` (`version`), and
+   regenerate the lockfile with `pnpm install --lockfile-only` in that
+   directory. pnpm 11+ reads the dependency install-script allowlist
+   (`allowBuilds`) from `pnpm-workspace.yaml`.
+2. Verify the new release before bumping: `npm audit signatures` against a
+   scratch install of the new `@getpaseo/cli`
+   (`npm install --ignore-scripts @getpaseo/cli@<version>`), and check that
+   the `@getpaseo/*` packages carry SLSA provenance
+   (`npm view @getpaseo/cli@<version> dist.attestations`). Record the command
+   and result in the change that bumps the pin.
+3. Rebuild `nix build .#keel-paseo`; because the `pnpmDeps.hash` in
+   `nix/keel-paseo/default.nix` no longer matches, set `hash = ""` and take
+   the `got: sha256-...` from the error.
+4. Update the version mentioned in this README and run `keel configure` for
+   the nodes.
 
 ### Connect with `keel ssh`
 
@@ -470,10 +502,12 @@ to the roles.
    `keel plan --bootstrap-ssh` and `keel apply`.
 3. Run `keel configure -- --check --diff` over bootstrap SSH and confirm **0
    failed tasks** on the fresh node.
-4. Run `keel configure` over bootstrap SSH and confirm all eleven roles
+4. Run one `keel configure` over bootstrap SSH and confirm all eleven roles
    (`base`, `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`,
-   `maple`, `paseo`, `agentfiles`) succeed, interactive Tailscale login works, and
-   the port-22 reminder prints.
+   `maple`, `paseo`, `agentfiles`) succeed: `paseo` skips cleanly before
+   Tailscale login, interactive Tailscale login and SSH verification succeed,
+   the automatic `--tags paseo` second pass configures Paseo, and the port-22
+   reminder prints.
 5. Run `keel plan && keel apply` to close bootstrap port 22.
 6. Log in and pair Maple Agent, then re-run `keel configure` over Tailscale.
    Once `maple-agent.service` is active, confirm **0 changed tasks** on a rerun.

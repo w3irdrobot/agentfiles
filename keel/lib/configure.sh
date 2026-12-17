@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # `keel configure`: build a temporary Ansible inventory from OpenTofu's nodes
-# output, run the pinned playbook, then join Tailscale interactively and
-# verify root SSH over the tailnet.
+# output, run the pinned playbook, join Tailscale interactively and verify
+# root SSH over the tailnet, then run the paseo role on newly joined nodes.
 
 # keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, PYTHON, fleet, node,
 # use_bootstrap, configure_upgrade_maple, die, resolve_fleet_name,
@@ -224,9 +224,24 @@ configure_run_playbook() {
 	shift
 	local checkout
 	checkout="$(agentfiles_root)"
+	local -a args=(-i "$inventory_file" "$checkout/keel/ansible/site.yaml")
+	# The upgrade extra var is not a secret (D-081); it only tells the maple
+	# role to pass --upgrade to the install helper.
+	if [[ "$configure_upgrade_maple" == true ]]; then
+		args+=(-e keel_maple_upgrade=true)
+	fi
 	ANSIBLE_CONFIG="$checkout/keel/ansible/ansible.cfg" \
-		"$ANSIBLE_PLAYBOOK" -i "$inventory_file" \
-		"$checkout/keel/ansible/site.yaml" "$@"
+		"$ANSIBLE_PLAYBOOK" "${args[@]}" "$@"
+}
+
+configure_node_has_paseo() {
+	local inventory_file="$1" node_name="$2" enabled
+	# $node is a jq variable, bound with --arg.
+	# shellcheck disable=SC2016
+	enabled="$("$JQ" -r --arg node "$node_name" \
+		'.all.hosts[$node].keel_enable_paseo == true' \
+		"$inventory_file")"
+	[[ "$enabled" == true ]]
 }
 
 # True when the ansible-playbook arguments ask for a run that changes nothing:
@@ -393,14 +408,7 @@ configure_fleet() {
 	configure_read_poll_settings
 
 	local playbook_status=0
-	# The upgrade extra var is not a secret (D-081); it only tells the maple
-	# role to pass --upgrade to the install helper.
-	if [[ "$configure_upgrade_maple" == true ]]; then
-		configure_run_playbook "$inventory_file" -e keel_maple_upgrade=true "$@" ||
-			playbook_status=$?
-	else
-		configure_run_playbook "$inventory_file" "$@" || playbook_status=$?
-	fi
+	configure_run_playbook "$inventory_file" "$@" || playbook_status=$?
 	if ((playbook_status != 0)); then
 		exit "$playbook_status"
 	fi
@@ -413,6 +421,7 @@ configure_fleet() {
 	configure_load_root_ssh_options
 
 	local index target mode backend_state verify_address joined remind=false
+	local -a joined_paseo_nodes=()
 	for ((index = 0; index < ${#configure_target_nodes[@]}; index++)); do
 		target="${configure_target_nodes[$index]}"
 		mode="${configure_target_modes[$index]}"
@@ -444,7 +453,25 @@ configure_fleet() {
 			configure_verify_tailscale_ssh "$target" "$verify_address"
 			remind=true
 		fi
+
+		if [[ "$joined" == true ]] && configure_node_has_paseo "$inventory_file" "$target"; then
+			joined_paseo_nodes+=("$target")
+		fi
 	done
+
+	# The paseo role skipped nodes that had no Tailscale IPv4 during the first
+	# pass; configure Paseo on the nodes that just joined without forwarding
+	# the caller's --tags or --limit (D-086).
+	if ((${#joined_paseo_nodes[@]} > 0)); then
+		local paseo_limit
+		local IFS=,
+		paseo_limit="${joined_paseo_nodes[*]}"
+		configure_run_playbook "$inventory_file" --limit "$paseo_limit" --tags paseo ||
+			playbook_status=$?
+		if ((playbook_status != 0)); then
+			exit "$playbook_status"
+		fi
+	fi
 
 	if [[ "$remind" == true ]]; then
 		configure_print_close_port_reminder

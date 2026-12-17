@@ -1,0 +1,9 @@
+---
+# The tracked files of nix/keel-paseo, the package flake.nix builds. The role
+# syncs exactly these, so whatever else sits in the checkout (a pnpm install
+# run while bumping the pin) never reaches a node.
+keel_flake_paseo_files:
+  - default.nix
+  - package.json
+  - pnpm-lock.yaml
+  - pnpm-workspace.yaml

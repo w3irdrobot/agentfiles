@@ -1,0 +1,8 @@
+{
+  "name": "keel-paseo",
+  "version": "0.21.5",
+  "private": true,
+  "dependencies": {
+    "@getpaseo/cli": "0.21.5"
+  }
+}
