@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -82,6 +83,23 @@ class MergeTests(unittest.TestCase):
     def ticket_state(self):
         return cli.fleet.load_ticket_state(self.REPO_KEY, "f", "001")
 
+    def gh_answers(self, pr):
+        """Patch gh to answer with `pr`; every other command runs for real.
+
+        Returns the patcher and the gh commands it saw, so a test can check
+        which PR cleanup asked GitHub about.
+        """
+        real_run = subprocess.run
+        gh_commands = []
+
+        def run(command, *args, **kwargs):
+            if command[0] != "gh":
+                return real_run(command, *args, **kwargs)
+            gh_commands.append(command)
+            return mock.Mock(returncode=0, stdout=json.dumps(pr))
+
+        return mock.patch.object(cli.subprocess, "run", side_effect=run), gh_commands
+
     def test_cleanup_after_the_pr_merges_with_tickets_retired(self):
         ticket = "docs/feature/tickets/001-build.md"
         Path(self.repo, ticket).parent.mkdir(parents=True)
@@ -94,20 +112,92 @@ class MergeTests(unittest.TestCase):
         })
         gitops.git(self.repo, "rm", "--quiet", ticket)
         gitops.git(self.repo, "commit", "--quiet", "-m", "Retire feature tickets")
-        pr_head = gitops.output(self.repo, "rev-parse", "HEAD")
         gitops.git(self.repo, "checkout", "--quiet", "master")
         gitops.git(self.repo, "merge", "--quiet", "--squash", "feat/f")
         gitops.git(self.repo, "commit", "--quiet", "-m", "Merge feature PR")
         self.assertFalse(Path(self.repo, ticket).parent.exists())
 
-        with (mock.patch.object(cli, "finished_pr_head", return_value=pr_head),
+        merged_pr = {"state": "MERGED", "headRefName": "feat/f", "number": 7}
+        gh, _ = self.gh_answers(merged_pr)
+        with (gh,
               mock.patch.object(cli, "fleet_state", return_value=({"agents": []}, [], {})),
               redirect_stdout(io.StringIO()) as output):
-            self.assertEqual(cli.cleanup(["f", "--repo", self.repo]), 0)
+            self.assertEqual(cli.cleanup(["f", "--pr", "7", "--repo", self.repo]), 0)
 
         self.assertEqual(json.loads(output.getvalue())["kept"], [
             {"ticket": "001", "reason": "offline-builder isn't connected"},
         ])
+
+    def test_cleanup_tears_down_when_feat_was_rewritten_after_the_merge(self):
+        # A close-out squash rewrote feat/f: the ticket's merge commit is no
+        # longer an ancestor of the branch, and cleanup no longer cares.
+        start = gitops.output(self.repo, "rev-parse", "master")
+        self.push_branch("feat/f", "master", ("feature.txt", "feature side\n"))
+        landed = self.remote_ref("feat/f")
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "001", {
+            "merged": {"tip": landed, "commit": landed},
+            "placement": {"host": "builder", "workspace_id": "wks_1", "start": start},
+        })
+        gitops.git(self.repo, "checkout", "--quiet", "master")
+        gitops.git(self.repo, "merge", "--quiet", "--squash", "feat/f")
+        gitops.git(self.repo, "commit", "--quiet", "-m", "Squash the feature")
+        gitops.git(self.repo, "branch", "-f", "feat/f", "HEAD")
+        ancestor_check = gitops.git(self.repo, "merge-base", "--is-ancestor",
+                                    landed, "feat/f", check=False)
+        self.assertNotEqual(ancestor_check.returncode, 0)
+
+        host = mock.Mock(label="builder", online=True)
+        torn_down = []
+
+        def tear_down(host, key, feature, ticket_id, placement, tip):
+            torn_down.append((ticket_id, tip))
+
+        merged_pr = {"state": "MERGED", "headRefName": "feat/f", "number": 1234}
+        gh, gh_commands = self.gh_answers(merged_pr)
+        with (gh,
+              mock.patch.object(cli, "fleet_state", return_value=({"agents": []}, [host], {})),
+              mock.patch.object(cli, "workspace_is_empty", return_value=None),
+              mock.patch.object(cli.workspaces, "tear_down", side_effect=tear_down),
+              redirect_stdout(io.StringIO()) as output):
+            self.assertEqual(cli.cleanup(["f", "--pr", "1234", "--repo", self.repo]), 0)
+
+        self.assertEqual(gh_commands, [
+            ["gh", "pr", "view", "1234", "--repo", self.REPO_KEY,
+             "--json", "state,headRefName,number"],
+        ])
+        self.assertEqual(torn_down, [("001", landed)])
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["removed"], ["001"])
+        self.assertEqual(report["kept"], [])
+
+    def test_cleanup_refuses_an_open_pr_removing_and_archiving_nothing(self):
+        start = gitops.output(self.repo, "rev-parse", "master")
+        self.push_branch("feat/f", "master", ("feature.txt", "feature side\n"))
+        landed = self.remote_ref("feat/f")
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "001", {
+            "merged": {"tip": landed, "commit": landed},
+            "placement": {"host": "builder", "workspace_id": "wks_1", "start": start},
+        })
+
+        open_pr = {"state": "OPEN", "headRefName": "feat/f", "number": 7}
+        gh, _ = self.gh_answers(open_pr)
+        with (gh,
+              mock.patch.object(cli, "fleet_state") as fleet_state,
+              self.assertRaisesRegex(cli.fleet.FleetError, "not merged or closed")):
+            cli.cleanup(["f", "--pr", "7", "--repo", self.repo])
+
+        fleet_state.assert_not_called()
+        self.assertIn("placement", self.ticket_state())
+
+    def test_cleanup_without_pr_or_abandon_is_a_usage_error(self):
+        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            cli.cleanup(["f", "--repo", self.repo])
+        self.assertIn("one of the arguments --pr --abandon is required", error.getvalue())
+
+    def test_cleanup_refuses_pr_and_abandon_together(self):
+        with redirect_stderr(io.StringIO()) as error, self.assertRaises(SystemExit):
+            cli.cleanup(["f", "--pr", "7", "--abandon", "--repo", self.repo])
+        self.assertIn("not allowed with argument", error.getvalue())
 
     def test_abandon_cleans_up_without_a_pr_against_the_pushed_tip(self):
         start = gitops.output(self.repo, "rev-parse", "master")
@@ -122,14 +212,14 @@ class MergeTests(unittest.TestCase):
         def tear_down(host, key, feature, ticket_id, placement, tip):
             torn_down.append((ticket_id, tip))
 
-        with (mock.patch.object(cli, "finished_pr_head") as pr_head,
+        with (mock.patch.object(cli, "check_pr_finished") as pr_check,
               mock.patch.object(cli, "fleet_state", return_value=({"agents": []}, [host], {})),
               mock.patch.object(cli, "workspace_is_empty", return_value=None),
               mock.patch.object(cli.workspaces, "tear_down", side_effect=tear_down),
               redirect_stdout(io.StringIO()) as output):
             self.assertEqual(cli.cleanup(["f", "--abandon", "--repo", self.repo]), 0)
 
-        pr_head.assert_not_called()
+        pr_check.assert_not_called()
         self.assertEqual(torn_down, [("001", pushed)])
         report = json.loads(output.getvalue())
         self.assertEqual(report["removed"], ["001"])
@@ -284,29 +374,36 @@ class MergeTests(unittest.TestCase):
         self.assertIsNone(self.remote_ref("feat/f"))
 
 
-class FinishedPrTests(unittest.TestCase):
-    """Which PR states let cleanup run, with gh and the fetch stubbed out."""
+class PrCheckTests(unittest.TestCase):
+    """Which PRs cleanup's --pr check accepts, with gh stubbed out."""
 
-    def pr_head(self, returncode, pr):
+    KEY = "example.invalid/test/repo"
+
+    def check(self, returncode, pr):
         result = mock.Mock(returncode=returncode, stdout=json.dumps(pr))
-        with (mock.patch.object(cli.subprocess, "run", return_value=result),
-              mock.patch.object(cli.gitops, "git") as git):
-            head = cli.finished_pr_head("/repo", "example.invalid/test/repo", "f")
-        git.assert_called_once_with("/repo", "fetch", "--quiet", "origin", "refs/pull/7/head")
-        return head
+        with mock.patch.object(cli.subprocess, "run", return_value=result) as gh:
+            cli.check_pr_finished("/repo", self.KEY, "f", 7)
+        gh.assert_called_once_with(
+            ["gh", "pr", "view", "7", "--repo", self.KEY,
+             "--json", "state,headRefName,number"],
+            cwd="/repo", capture_output=True, text=True)
 
-    def test_a_merged_or_closed_pr_gives_its_head(self):
+    def test_a_merged_or_closed_pr_for_the_feature_branch_passes(self):
         for state in ("MERGED", "CLOSED"):
             with self.subTest(state=state):
-                pr = {"state": state, "number": 7, "headRefOid": "abc123"}
-                self.assertEqual(self.pr_head(0, pr), "abc123")
+                self.check(0, {"state": state, "headRefName": "feat/f", "number": 7})
 
     def test_an_open_or_missing_pr_refuses(self):
-        for returncode, pr in ((0, {"state": "OPEN", "number": 7, "headRefOid": "abc123"}),
+        for returncode, pr in ((0, {"state": "OPEN", "headRefName": "feat/f", "number": 7}),
                                (1, {})):
             with self.subTest(pr=pr), self.assertRaisesRegex(
-                    cli.fleet.FleetError, "no merged or closed PR"):
-                self.pr_head(returncode, pr)
+                    cli.fleet.FleetError, "nothing cleaned up"):
+                self.check(returncode, pr)
+
+    def test_a_pr_for_another_branch_refuses(self):
+        pr = {"state": "MERGED", "headRefName": "feat/other-feature", "number": 7}
+        with self.assertRaisesRegex(cli.fleet.FleetError, "not feat/f"):
+            self.check(0, pr)
 
 
 if __name__ == "__main__":

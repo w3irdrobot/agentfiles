@@ -35,8 +35,10 @@ together.
 ## Finishing
 
 - `capstan-cleanup` — tear down a feature after its PR merges or closes; keep
-  and report anything unsafe. `--abandon` tears down a feature dropped before
-  it had a PR, keeping any worktree with work that isn't on origin.
+  and report anything unsafe. `--pr <number>` names the feature's merged or
+  closed PR; `--abandon` tears down a feature dropped before it had a PR,
+  keeping any worktree with work that isn't on origin. One of the two is
+  required.
 
 ## Helper
 
@@ -216,7 +218,9 @@ gets 15 minutes.
 
 `capstan-cleanup` runs `tear_down` once the checkout passes the checks a plain
 worktree gets: nothing uncommitted, no local files added since set-up, and
-still on the branch at the expected commit. It passes `--repo`, `--feature`,
+still on the branch at the expected commit. An ignored file under a `target/`
+or `node_modules/` directory doesn't count as a local file: builds regenerate
+what sits there, public key copies included. It passes `--repo`, `--feature`,
 `--ticket`, `--branch`, the `--directory` and `--checkout` that set-up
 reported, and `--commit`, the commit the branch is at. The command removes the
 folder, the worktree, and the local branch if it's still at `--commit`. It

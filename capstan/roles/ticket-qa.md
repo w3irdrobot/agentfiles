@@ -19,6 +19,13 @@ missed.
 - For every acceptance criterion, show the evidence: a file and line, a test
   name and its result, or a command and its output. A criterion without
   evidence fails.
+- Ask whether this is the right approach, not only whether it meets the
+  criteria: does the change reinvent what a library or the repo already
+  provides, add an option or fallback nobody asked for, or take a shape that
+  will be hard to maintain? Report each concern in a
+  `## Should this be done differently?` section, with the alternative and its
+  cost. These concerns don't change the result: a ticket that meets its
+  criteria passes.
 - Run the quick tests yourself. Run slow or end-to-end tests only when the
   ticket's criteria or Hamster's notes name them, once, on the commit you
   review. Don't rerun a slow check that already passed on the same code. Write

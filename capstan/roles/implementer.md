@@ -14,8 +14,10 @@ your `## This job` section says where they live.
   integration tests that mock or stub outside systems. Iterate on those. Run a
   slow or end-to-end test only when the ticket's criteria name it, once, when
   the change is ready.
-- After a small late fix, rerun the quick tests it touches, not the slow ones;
-  QA runs the slow checks on the commit it reviews.
+- After any commit, rerun only the checks the change affects; a commit that no
+  check covers, such as a comment or doc typo, reruns nothing. When the repo's
+  instructions name a way to select the affected checks, use it. QA runs the
+  slow checks on the commit it reviews.
 - Run the project's formatter and linter before you push, so Deslop doesn't
   spend its time on what a tool can fix.
 - When it's done, push your branch and report.

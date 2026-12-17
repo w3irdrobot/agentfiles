@@ -31,6 +31,10 @@ and nothing else, so end every job with the report your role asks for.
   commit or push fails for a configuration reason, stop and report it.
 - Read the repository's own instruction files (`AGENTS.md`, `CLAUDE.md`, and the
   like) and use its pinned environment. No sudo or global installs.
+- Run the repo's tools inside the environment its instructions name, such as a
+  Nix devshell. When a tool is missing or resolves outside that environment,
+  check `command -v <tool>` and `node.md`, and fix `PATH` in your own shell
+  before reporting `blocked`. Say in your report what you changed.
 - Read `~/.config/agent-config/node.md` when it exists; it says where big build
   output goes on this machine and how many heavy jobs it can run.
 - Leave `TMPDIR` alone. Keep scratch outside the repository, and delete your

@@ -1033,23 +1033,30 @@ def gate(argv):
     return 0
 
 
-def finished_pr_head(repo, key, feature):
-    """The head commit of the feature's merged or closed PR in this repo, fetched locally.
+def check_pr_finished(repo, key, feature, number):
+    """Check the recorded PR's repository, head branch name, and state.
 
-    A closed PR counts: the feature was dropped, and its workspaces should go
-    just the same. Pinned to the repo with `--repo`, so a fork's PR from a
-    same-named branch can't stand in for it.
+    `--repo` selects the repo the PR targets. The head branch name must match
+    `feat/<feature>`, which a fork can also use. Cleanup trusts the PR number
+    Hamster recorded for this run (D-001). Tidies, rebases, and squashes can
+    change the commits without changing that number. A closed PR counts so
+    dropped features can be cleaned up too.
     """
     result = subprocess.run(
-        ["gh", "pr", "view", f"feat/{feature}", "--repo", key,
-         "--json", "state,number,headRefOid"],
+        ["gh", "pr", "view", str(number), "--repo", key,
+         "--json", "state,headRefName,number"],
         cwd=repo, capture_output=True, text=True)
     pr = json.loads(result.stdout) if result.returncode == 0 else {}
-    if pr.get("state") not in ("MERGED", "CLOSED"):
-        raise fleet.FleetError(f"no merged or closed PR for feat/{feature} in {key}; "
+    if not pr:
+        raise fleet.FleetError(f"no PR {number} in {key}; nothing cleaned up")
+    if pr.get("headRefName") != f"feat/{feature}":
+        raise fleet.FleetError(f"PR {number} in {key} is for branch "
+                               f"{pr.get('headRefName')}, not feat/{feature}; "
                                "nothing cleaned up")
-    gitops.git(repo, "fetch", "--quiet", "origin", f"refs/pull/{pr['number']}/head")
-    return pr["headRefOid"]
+    if pr.get("state") not in ("MERGED", "CLOSED"):
+        raise fleet.FleetError(f"PR {number} for feat/{feature} in {key} is "
+                               f"{pr.get('state')}, not merged or closed; "
+                               "nothing cleaned up")
 
 
 def is_feature_agent(agent, key, feature):
@@ -1069,24 +1076,6 @@ def archive_feature_agents(snapshot, key, feature):
         fleet.paseo("archive-agent", "--agent", agent["id"], *server)
         archived.append(agent["id"])
     return archived
-
-
-def check_tickets_in_pr(repo, ticket_states, pr_head):
-    """Refuse the whole cleanup unless every merged ticket landed in the feature's PR.
-
-    Checked before anything is archived: a reused feature name could otherwise
-    find an older merged PR and archive the current run's workers.
-    """
-    merged = {ticket_id: state["merged"]["commit"]
-              for ticket_id, state in ticket_states.items() if state.get("merged")}
-    outside = [ticket_id for ticket_id, commit in merged.items()
-               if gitops.git(repo, "merge-base", "--is-ancestor", commit, pr_head,
-                             check=False).returncode != 0]
-    if not merged or outside:
-        detail = (f"ticket(s) {', '.join(outside)} aren't in it" if outside
-                  else "no ticket was merged")
-        raise fleet.FleetError(f"the feature's PR doesn't match this run: {detail}; "
-                               "nothing cleaned up")
 
 
 def workspace_is_empty(host, workspace_id):
@@ -1140,21 +1129,23 @@ def cleanup(argv):
         description="Tear down a feature after its PR merges or closes; "
                     "keep and report anything unsafe.")
     parser.add_argument("feature")
-    parser.add_argument("--abandon", action="store_true",
-                        help="tear down a feature dropped before it had a PR")
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--pr", type=int, metavar="NUMBER",
+                      help="the feature's merged or closed PR, as Hamster recorded it")
+    mode.add_argument("--abandon", action="store_true",
+                      help="tear down a feature dropped before it had a PR")
     parser.add_argument("--repo", default=".", help="repository (default: current directory)")
     args = parser.parse_args(argv)
 
     gitops.check_name("feature", args.feature)
     repo = repo_root(args.repo)
     key = gitops.repo_key(gitops.output(repo, "config", "--get", "remote.origin.url"))
-    pr_head = None if args.abandon else finished_pr_head(repo, key, args.feature)
+    if not args.abandon:
+        check_pr_finished(repo, key, args.feature, args.pr)
     report = {"archived_agents": [], "removed": [], "kept": []}
 
     with state_lock("dispatch"):
         ticket_states = feature_states(key, args.feature)
-        if pr_head:
-            check_tickets_in_pr(repo, ticket_states, pr_head)
         pushed = wip_tips(repo, args.feature) if args.abandon else None
         snapshot, fleet_hosts, _ = fleet_state()
         by_label = {host.label: host for host in fleet_hosts}
