@@ -16,6 +16,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import time
 import tempfile
 import textwrap
 import unittest
@@ -803,6 +804,36 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
         self.assertIn("[fail] maple-agent.service not active", result.stdout)
+        self.assertNotIn("maple-agent login", result.stdout)
+
+    def test_maple_service_inactive_with_remote_status_available_fails_verify(self):
+        # The stub fails only for maple-agent.service; the status file is
+        # present, so the CLI answers and the service failure is real.
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] maple-agent.service not active", result.stdout)
+        self.assertNotIn("waits for login", result.stdout)
+        # The status is still parsed and reported.
+        self.assertIn("[todo] Maple Agent: remote access not enabled", result.stdout)
+
+    def test_maple_service_inactive_with_remote_status_unavailable_is_a_todo(self):
+        (self.node_home / "maple-remote-status.json").unlink()
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[todo] maple-agent.service: waits for login; "
+            "ssh to node, run `maple-agent login`, then `maple-agent remote enable` and pair",
+            result.stdout,
+        )
+        self.assertNotIn("[fail] maple-agent.service", result.stdout)
+        # The login step is named once, not repeated by the remote check.
+        self.assertEqual(result.stdout.count("maple-agent login"), 1)
 
     def write_maple_feed(self, version):
         (self.node_home / "maple-feed.json").write_text(json.dumps({
@@ -1082,7 +1113,8 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] anytype: listening on 127.0.0.1:31012", result.stdout)
         self.assertIn(
             "[todo] Anytype: log in with the node's bot account, join the Space, "
-            "and write ~/.config/capstan/anytype.yaml (see capstan/README.md)",
+            "and write ~/.config/capstan/anytype.yaml "
+            "(see \"Anytype bot setup\" in keel/README.md)",
             result.stdout,
         )
 
@@ -1120,6 +1152,132 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[fail] anytype: anytype --version failed", result.stdout)
         self.assertIn("[fail] anytype.service not active", result.stdout)
         self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+
+    def write_anytype_cli(self, body):
+        write_exec(self.node_home / ".local/bin/anytype", body)
+
+    def anytype_status_stub(self, status_body, exit_code):
+        # Mirrors the real v0.5.4 `anytype --json auth status`: a JSON
+        # envelope on stdout and a non-zero exit when no account is logged in.
+        return textwrap.dedent(f"""\
+            #!/bin/bash
+            if [[ "$1" == "--version" ]]; then
+                echo 'anytype-cli v0.5.4 (2026-11-17 21:14:00)'
+                exit 0
+            fi
+            if [[ "$1" == "--json" && "$2" == "auth" && "$3" == "status" ]]; then
+                cat <<'JSON'
+            {status_body}
+            JSON
+                exit {exit_code}
+            fi
+            exit 1
+            """)
+
+    def test_anytype_port_closed_with_no_account_is_a_todo(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        # Real v0.5.4 shape for a fresh HOME, with a sentinel in place of
+        # the account identifiers it prints.
+        status = json.dumps({
+            "schema_version": 1,
+            "state": "needs_input",
+            "result": {
+                "account": {
+                    "authenticated": False,
+                    "observation": "configured",
+                    "name": "SENTINEL-ACCOUNT-NAME",
+                    "account_key": "SENTINEL-ACCOUNT-KEY",
+                },
+            },
+        })
+        self.write_anytype_cli(self.anytype_status_stub(status, 2))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            '[todo] Anytype: no account logged in; see "Anytype bot setup" in keel/README.md',
+            result.stdout,
+        )
+        self.assertNotIn("[fail] anytype: not listening", result.stdout)
+        self.assertNotIn("SENTINEL-ACCOUNT-NAME", result.stdout + result.stderr)
+        self.assertNotIn("SENTINEL-ACCOUNT-KEY", result.stdout + result.stderr)
+
+    def test_anytype_port_closed_with_logged_in_account_fails(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        status = json.dumps({
+            "schema_version": 1,
+            "state": "ready",
+            "result": {
+                "account": {
+                    "authenticated": True,
+                    "observation": "configured",
+                    "name": "SENTINEL-ACCOUNT-NAME",
+                    "account_key": "SENTINEL-ACCOUNT-KEY",
+                },
+            },
+        })
+        self.write_anytype_cli(self.anytype_status_stub(status, 0))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
+        self.assertNotIn("SENTINEL-ACCOUNT-NAME", result.stdout + result.stderr)
+        self.assertNotIn("SENTINEL-ACCOUNT-KEY", result.stdout + result.stderr)
+
+    def test_anytype_port_closed_with_non_json_status_fails(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        self.write_anytype_cli(self.anytype_status_stub("auth status unavailable", 2))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
+
+    def test_anytype_port_closed_with_crashed_status_fails(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        status = json.dumps({"result": {"account": {"authenticated": False}}})
+        self.write_anytype_cli(self.anytype_status_stub(status, 139))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
+
+    def test_anytype_auth_status_timeout_fails_verify(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        # Keep the real timeout behavior, with a shorter wait for the test.
+        write_exec(self.node_bin / "timeout", '#!/bin/bash\nshift\nexec /usr/bin/timeout 0.2 "$@"\n')
+        self.write_anytype_cli(textwrap.dedent("""\
+            #!/bin/bash
+            if [[ "$1" == "--version" ]]; then
+                echo 'anytype-cli v0.5.4 (2026-11-17 21:14:00)'
+                exit 0
+            fi
+            if [[ "$1" == "--json" && "$2" == "auth" && "$3" == "status" ]]; then
+                echo '{"result":{"account":{"authenticated":false}}}'
+                exec sleep 60
+            fi
+            exit 1
+            """))
+
+        start = time.monotonic()
+        result = self.keel("verify", "builder-1")
+        elapsed = time.monotonic() - start
+
+        self.assertLess(elapsed, 10, "verify should bound the auth status probe")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
 
     def test_capstan_backends_check_is_skipped_when_the_setting_is_absent(self):
         result = self.keel("verify", "builder-1")

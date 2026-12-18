@@ -720,14 +720,35 @@ maple_version_newer() {
 	return 1
 }
 
+# Fetch `maple-agent remote status` once per probe run and remember the
+# outcome, so the service check and the remote check agree and the CLI runs
+# at most once. Keep the raw status on the node: error text and peer details
+# may identify the account or its paired machines.
+maple_remote_status_checked=false
+maple_remote_status=""
+maple_remote_status_available=false
+maple_service_login_todo=false
+
+check_maple_remote_status() {
+	if [[ "$maple_remote_status_checked" != true ]]; then
+		if maple_remote_status="$(maple-agent remote status </dev/null 2>/dev/null)"; then
+			maple_remote_status_available=true
+		fi
+		maple_remote_status_checked=true
+	fi
+}
+
 verify_maple_remote() {
-	local status summary
+	local summary
 	local next_steps='ssh to node, run `maple-agent login`, then `maple-agent remote enable` and pair'
 
-	# Keep the raw status on the node. Error text and peer details may
-	# identify the account or its paired machines.
-	if ! status="$(maple-agent remote status </dev/null 2>/dev/null)"; then
-		emit TODO "Maple Agent: remote status unavailable; $next_steps"
+	check_maple_remote_status
+	if [[ "$maple_remote_status_available" != true ]]; then
+		# The service check already emitted the login step when both are
+		# down; don't repeat it.
+		if [[ "$maple_service_login_todo" != true ]]; then
+			emit TODO "Maple Agent: remote status unavailable; $next_steps"
+		fi
 		return
 	fi
 
@@ -740,7 +761,7 @@ verify_maple_remote() {
 		elif (.peers | type) != "array" then "paired peer status unavailable"
 		elif (.peers | length) == 0 then "no paired peers"
 		else (.peers | length | tostring) end
-	' <<<"$status" 2>/dev/null)" || summary="remote status unavailable"
+	' <<<"$maple_remote_status" 2>/dev/null)" || summary="remote status unavailable"
 
 	if [[ "$summary" =~ ^[0-9]+$ ]]; then
 		emit DONE "Maple Agent: remote access ready, $summary paired"
@@ -759,8 +780,10 @@ if [[ "$enable_maple" == "true" ]]; then
 	if [[ "$maple_arch" != "x86_64" ]]; then
 		emit NOTE "Maple Agent: no Linux build for $maple_arch"
 	else
+		maple_cli_available=false
 		maple_version=""
 		if command -v maple-agent >/dev/null 2>&1; then
+			maple_cli_available=true
 			if ! maple_version="$(maple-agent --version </dev/null 2>/dev/null)" ||
 				[[ -z "$maple_version" ]]; then
 				maple_receipt="$HOME/.local/share/maple-agent-installer/prod.json"
@@ -780,8 +803,20 @@ if [[ "$enable_maple" == "true" ]]; then
 
 		if systemctl --user is-active --quiet maple-agent.service 2>/dev/null; then
 			emit OK "maple-agent.service active"
-		else
+		elif [[ "$maple_cli_available" != true ]]; then
 			emit FAIL "maple-agent.service not active"
+		else
+			# On a fresh node nobody has logged in yet, so the service is
+			# expected to be down. `remote status` doubles as the login
+			# probe: when it fails, point at the login step instead of
+			# reporting a failure.
+			check_maple_remote_status
+			if [[ "$maple_remote_status_available" == true ]]; then
+				emit FAIL "maple-agent.service not active"
+			else
+				maple_service_login_todo=true
+				emit TODO "maple-agent.service: waits for login; ssh to node, run \`maple-agent login\`, then \`maple-agent remote enable\` and pair"
+			fi
 		fi
 
 		# An upgrade staged by `keel configure --upgrade maple` waits for the
@@ -812,7 +847,9 @@ if [[ "$enable_maple" == "true" ]]; then
 			fi
 		fi
 
-		verify_maple_remote
+		if [[ "$maple_cli_available" == true ]]; then
+			verify_maple_remote
+		fi
 	fi
 fi
 
@@ -934,15 +971,26 @@ if [[ "$enable_anytype" == "true" ]]; then
 	anytype_port=31012
 	if python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$anytype_port" </dev/null >/dev/null 2>&1; then
 		emit OK "anytype: listening on 127.0.0.1:$anytype_port"
-	else
+	elif ! command -v anytype >/dev/null 2>&1; then
 		emit FAIL "anytype: not listening on 127.0.0.1:$anytype_port"
+	else
+		# `anytype --json auth status` can exit 2 when no account is logged in.
+		# Keep the account details on the node and check for explicit confirmation.
+		anytype_status_rc=0
+		anytype_status="$(timeout 10 anytype --json auth status </dev/null 2>/dev/null)" || anytype_status_rc=$?
+		if [[ "$anytype_status_rc" == 0 || "$anytype_status_rc" == 2 ]] &&
+			jq -es 'length == 1 and .[0].result.account.authenticated == false' <<<"$anytype_status" >/dev/null 2>&1; then
+			emit TODO "Anytype: no account logged in; see \"Anytype bot setup\" in keel/README.md"
+		else
+			emit FAIL "anytype: not listening on 127.0.0.1:$anytype_port"
+		fi
 	fi
 
 	# Check file existence only; never read or print API keys from anytype.yaml.
 	if [[ -f "$HOME/.config/capstan/anytype.yaml" ]]; then
 		emit DONE "Anytype: ~/.config/capstan/anytype.yaml present"
 	else
-		emit TODO "Anytype: log in with the node's bot account, join the Space, and write ~/.config/capstan/anytype.yaml (see capstan/README.md)"
+		emit TODO "Anytype: log in with the node's bot account, join the Space, and write ~/.config/capstan/anytype.yaml (see \"Anytype bot setup\" in keel/README.md)"
 	fi
 fi
 

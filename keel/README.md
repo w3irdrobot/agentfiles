@@ -264,7 +264,7 @@ checkout.
   `~/.local/bin/anytype` and runs `anytype.service` (`anytype serve`) as a user
   service listening on `127.0.0.1:31012` (D-079). Account setup, joining the
   Space, and writing `~/.config/capstan/anytype.yaml` stay manual — see
-  [capstan/README.md](../capstan/README.md#ticket-backends) (D-078).
+  [Anytype bot setup](#anytype-bot-setup).
 - **`gui`:** Opt-in (`gui: true`, default `false`). Installs a minimal X11
   desktop from Fedora (TigerVNC's `Xvnc`, XFCE, Mesa software OpenGL and
   Vulkan, the AT-SPI accessibility stack, fonts, `ffmpeg-free`) and runs it as
@@ -361,6 +361,50 @@ when signing is enabled, login status/commands for enabled `claude`,
 `~/.config/capstan/anytype.yaml` exists when Anytype is enabled)
 without failing on pending logins and without ever printing private keys,
 tokens, password hashes, or auth-store contents.
+
+### Anytype bot setup
+
+Keel installs and runs the `anytype` CLI and its user service but never logs
+it in; on a fresh node `keel verify` reports `[todo]` until the bot account
+exists (D-092). Do this once per node, as the node's execution user over SSH:
+
+```bash
+anytype auth create <node>-bot        # prints the account key once; store it in Bitwarden
+anytype auth status
+anytype space join "<invite link from the Anytype app's share settings>"
+anytype space list                    # the Space appears, after approval if the invite needs it
+anytype auth apikey create <node> --space "<Space>" --read-only   # --read-write only for a Hamster node
+mkdir -p ~/.config/capstan && chmod 700 ~/.config/capstan
+read -rsp 'Anytype API key: ' KEY; echo
+umask 077
+cat > ~/.config/capstan/anytype.yaml <<YAML
+url: http://127.0.0.1:31012
+api_version: "2025-11-08"
+spaces:
+  <Space>:
+    api_key: "$KEY"
+YAML
+unset KEY
+```
+
+- `anytype auth create` prints the account key exactly once. Store it in
+  Bitwarden before moving on. Don't pass `--listen-address`: the CLI
+  remembers it, and Keel expects the default `127.0.0.1:31012`.
+- The invite link comes from the Anytype app's share settings for the Space
+  (`anytype://invite/?cid=<cid>&key=<key>`). If the invite needs approval,
+  `anytype space list` shows the Space only after it is approved.
+- `--read-only` is enough for a worker node; only a shared PM/worker node
+  (a Hamster node) gets `--read-write`.
+- `api_version` is the version Capstan speaks; `capstan/README.md` documents
+  the same value. Change both together if it ever moves.
+- `read -s` keeps the key out of shell history; `umask 077` and the `chmod 700`
+  keep it unreadable by anyone but the node's user.
+- If `keel verify` still reports the port closed after this, restart the
+  user service with `systemctl --user restart anytype.service`.
+
+Capstan reads `anytype.yaml` to talk to the Space over the local HTTP API;
+see [capstan/README.md](../capstan/README.md#ticket-backends) for what it does
+with it.
 
 ### Upgrade components
 
