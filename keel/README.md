@@ -10,7 +10,7 @@ Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
   `agent` execution user).
 - `ansible/`, the `site.yaml` playbook and core coding-node roles (`base`,
   `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `paseo`,
-  `anytype`, `gui`, `agentfiles`)
+  `anytype`, `gui`, `playwright`, `agentfiles`)
   that `keel configure` runs.
 - `templates/aws-fleet/`, the starter fleet `keel init` writes into an empty
   directory.
@@ -136,6 +136,7 @@ defaults:
   paseo_relay: false
   anytype: false
   gui: false
+  playwright: false
   capstan: true
   capstan_backends:
     github.com/w3irdrobot/agentfiles:
@@ -155,8 +156,9 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
-`paseo_relay` (`false`), `anytype` (`false`), `gui` (`false`), `capstan` (`true`), and
-`agentfiles_pull_timer` (`true`). `capstan_backends` is absent by default:
+`paseo_relay` (`false`), `anytype` (`false`), `gui` (`false`),
+`playwright` (`false`), `capstan` (`true`), and `agentfiles_pull_timer`
+(`true`). `capstan_backends` is absent by default:
 a mapping in the shape of `~/.config/capstan/backends.yaml`'s `repos:` stanza
 (each key a repository path, each value a mapping with a non-empty string
 `backend` and only string values). When set, `keel configure` writes it to
@@ -177,7 +179,7 @@ folders must hold a valid public key, or the run stops before Ansible), writes
 the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
 checkout.
 
-`site.yaml` runs twelve roles in order (each tagged with its role name):
+`site.yaml` runs fourteen roles in order (each tagged with its role name):
 
 - **`base`:** Sets the hostname, formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
@@ -288,6 +290,18 @@ checkout.
   edits `.bashrc`, registers MCP servers in agent configs, and turns
   telemetry on) and never registers CUA as an MCP server anywhere. See
   [Drive the desktop with CUA Driver](#drive-the-desktop-with-cua-driver).
+- **`playwright`:** Opt-in (`playwright: true`, default `false`, independent
+  of `gui`). Installs the Fedora runtime libraries Playwright's bundled
+  Chromium, Firefox, and WebKit builds load (D-090), derived from what those
+  builds actually need on Fedora — not from `install-deps`, which doesn't
+  support Fedora. Keel installs no Node, no Playwright, and no browsers:
+  each project runs `npx playwright install` itself, which downloads the
+  browser builds its own `@playwright/test` version expects into
+  `~/.cache/ms-playwright`, and prints an unsupported-host warning on Fedora
+  that is safe to ignore. Tests run headless by default. Known gap: the
+  WebKit build Playwright 1.66 downloads on unsupported hosts needs four
+  sonames Fedora 45 doesn't ship (listed in the role's `vars/main.yaml`), so
+  WebKit fails at test time there while Chromium and Firefox pass.
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), and writes `~/.config/agent-config/node.md` once
@@ -362,6 +376,8 @@ for execution-user checks) for every enabled component (D-058):
   device, and the AT-SPI registry on the session bus (checked inside
   `keel-gui-env`), the pinned `cua-driver`'s version, and a screenshot of
   `:1` through it (checked into a temp file that is deleted afterward),
+  opt-in Playwright's browser runtime packages (`rpm -q` over the role's list,
+  one line naming anything missing),
   `~/.config/capstan/backends.yaml` listing the same repositories as
   `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
   links, `node.md`, and `keel-agentfiles-sync.timer`.

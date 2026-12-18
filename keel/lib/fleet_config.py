@@ -57,6 +57,7 @@ SETTINGS = (
     Setting("paseo_relay", "bool", False, "keel_enable_paseo_relay"),
     Setting("anytype", "bool", False, "keel_enable_anytype"),
     Setting("gui", "bool", False, "keel_enable_gui"),
+    Setting("playwright", "bool", False, "keel_enable_playwright"),
     Setting("capstan", "bool", True, "keel_enable_capstan"),
     # Absent by default: no hostvar is emitted unless keel.yaml sets it, so
     # roles gate on `is defined` (D-080).

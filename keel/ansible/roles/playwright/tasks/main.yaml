@@ -1,0 +1,10 @@
+---
+# The opt-in system libraries for Playwright's bundled browsers (D-090).
+# One dnf task is the whole role: no browsers, no Node, no services, so
+# `--check` reports the pending install and installs nothing.
+
+- name: Install the Playwright browser runtime libraries
+  ansible.builtin.dnf:
+    name: "{{ keel_playwright_packages }}"
+    state: present
+  when: keel_enable_playwright | bool

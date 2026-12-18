@@ -18,6 +18,8 @@ verify_node_failed=false
 verify_probe_had_result=false
 verify_root_keys=""
 verify_agent_keys=""
+# The playwright role's package list, read once per run in verify_fleet.
+verify_playwright_packages=""
 # The Maple feed URL matches roles/maple/defaults/main.yaml. The probe's
 # check is informational, so it is a plain fetch without a signature check.
 verify_maple_feed_url="https://updates.maple.ai/agent/stable/linux/latest.json"
@@ -112,6 +114,19 @@ verify_load_ssh_options() {
 	while IFS= read -r -d '' option; do
 		verify_ssh_options+=("$option")
 	done < <(ssh_key_options "$user")
+}
+
+# The package list the playwright role installs, read from its vars so verify
+# and configure can't drift apart. One package name per word; dnf package
+# names never contain whitespace.
+verify_playwright_package_list() {
+	# $PYTHON is keel-tools' python3, which carries PyYAML.
+	"$PYTHON" -c '
+import sys, yaml
+
+packages = yaml.safe_load(open(sys.argv[1]))["keel_playwright_packages"]
+print(" ".join(packages))
+' "$(agentfiles_root)/keel/ansible/roles/playwright/vars/main.yaml"
 }
 
 verify_parse_probe_output() {
@@ -418,6 +433,7 @@ verify_run_exec_probe() {
 	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
 	local enable_paseo="${13}" enable_anytype="${14}"
 	local capstan_backends="${15}" node_name="${16}" enable_gui="${17}"
+	local enable_playwright="${18}" playwright_packages="${19}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -438,6 +454,8 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$verify_maple_feed_url")"
 	remote_cmd+=" $(verify_shell_quote "$node_name")"
 	remote_cmd+=" $(verify_shell_quote "$enable_gui")"
+	remote_cmd+=" $(verify_shell_quote "$enable_playwright")"
+	remote_cmd+=" $(verify_shell_quote "$playwright_packages")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -461,6 +479,8 @@ capstan_backends="${13}"
 maple_feed_url="${14}"
 node_name="${15}"
 enable_gui="${16}"
+enable_playwright="${17}"
+playwright_packages="${18}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -1170,6 +1190,24 @@ if [[ "$enable_gui" == "true" ]]; then
 		)
 	fi
 fi
+
+# 12. Playwright system libraries (opt-in)
+if [[ "$enable_playwright" == "true" ]]; then
+	# The role's package list, passed in from verify_one_node; rpm -q names
+	# must match the packages dnf installs.
+	read -ra playwright_pkgs <<<"$playwright_packages"
+	missing_playwright=()
+	for playwright_pkg in "${playwright_pkgs[@]}"; do
+		if ! rpm -q "$playwright_pkg" >/dev/null 2>&1; then
+			missing_playwright+=("$playwright_pkg")
+		fi
+	done
+	if ((${#missing_playwright[@]} == 0)); then
+		emit OK "playwright: all ${#playwright_pkgs[@]} browser runtime packages installed"
+	else
+		emit FAIL "playwright: missing $(join_by ', ' "${missing_playwright[@]}"); run \`keel configure\`"
+	fi
+fi
 EOF
 	)"; then
 		printf '  [fail] ssh %s@%s failed\n' "$exec_user" "$address"
@@ -1199,7 +1237,7 @@ verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
-	local enable_paseo enable_anytype capstan_backends enable_gui
+	local enable_paseo enable_anytype capstan_backends enable_gui enable_playwright
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -1216,6 +1254,7 @@ verify_one_node() {
 	enable_anytype="$(verify_hostvar "$hostvars_json" "$target" keel_enable_anytype)"
 	capstan_backends="$(verify_hostvar "$hostvars_json" "$target" keel_capstan_backends)"
 	enable_gui="$(verify_hostvar "$hostvars_json" "$target" keel_enable_gui)"
+	enable_playwright="$(verify_hostvar "$hostvars_json" "$target" keel_enable_playwright)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -1229,7 +1268,8 @@ verify_one_node() {
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
 		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
-		"$enable_anytype" "$capstan_backends" "$target" "$enable_gui"
+		"$enable_anytype" "$capstan_backends" "$target" "$enable_gui" \
+		"$enable_playwright" "$verify_playwright_packages"
 	verify_print_checklist "$target"
 }
 
@@ -1254,6 +1294,9 @@ verify_fleet() {
 	if ! fleet_hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
 		--fleet "$fleet" <<<"$nodes")"; then
 		die "couldn't build the fleet configuration from $fleet/keel.yaml"
+	fi
+	if ! verify_playwright_packages="$(verify_playwright_package_list)"; then
+		die "couldn't read the playwright package list from the playwright role"
 	fi
 	verify_select_targets "$nodes"
 	verify_validate_targets "$nodes"

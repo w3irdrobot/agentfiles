@@ -24,11 +24,14 @@ import textwrap
 import unittest
 import zlib
 
+import yaml
+
 from tests.pty_support import run_pty
 
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
 KEEL_GUI_ENV = ROOT / "keel/ansible/roles/gui/files/keel-gui-env"
+KEEL_PLAYWRIGHT_VARS = ROOT / "keel/ansible/roles/playwright/vars/main.yaml"
 
 
 def png_bytes(width, height):
@@ -1687,6 +1690,54 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
             "[fail] gui: cua-driver screenshot failed; run `cua-driver doctor`",
+            result.stdout,
+        )
+
+    def install_playwright_node(self, missing=()):
+        """A node with `playwright: true` whose rpm answers for every package
+        in the role's list except the named ones."""
+        (self.scratch / "keel.yaml").write_text("defaults:\n  playwright: true\n")
+        cases = "".join(f"  {name}) exit 1 ;;\n" for name in missing)
+        write_exec(self.node_bin / "rpm", textwrap.dedent(f"""\
+            #!/bin/bash
+            [[ "$1" == -q ]] || exit 2
+            case "$2" in
+            {cases}esac
+            exit 0
+            """))
+
+    def playwright_packages(self):
+        return yaml.safe_load(KEEL_PLAYWRIGHT_VARS.read_text())[
+            "keel_playwright_packages"
+        ]
+
+    def test_playwright_is_skipped_by_default(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("playwright", result.stdout)
+
+    def test_playwright_all_packages_installed_passes_verify(self):
+        self.install_playwright_node()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            f"[ok] playwright: all {len(self.playwright_packages())} "
+            "browser runtime packages installed",
+            result.stdout,
+        )
+
+    def test_playwright_missing_packages_fail_verify(self):
+        self.install_playwright_node(missing=("gtk4", "nss"))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        # The missing names come out in the role's list order.
+        self.assertIn(
+            "[fail] playwright: missing nss, gtk4; run `keel configure`",
             result.stdout,
         )
 

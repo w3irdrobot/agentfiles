@@ -34,5 +34,8 @@
     - role: gui
       when: keel_enable_gui | default(false) | bool
       tags: [gui]
+    - role: playwright
+      when: keel_enable_playwright | default(false) | bool
+      tags: [playwright]
     - role: agentfiles
       tags: [agentfiles]
