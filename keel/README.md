@@ -274,8 +274,20 @@ checkout.
   Nothing listens beyond loopback; watch it with `keel view` (D-087, D-088).
   Agents put a shell on the desktop with `eval "$(keel-gui-env)"`, which
   exports `DISPLAY=:1`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
-  `XDG_SESSION_TYPE=x11`, and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, and unsets
-  `WAYLAND_DISPLAY` and `NO_AT_BRIDGE`.
+  `XDG_SESSION_TYPE=x11`, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, and
+  `CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, and unsets `WAYLAND_DISPLAY` and
+  `NO_AT_BRIDGE`.
+  On x86_64 or aarch64 Linux it also installs the pinned, SHA-256-verified
+  `cua-driver` release (D-089) to `~/.local/bin/cua-driver` and runs its
+  daemon as `keel-gui-cua.service` (after the session, on the same display
+  and bus), because `cua-driver call` needs `cua-driver serve` running.
+  Telemetry is off through the driver's own switches: the role persists
+  `cua-driver telemetry disable` (`~/.cua-driver/config.json`), and
+  `CUA_DRIVER_RS_TELEMETRY_ENABLED=false` covers the daemon and any shell
+  that evaluated `keel-gui-env`. Keel never runs upstream's installer (it
+  edits `.bashrc`, registers MCP servers in agent configs, and turns
+  telemetry on) and never registers CUA as an MCP server anywhere. See
+  [Drive the desktop with CUA Driver](#drive-the-desktop-with-cua-driver).
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), and writes `~/.config/agent-config/node.md` once
@@ -346,9 +358,10 @@ for execution-user checks) for every enabled component (D-058):
   service, `daemon.listen` against the node's Tailscale IPv4, enabled provider
   commands, and relay state (`[note] paseo relay: on/off`), opt-in Anytype's
   version, user service, and `127.0.0.1:31012` TCP listener, the opt-in
-  desktop's two services, display `:1` at 1920x1080, a CPU (lavapipe) Vulkan
+  desktop's three services, display `:1` at 1920x1080, a CPU (lavapipe) Vulkan
   device, and the AT-SPI registry on the session bus (checked inside
-  `keel-gui-env`),
+  `keel-gui-env`), the pinned `cua-driver`'s version, and a screenshot of
+  `:1` through it (checked into a temp file that is deleted afterward),
   `~/.config/capstan/backends.yaml` listing the same repositories as
   `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
   links, `node.md`, and `keel-agentfiles-sync.timer`.
@@ -491,6 +504,49 @@ refused before anything connects.
 keel view personal-1
 keel view personal-1 --bootstrap     # force public_ip
 ```
+
+### Drive the desktop with CUA Driver
+
+On a `gui: true` node, agents drive the shared desktop with the pinned
+`cua-driver` CLI in `~/.local/bin`. Its daemon (`cua-driver serve`) runs as
+`keel-gui-cua.service`; every `cua-driver call` goes through it, so the unit
+must be active (`keel verify` checks that it is).
+
+```bash
+eval "$(keel-gui-env)"                       # DISPLAY=:1, the session bus, telemetry off
+xfce4-terminal &                              # the app opens on the shared desktop
+cua-driver call list_windows                 # find its window (pid and window_id)
+cua-driver call get_window_state '{"pid":<pid>,"window_id":<id>}' \
+  --screenshot-out-file shot.png            # look at it
+cua-driver call click '{"pid":<pid>,"x":100,"y":200}'
+cua-driver call type_text '{"pid":<pid>,"text":"hello"}'
+cua-driver call press_key '{"pid":<pid>,"key":"Return","delivery_mode":"foreground"}'
+cua-driver call get_desktop_state --screenshot-out-file desktop.png '{}'
+```
+
+`press_key` needs `"delivery_mode":"foreground"`: in the default
+background mode it returns an error that says to retry in foreground.
+
+`cua-driver list-tools` and `cua-driver describe <tool>` document every tool;
+the upstream docs cover [the whole CLI and its MCP
+tools](https://cua.ai/docs/cua-driver/reference/cli).
+
+Telemetry is off through the driver's own switches, not by blocking network:
+the `gui` role persists `cua-driver telemetry disable` for the execution user
+(`"telemetry_enabled": false` in `~/.cua-driver/config.json`), and
+`CUA_DRIVER_RS_TELEMETRY_ENABLED=false` — the driver's documented per-process
+override — is set in `keel-gui-env` and in `keel-gui-cua.service`. See
+[Telemetry and privacy in the Cua Driver
+docs](https://cua.ai/docs/cua-driver/guides/operate#telemetry).
+
+Keel pins the release by version and per-architecture SHA-256 in
+`keel/ansible/roles/gui/vars/main.yaml`, the same model as Anytype's CLI
+(D-089). Whoever bumps the pin verifies the release's `checksums.txt` digest
+and its keyless Sigstore signature with `cosign verify-blob` (the certificate
+identity and OIDC issuer are recorded in the vars comment). Keel never runs
+upstream's `install.sh` — it edits `.bashrc`, registers MCP servers in Claude
+and Codex configs, and turns telemetry on — and it never registers CUA as an
+MCP server in any agent config; a project that wants that wires it itself.
 
 ### Tear down
 

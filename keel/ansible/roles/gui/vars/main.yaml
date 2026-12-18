@@ -30,6 +30,44 @@ keel_gui_packages:
 keel_gui_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
 keel_gui_env_helper: "{{ keel_exec_home }}/.local/bin/keel-gui-env"
 
+keel_cua_installer: /usr/local/libexec/keel-install-cua
+# keel-install-cua installs here, under the exec user's ${HOME}.
+keel_cua_binary: "{{ keel_exec_home }}/.local/bin/cua-driver"
+keel_cua_unit: "{{ keel_gui_unit_dir }}/keel-gui-cua.service"
+
+# The pinned cua-driver release for this node; the role asserts it exists
+# first. `cua-driver call` needs the daemon `cua-driver serve` provides, so
+# the role runs it as keel-gui-cua.service (D-089).
+keel_cua_release: "{{ keel_cua_releases[keel_cua_arch] }}"
+
+# The pinned cua-driver release, keyed by keel_cua_arch.
+#
+# trycua/cua publishes a checksums.txt and a keyless Sigstore signature for
+# every asset. Pinned 2026-12-18 for cua-driver-rs v0.76.7 (the release
+# notes explain the GitHub "Pre-release" label; a plain SemVer tag is their
+# stable channel). Both Linux archives were checked against the release's
+# checksums.txt and verified with cosign 2.x:
+#   cosign verify-blob --bundle <asset>.sigstore.json \
+#     --certificate-identity \
+#     https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.76.7 \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     <asset>
+# which printed "Verified OK" for both. The values below:
+#   sha256         the archive digest from the release's checksums.txt
+#   binary_sha256  the `cua-driver` executable inside that archive, which
+#                  lets a rerun confirm the installed binary without
+#                  downloading.
+keel_cua_version: "0.76.7"
+keel_cua_releases:
+  x86_64:
+    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.7/cua-driver-rs-0.76.7-linux-x86_64.tar.gz
+    sha256: d95848c2e5f8697a35d9c714ca392b7bcbfeef88407b408c92877d154f7986ec
+    binary_sha256: 51a81c7783818f7f158d1995629df89fd8b392612871f4b0f50c1dae74bc043c
+  aarch64:
+    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.7/cua-driver-rs-0.76.7-linux-arm64.tar.gz
+    sha256: a60975394683b1424cff2e8466b704dca092fdcbe018df9cb7c196a12e940deb
+    binary_sha256: 9d612edb77a2a3b1158b5f478250a7068ce169d065e8d7001eaf625210ad9daf
+
 # The display, its framebuffer, and the VNC port `keel view` tunnels to.
 # keel-gui-env and keel view assume :1 and 5901.
 keel_gui_display_number: 1

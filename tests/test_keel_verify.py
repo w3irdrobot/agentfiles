@@ -8,24 +8,43 @@ script keel sends on stdin against a temporary fake node $HOME and stubbed
 node binaries (plus real git), so the real user-side checks run end to end.
 """
 
+import base64
 import json
 import os
 import re
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import time
 import tempfile
 import textwrap
 import unittest
+import zlib
 
 from tests.pty_support import run_pty
 
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
 KEEL_GUI_ENV = ROOT / "keel/ansible/roles/gui/files/keel-gui-env"
+
+
+def png_bytes(width, height):
+    """A minimal all-black PNG, so the probe's IHDR size check reads a real
+    header."""
+    def chunk(tag, body):
+        return (struct.pack(">I", len(body)) + tag + body
+                + struct.pack(">I", zlib.crc32(tag + body)))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = b"".join(b"\x00" + bytes(3 * width) for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+# What the stub cua-driver writes for a screenshot: a real 1920x1080 PNG.
+CUA_SCREENSHOT_PNG = base64.b64encode(png_bytes(1920, 1080)).decode()
 
 
 def real_tool(name):
@@ -1527,6 +1546,22 @@ class VerifyTestCase(unittest.TestCase):
               *) exit 1 ;;
             esac
             """))
+        # The pinned cua-driver: --version for the report line, and one real
+        # PNG through `call get_desktop_state` for the screenshot check.
+        cua_stub = (
+            '#!/bin/bash\n'
+            'if [[ "$1 $2" == "call get_desktop_state" ]]; then\n'
+            '  [[ "$3" == --screenshot-out-file && "$5" == "{}" && "$DISPLAY" == :1 ]] || exit 1\n'
+            f"  echo '{CUA_SCREENSHOT_PNG}' | base64 -d > \"$4\"\n"
+            "  echo '\"content\":[]'\n"
+            '  exit 0\n'
+            'fi\n'
+            "case \"$*\" in\n"
+            "  --version) echo 'cua-driver 0.76.7' ;;\n"
+            '  *) exit 1 ;;\n'
+            'esac\n'
+        )
+        write_exec(self.node_home / ".local/bin/cua-driver", cua_stub)
 
     def test_gui_is_skipped_by_default(self):
         result = self.keel("verify", "builder-1")
@@ -1534,7 +1569,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("gui", result.stdout)
 
-    def test_gui_verify_checks_services_display_vulkan_and_accessibility(self):
+    def test_gui_verify_checks_services_display_vulkan_accessibility_and_cua(self):
         self.install_gui_node()
 
         result = self.keel("verify", "builder-1")
@@ -1543,9 +1578,12 @@ class VerifyTestCase(unittest.TestCase):
         for line in (
             "[ok] keel-gui-display.service active",
             "[ok] keel-gui-session.service active",
+            "[ok] keel-gui-cua.service active",
             "[ok] gui: display :1 is 1920x1080",
             "[ok] gui: Vulkan CPU device llvmpipe (LLVM 22.1.8, 256 bits)",
             "[ok] gui: AT-SPI registry answering on the session bus",
+            "[ok] gui: cua-driver 0.76.7",
+            "[ok] gui: cua-driver screenshot is 1920x1080",
         ):
             self.assertIn(line, result.stdout)
 
@@ -1561,6 +1599,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] keel-gui-display.service not active", result.stdout)
         self.assertIn("[fail] keel-gui-session.service not active", result.stdout)
+        self.assertIn("[fail] keel-gui-cua.service not active", result.stdout)
 
     def test_gui_wrong_display_size_fails_verify(self):
         self.install_gui_node()
@@ -1617,6 +1656,37 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
             "[fail] gui: keel-gui-env missing or failed; run `keel configure`",
+            result.stdout,
+        )
+
+    def test_gui_without_cua_driver_fails_verify(self):
+        self.install_gui_node()
+        (self.node_home / ".local/bin/cua-driver").unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: cua-driver missing; run `keel configure`",
+            result.stdout,
+        )
+
+    def test_gui_failed_cua_screenshot_fails_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_home / ".local/bin/cua-driver",
+            '#!/bin/bash\n'
+            "case \"$*\" in\n"
+            "  --version) echo 'cua-driver 0.76.7' ;;\n"
+            '  *) exit 1 ;;\n'
+            'esac\n',
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: cua-driver screenshot failed; run `cua-driver doctor`",
             result.stdout,
         )
 

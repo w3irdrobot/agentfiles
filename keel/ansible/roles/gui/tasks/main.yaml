@@ -1,10 +1,19 @@
 ---
 # The opt-in desktop: Xvnc on :1 with a minimal XFCE session, run as the exec
-# user's services, and keel-gui-env for agents that want to use it (D-087).
+# user's services, keel-gui-env for agents that want to use it (D-087), and
+# the pinned cua-driver with its daemon (D-089).
 
 - name: Install the desktop and its user services
   when: keel_enable_gui | bool
   block:
+    - name: Require a pinned cua-driver release for this architecture
+      ansible.builtin.assert:
+        that: keel_cua_arch in keel_cua_releases
+        fail_msg: >-
+          No cua-driver {{ keel_cua_version }} release is pinned for
+          {{ keel_cua_arch }}; pinned: {{ keel_cua_releases.keys() | join(', ') }}.
+        quiet: true
+
     - name: Install the desktop packages
       ansible.builtin.dnf:
         name: "{{ keel_gui_packages }}"
@@ -52,6 +61,91 @@
         mode: "0644"
       register: keel_gui_session_unit
 
+    - name: Ensure /usr/local/libexec exists
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the keel-install-cua helper
+      ansible.builtin.copy:
+        src: keel-install-cua
+        dest: "{{ keel_cua_installer }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Check the installed cua-driver binary
+      ansible.builtin.stat:
+        path: "{{ keel_cua_binary }}"
+        checksum_algorithm: sha256
+      register: keel_cua_binary_stat
+
+    # The command module skips itself in --check, where nothing may be
+    # downloaded. Real runs always call the helper, which re-hashes the
+    # installed binary and prints UNCHANGED when it is the pinned one.
+    - name: Install the pinned cua-driver release
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_cua_installer }}"
+          - --url
+          - "{{ keel_cua_release.url }}"
+          - --sha256
+          - "{{ keel_cua_release.sha256 }}"
+          - --binary-sha256
+          - "{{ keel_cua_release.binary_sha256 }}"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_cua_install
+      changed_when: keel_cua_install.stdout == "CHANGED"
+
+    - name: Report that a real run would install cua-driver
+      ansible.builtin.debug:
+        msg: "A real run downloads and installs cua-driver {{ keel_cua_version }}."
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - keel_cua_binary_stat.stat.checksum | default('') != keel_cua_release.binary_sha256
+
+    # The driver's own documented switch; `telemetry status` is read-only, so
+    # it runs even in --check, where the binary may not exist yet.
+    - name: Check cua-driver telemetry
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_cua_binary }}"
+          - telemetry
+          - status
+          - --json
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_cua_telemetry
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Turn cua-driver telemetry off
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_cua_binary }}"
+          - telemetry
+          - disable
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      when: >-
+        keel_cua_telemetry.rc == 0
+        and (keel_cua_telemetry.stdout | from_json).enabled
+
+    - name: Install keel-gui-cua.service
+      ansible.builtin.template:
+        src: keel-gui-cua.service.j2
+        dest: "{{ keel_cua_unit }}"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_cua_unit
+
     - name: Look up the execution user's UID
       ansible.builtin.getent:
         database: passwd
@@ -80,9 +174,11 @@
              and (keel_gui_units_changed | bool
                   or not keel_gui_user_bus.stat.exists))
       vars:
-        keel_gui_units_changed: "{{ keel_gui_display_unit is changed or keel_gui_session_unit is changed }}"
+        keel_gui_units_changed: "{{ keel_gui_display_unit is changed
+                                    or keel_gui_session_unit is changed
+                                    or keel_cua_unit is changed }}"
       block:
-        - name: Enable keel-gui-display.service and keel-gui-session.service
+        - name: Enable the GUI user services
           ansible.builtin.systemd_service:
             name: "{{ item }}"
             scope: user
@@ -91,8 +187,10 @@
           loop:
             - keel-gui-display.service
             - keel-gui-session.service
+            - keel-gui-cua.service
 
-        # Restarting the display restarts the session too (PartOf=).
+        # Restarting the display restarts the session and the CUA daemon
+        # with it (PartOf=); restarting the session restarts the daemon.
         - name: Start keel-gui-display.service
           ansible.builtin.systemd_service:
             name: keel-gui-display.service
@@ -104,3 +202,11 @@
             name: keel-gui-session.service
             scope: user
             state: "{{ 'restarted' if keel_gui_session_unit is changed else 'started' }}"
+
+        - name: Start keel-gui-cua.service
+          ansible.builtin.systemd_service:
+            name: keel-gui-cua.service
+            scope: user
+            state: "{{ 'restarted' if keel_cua_needs_restart | bool else 'started' }}"
+          vars:
+            keel_cua_needs_restart: "{{ keel_cua_unit is changed or keel_cua_install is changed }}"

@@ -31,6 +31,9 @@ main() {
 	# Qt needs to be told to expose its accessibility tree.
 	echo "unset NO_AT_BRIDGE"
 	export_var QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1
+	# CUA Driver's documented per-process telemetry switch; the gui role also
+	# persists `cua-driver telemetry disable` for the user (D-089).
+	export_var CUA_DRIVER_RS_TELEMETRY_ENABLED false
 }
 
 main "$@"

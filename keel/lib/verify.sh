@@ -1094,7 +1094,7 @@ fi
 
 # 11. GUI desktop (opt-in)
 if [[ "$enable_gui" == "true" ]]; then
-	for gui_unit in keel-gui-display.service keel-gui-session.service; do
+	for gui_unit in keel-gui-display.service keel-gui-session.service keel-gui-cua.service; do
 		if systemctl --user is-active --quiet "$gui_unit" 2>/dev/null; then
 			emit OK "$gui_unit active"
 		else
@@ -1142,6 +1142,30 @@ if [[ "$enable_gui" == "true" ]]; then
 				emit OK "gui: AT-SPI registry answering on the session bus"
 			else
 				emit FAIL "gui: AT-SPI registry not answering on the session bus"
+			fi
+
+			# CUA Driver: the pinned CLI agents drive the desktop with, and a
+			# real screenshot through its daemon (D-089).
+			if ! gui_cua_version="$(cua-driver --version 2>/dev/null)"; then
+				emit FAIL "gui: cua-driver missing; run \`keel configure\`"
+			else
+				emit OK "gui: $gui_cua_version"
+
+				gui_shot="$(mktemp "${TMPDIR:-/tmp}/keel-gui-verify.XXXXXX.png")"
+				if cua-driver call get_desktop_state --screenshot-out-file "$gui_shot" '{}' \
+					>/dev/null 2>&1 && [[ -s "$gui_shot" ]]; then
+					# PNG IHDR: bytes 16-23 are the big-endian width and height.
+					gui_shot_pixels="$(od -An -tu4 -j16 -N8 --endian=big "$gui_shot" |
+						awk '{ print $1 "x" $2 }')"
+					if [[ "$gui_shot_pixels" == "1920x1080" ]]; then
+						emit OK "gui: cua-driver screenshot is $gui_shot_pixels"
+					else
+						emit FAIL "gui: cua-driver screenshot is $gui_shot_pixels, not 1920x1080"
+					fi
+				else
+					emit FAIL "gui: cua-driver screenshot failed; run \`cua-driver doctor\`"
+				fi
+				rm -f -- "$gui_shot"
 			fi
 		)
 	fi
