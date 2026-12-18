@@ -277,7 +277,7 @@ class MergeTests(unittest.TestCase):
         backend.read_plan.assert_called_once_with(self.REPO_KEY, "f")
         merge.assert_called_once_with(Path(self.repo).resolve(), "f", "ENG-142",
                                       qa_commit=approved, deslop_commit=approved,
-                                      preserve_commits=True, message=None)
+                                      preserve_commits=True, message=None, stacked_on=None)
 
     def test_skip_refuses_35_lines_on_the_default_branch(self):
         self.push_branch(self.WIP, "master", ("notes.txt", "ticket side\n" * 34))
@@ -372,6 +372,90 @@ class MergeTests(unittest.TestCase):
         with self.assertRaisesRegex(gitops.GitError, "QA passed"):
             self.merge(approved)
         self.assertIsNone(self.remote_ref("feat/f"))
+
+    def stack_on_parent(self):
+        """Push feat/parent, 40 lines and a new file past master, and stack f on it."""
+        self.push_branch("feat/parent", "master", ("parent.txt", "parent side\n" * 40))
+        cli.record_base(self.repo, "f", "feat/parent")
+
+    def test_a_stacked_feature_starts_from_its_base_until_its_branch_exists(self):
+        self.stack_on_parent()
+        stacked_on = cli.stacked_on(self.REPO_KEY, "f")
+
+        self.assertEqual(stacked_on, "feat/parent")
+        self.assertEqual(gitops.feature_base(self.repo, "f", stacked_on), "feat/parent")
+        self.push_branch("feat/f", "feat/parent", ("feature.txt", "feature side\n"))
+        self.assertEqual(gitops.feature_base(self.repo, "f", stacked_on), "feat/f")
+
+    def test_a_feature_without_a_recorded_base_uses_the_default_branch(self):
+        # Features handed off before stacking existed have ticket state and nothing else.
+        cli.fleet.save_ticket_state(self.REPO_KEY, "f", "001", {"agents": []})
+        self.push_branch("feat/parent", "master", ("parent.txt", "parent side\n"))
+        stacked_on = cli.stacked_on(self.REPO_KEY, "f")
+
+        self.assertIsNone(stacked_on)
+        self.assertEqual(gitops.feature_base(self.repo, "f", stacked_on), "master")
+        self.push_branch(self.WIP, "master", ("a.txt", "a\n"))
+        self.merge(stacked_on=stacked_on)
+        self.assertEqual(gitops.output(self.repo, "rev-parse", "origin/feat/f^"),
+                         self.remote_ref("master"))
+
+    def test_merge_starts_a_stacked_feature_branch_from_its_base(self):
+        self.stack_on_parent()
+        self.push_branch(self.WIP, "feat/parent", ("a.txt", "a\n"))
+
+        result = self.merge(stacked_on="feat/parent")
+
+        self.assertEqual(result["result"], "merged")
+        self.assertEqual(gitops.output(self.repo, "rev-parse", "origin/feat/f^"),
+                         self.remote_ref("feat/parent"))
+        log = gitops.output(self.repo, "log", "--format=%s", "origin/feat/parent..origin/feat/f")
+        self.assertEqual(log, f"{self.WIP}: a.txt")
+
+    def test_skip_counts_only_the_ticket_on_a_stacked_feature(self):
+        self.push_branch("feat/parent", "master", ("parent.txt", "parent side\n" * 40))
+        self.push_branch(self.WIP, "feat/parent", ("notes.txt", "ticket side\n"))
+        # Counted from master, the parent's 40 lines and new file come along.
+        with self.assertRaisesRegex(gitops.GitError, "found 42 changed lines"):
+            self.gate("--skip-small")
+
+        cli.record_base(self.repo, "f", "feat/parent")
+
+        self.assertIn("skipped (2 changed lines)", self.gate("--skip-small"))
+
+    def test_a_base_missing_from_origin_is_refused(self):
+        self.push_branch(self.WIP, "master", ("a.txt", "a\n"))
+        missing = "origin has no feat/gone for f to stack on"
+
+        with self.assertRaisesRegex(gitops.GitError, missing):
+            cli.record_base(self.repo, "f", "feat/gone")
+        self.assertFalse(cli.fleet.feature_state_path(self.REPO_KEY, "f").exists())
+        with self.assertRaisesRegex(gitops.GitError, missing):
+            gitops.feature_base(self.repo, "f", "feat/gone")
+        with self.assertRaisesRegex(gitops.GitError, missing):
+            self.merge(stacked_on="feat/gone")
+        self.assertIsNone(self.remote_ref("feat/f"))
+        self.assertIsNotNone(self.remote_ref(self.WIP))
+
+    def test_a_stacked_tickets_workspace_starts_from_the_base(self):
+        self.stack_on_parent()
+        builder = cli.hosts.Host(server_id=None, label="builder", online=True,
+                                 agents_known=True, os="linux", max_heavy=2,
+                                 reserve_for=None, is_self=True,
+                                 tags={"os": "linux", "max_heavy": "2"})
+        ticket = mock.Mock(id="001", os="any")
+        workspace = cli.workspaces.Workspace("wks_1", "/work/f-001", "/work/f-001", "abc")
+        with (mock.patch.object(cli, "fleet_state", return_value=({}, [builder], {})),
+              mock.patch.object(cli.workspaces, "node_hook", return_value=None),
+              mock.patch.object(cli.workspaces, "can_push", return_value=True),
+              mock.patch.object(cli.workspaces, "set_up", return_value=workspace) as set_up):
+            _, placement, _ = cli.place_ticket(self.repo, self.REPO_KEY, "f", ticket,
+                                               "implementer", lambda label: {})
+
+        # The hook's `--base`, or a plain worktree's start, comes from this argument.
+        set_up.assert_called_once_with(builder, self.repo, self.REPO_KEY, "f", "001",
+                                       "feat/parent", "f 001")
+        self.assertEqual(placement["base"], "feat/parent")
 
 
 class PrCheckTests(unittest.TestCase):

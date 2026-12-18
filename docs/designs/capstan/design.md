@@ -164,7 +164,10 @@ Hamster, not by a worker's permission prompts.
 There's one PR branch per feature, `feat/<feature>`, and Hamster is the only
 thing that writes to it. Workers push `wip/<feature>/<ticket>`. Pushing both kinds
 of branch is allowed on private and public repos without asking me; opening the PR
-and deploying are not.
+and deploying are not. The branch starts from origin's default branch unless
+the feature stacks on another open branch, such as `feat/<parent>`; then the
+PR targets that branch until it merges
+([D-037](decisions.md#d-037--a-feature-can-stack-on-another-features-branch)).
 
 `capstan-merge` runs on `agent-node` under a file lock. It refuses a ticket unless
 Hamster's state shows `deslop_passed` and `qa_passed`, squashes the ticket to one

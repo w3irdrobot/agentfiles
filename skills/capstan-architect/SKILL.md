@@ -39,9 +39,11 @@ Read [the writing guide](references/writing.md) before drafting prose and
   disagree.
 - Interview the user a few focused questions at a time: the problem, who it's
   for, concrete use cases, the outcome, scope and non-goals, and the tradeoffs
-  that matter. Ask who writes its inputs and who it has to hold up against. Ask
-  with a question card when your provider has one. Don't ask what the code
-  already answers.
+  that matter. Ask who writes its inputs and who it has to hold up against.
+  Ask whether it stacks on another branch, such as another feature's open
+  `feat/<parent>` it needs before that merges; otherwise it starts from and
+  merges into the default branch. Ask with a question card when your provider
+  has one. Don't ask what the code already answers.
 - Push back on complexity that doesn't earn its place, and prefer the smallest
   concrete solution. When you have enough, summarize the direction and the open
   questions before drafting.
@@ -147,14 +149,19 @@ When the user approves the plan:
 1. For `repo-files`, commit the design, decisions, and tickets on your current
    branch with a message in the repository's style. Don't push; Hamster creates
    `feat/<feature>` from your commits. For an external backend the plan already
-   lives in the Space; there is nothing to commit.
+   lives in the Space; there is nothing to commit. For a stacked feature,
+   start your branch from `origin/<parent branch>` first, even with nothing
+   to commit: Hamster starts `feat/<feature>` from your `HEAD`.
 2. Run `capstan-handoff <feature>` from this Paseo session. It starts Hamster in
    this workspace with nothing tying it to you. For `repo-files`, pass
    `--docs <design directory>` (relative to the checkout, or absolute); for an
    external backend, omit `--docs` so handoff resolves the backend and its docs
    itself. When this session's folder isn't the repository's checkout, add
    `--repo <checkout>` so Hamster is told where it is, and your own Git commands
-   need `git -C <checkout>`.
+   need `git -C <checkout>`. For a stacked feature, add
+   `--base <parent branch>`, such as `--base feat/<parent>`; handoff refuses a
+   branch origin doesn't have, and Hamster then branches from it and opens the
+   PR against it.
 3. Tell the user Hamster is running and that they talk to it from now on, then
    stop. Don't check on Hamster or its workers; following it is exactly the
    cost the handoff exists to avoid.

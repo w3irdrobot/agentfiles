@@ -129,16 +129,35 @@ def ticket_state_path(repo, feature, ticket_id):
     return STATE_ROOT / repo / feature / "tickets" / f"{ticket_id}.yaml"
 
 
-def load_ticket_state(repo, feature, ticket_id):
-    path = ticket_state_path(repo, feature, ticket_id)
+def feature_state_path(repo, feature):
+    """Hamster's runtime state for the whole feature: the branch it stacks on, if any."""
+    return STATE_ROOT / repo / feature / "feature.yaml"
+
+
+def load_state(path):
     if not path.exists():
         return {}
     return yaml.safe_load(path.read_text()) or {}
 
 
+def load_ticket_state(repo, feature, ticket_id):
+    return load_state(ticket_state_path(repo, feature, ticket_id))
+
+
+def load_feature_state(repo, feature):
+    return load_state(feature_state_path(repo, feature))
+
+
 def save_ticket_state(repo, feature, ticket_id, state):
-    """Replace the state file in one step; it's the only copy of the ticket's records."""
-    path = ticket_state_path(repo, feature, ticket_id)
+    save_state(ticket_state_path(repo, feature, ticket_id), state)
+
+
+def save_feature_state(repo, feature, state):
+    save_state(feature_state_path(repo, feature), state)
+
+
+def save_state(path, state):
+    """Replace the state file in one step; it's the only copy of its records."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", dir=path.parent, delete=False) as staged:
         staged.write(yaml.safe_dump(state, sort_keys=False))
