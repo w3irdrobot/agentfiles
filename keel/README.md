@@ -269,7 +269,7 @@ checkout.
   [Anytype bot setup](#anytype-bot-setup).
 - **`gui`:** Opt-in (`gui: true`, default `false`). Installs a minimal X11
   desktop from Fedora (TigerVNC's `Xvnc`, XFCE, Mesa software OpenGL and
-  Vulkan, the AT-SPI accessibility stack, fonts, `ffmpeg-free`) and runs it as
+  Vulkan, the AT-SPI accessibility stack, fonts) and runs it as
   two user services: `keel-gui-display.service` (`Xvnc` on display `:1`,
   1920x1080x24, VNC on `127.0.0.1:5901` with no password) and
   `keel-gui-session.service` (XFCE on the user's systemd D-Bus session bus).
@@ -290,6 +290,12 @@ checkout.
   edits `.bashrc`, registers MCP servers in agent configs, and turns
   telemetry on) and never registers CUA as an MCP server anywhere. See
   [Drive the desktop with CUA Driver](#drive-the-desktop-with-cua-driver).
+  The role also adds the RPM Fusion "free" repository — its signing key
+  pinned by fingerprint in the role's vars, its release package installed
+  with the RPM signature checked, never with GPG checks skipped — and swaps
+  Fedora's `ffmpeg-free` for RPM Fusion's `ffmpeg`, which carries the
+  `libx264` encoder `cua-driver` needs to render recordings (D-093). Nodes
+  without `gui: true` get nothing from RPM Fusion.
 - **`playwright`:** Opt-in (`playwright: true`, default `false`, independent
   of `gui`). Installs the Fedora runtime libraries Playwright's bundled
   Chromium, Firefox, and WebKit builds load (D-090), derived from what those
@@ -375,9 +381,10 @@ for execution-user checks) for every enabled component (D-058):
   desktop's three services, display `:1` at 1920x1080, a CPU (lavapipe) Vulkan
   device, and the AT-SPI registry on the session bus (checked inside
   `keel-gui-env`), the pinned `cua-driver`'s version, and a screenshot of
-  `:1` through it (checked into a temp file that is deleted afterward),
-  opt-in Playwright's browser runtime packages (`rpm -q` over the role's list,
-  one line naming anything missing),
+  `:1` through it (checked into a temp file that is deleted afterward), RPM
+  Fusion's `ffmpeg` carrying the `libx264` encoder `cua-driver`'s recording
+  needs, opt-in Playwright's browser runtime packages (`rpm -q` over the role's
+  list, one line naming anything missing),
   `~/.config/capstan/backends.yaml` listing the same repositories as
   `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
   links, `node.md`, and `keel-agentfiles-sync.timer`.
@@ -532,16 +539,50 @@ must be active (`keel verify` checks that it is).
 eval "$(keel-gui-env)"                       # DISPLAY=:1, the session bus, telemetry off
 xfce4-terminal &                              # the app opens on the shared desktop
 cua-driver call list_windows                 # find its window (pid and window_id)
-cua-driver call get_window_state '{"pid":<pid>,"window_id":<id>}' \
+cua-driver call get_window_state '{"pid":<pid>,"window_id":<id>,"session":"demo"}' \
   --screenshot-out-file shot.png            # look at it
-cua-driver call click '{"pid":<pid>,"x":100,"y":200}'
-cua-driver call type_text '{"pid":<pid>,"text":"hello"}'
-cua-driver call press_key '{"pid":<pid>,"key":"Return","delivery_mode":"foreground"}'
+cua-driver call click '{"pid":<pid>,"x":100,"y":200,"session":"demo","delivery_mode":"foreground"}'
+cua-driver call type_text '{"pid":<pid>,"text":"hello","session":"demo","delivery_mode":"foreground"}'
+cua-driver call press_key '{"pid":<pid>,"key":"return","session":"demo","delivery_mode":"foreground"}'
 cua-driver call get_desktop_state --screenshot-out-file desktop.png '{}'
 ```
 
-`press_key` needs `"delivery_mode":"foreground"`: in the default
-background mode it returns an error that says to retry in foreground.
+Input needs `"delivery_mode":"foreground"` for `click`, `type_text`, and
+`press_key` alike. On the Xvnc desktop the background modes do not work:
+some applications ignore background clicks, and background typing is
+refused because Xtigervnc cannot hot-add a uinput device — cua's platform
+matrix notes that background input on X11 depends on the toolkit. Key
+names are lowercase (`"return"`, not `"Return"`).
+
+One-shot `cua-driver call`s that act on a window must pass the same
+`"session"` label as the `get_window_state` whose coordinates they use —
+without it the driver answers `screenshot_context_missing`, because it
+cannot tell which window state the coordinates came from.
+
+#### Record a session
+
+`cua-driver` records what happens on the desktop and renders it as a video.
+The `--video` flag is what makes that work: `recording start` without it
+writes only the action log, and `recording render` then fails. Rendering
+needs the `libx264` encoder, which the role's RPM Fusion `ffmpeg` provides
+(D-093) and `keel verify` checks.
+
+```bash
+eval "$(keel-gui-env)"
+cua-driver recording start ~/recordings/demo --video
+# ... drive the app with `cua-driver call`, as above ...
+cua-driver recording stop
+cua-driver recording render ~/recordings/demo ~/recordings/demo.mp4
+```
+
+Everything lands on the node, in the directory passed to `recording start`:
+the session metadata always, and with `--video` the captured video as
+`recording.mp4` when the recording stops. `recording render` writes its
+own MP4 at the path it is given. Copy either off the node over SSH:
+
+```bash
+keel ssh <node> -- cat /home/<exec-user>/recordings/demo.mp4 > demo.mp4
+```
 
 `cua-driver list-tools` and `cua-driver describe <tool>` document every tool;
 the upstream docs cover [the whole CLI and its MCP

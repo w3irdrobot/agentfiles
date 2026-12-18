@@ -1565,6 +1565,13 @@ class VerifyTestCase(unittest.TestCase):
             'esac\n'
         )
         write_exec(self.node_home / ".local/bin/cua-driver", cua_stub)
+        # RPM Fusion's ffmpeg answering `ffmpeg -hide_banner -encoders`.
+        write_exec(
+            self.node_bin / "ffmpeg",
+            '#!/bin/bash\n'
+            '[[ "$1 $2" == "-hide_banner -encoders" ]] || exit 1\n'
+            "echo ' V....D libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10'\n",
+        )
 
     def test_gui_is_skipped_by_default(self):
         result = self.keel("verify", "builder-1")
@@ -1587,6 +1594,7 @@ class VerifyTestCase(unittest.TestCase):
             "[ok] gui: AT-SPI registry answering on the session bus",
             "[ok] gui: cua-driver 0.76.7",
             "[ok] gui: cua-driver screenshot is 1920x1080",
+            "[ok] gui: ffmpeg has the libx264 encoder",
         ):
             self.assertIn(line, result.stdout)
 
@@ -1690,6 +1698,24 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
             "[fail] gui: cua-driver screenshot failed; run `cua-driver doctor`",
+            result.stdout,
+        )
+
+    def test_gui_ffmpeg_without_libx264_fails_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_bin / "ffmpeg",
+            '#!/bin/bash\n'
+            '[[ "$1 $2" == "-hide_banner -encoders" ]] || exit 1\n'
+            "echo ' V....D libopenjpeg JPEG 2000'\n",
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: ffmpeg lacks libx264; cua-driver recording needs "
+            "RPM Fusion's ffmpeg — run `keel configure`",
             result.stdout,
         )
 

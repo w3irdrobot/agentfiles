@@ -1,7 +1,8 @@
 ---
 # The opt-in desktop: Xvnc on :1 with a minimal XFCE session, run as the exec
-# user's services, keel-gui-env for agents that want to use it (D-087), and
-# the pinned cua-driver with its daemon (D-089).
+# user's services, keel-gui-env for agents that want to use it (D-087), the
+# pinned cua-driver with its daemon (D-089), and RPM Fusion's ffmpeg so the
+# driver can render recordings (D-093).
 
 - name: Install the desktop and its user services
   when: keel_enable_gui | bool
@@ -18,6 +19,100 @@
       ansible.builtin.dnf:
         name: "{{ keel_gui_packages }}"
         state: present
+
+    # The key is fetched from rpmfusion.org and imported only when its
+    # fingerprint matches the pin in vars, so a swapped key is refused.
+    - name: Import RPM Fusion's free signing key, pinned by fingerprint
+      ansible.builtin.rpm_key:
+        key: "{{ keel_rpmfusion_free_key_url }}"
+        fingerprint: "{{ keel_rpmfusion_free_fingerprint }}"
+        state: present
+
+    # Read-only probe: the download, the signature check, and the install
+    # below only run while the repository is missing, so reruns stay offline.
+    # It runs in --check too, so a dry run can tell a fresh node from a
+    # configured one.
+    - name: Check whether the RPM Fusion free repository is installed
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - -q
+          - rpmfusion-free-release
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      register: keel_rpmfusion_repo_installed
+
+    # dnf5 skips OpenPGP checks for @commandline packages, so the role
+    # verifies the release package itself before dnf sees it. Plain
+    # rpmkeys --checksig exits 0 even for a package with its signature
+    # stripped, so _pkgverify_level all is what makes an unsigned or
+    # tampered package fail the check.
+    - name: Download the RPM Fusion free release package
+      ansible.builtin.get_url:
+        url: "{{ keel_rpmfusion_free_release_url }}"
+        dest: "{{ keel_rpmfusion_free_release_rpm }}"
+        mode: "0644"
+      # The /tmp copy is scratch for the signature check, so only the
+      # install task below reports a change.
+      changed_when: false
+      when:
+        - keel_rpmfusion_repo_installed.rc != 0
+        - not ansible_check_mode
+
+    - name: Check the release package's RPM signature
+      ansible.builtin.command:
+        argv:
+          - rpmkeys
+          - --define
+          - _pkgverify_level all
+          - --checksig
+          - "{{ keel_rpmfusion_free_release_rpm }}"
+      changed_when: false
+      when:
+        - keel_rpmfusion_repo_installed.rc != 0
+        - not ansible_check_mode
+
+    - name: Install the RPM Fusion free repository
+      ansible.builtin.dnf:
+        name: "{{ keel_rpmfusion_free_release_rpm }}"
+        state: present
+      when:
+        - keel_rpmfusion_repo_installed.rc != 0
+        - not ansible_check_mode
+
+    - name: Delete the downloaded release package
+      ansible.builtin.file:
+        path: "{{ keel_rpmfusion_free_release_rpm }}"
+        state: absent
+      when:
+        - keel_rpmfusion_repo_installed.rc != 0
+        - not ansible_check_mode
+
+    # Nothing may be downloaded in --check, so the tasks above skip
+    # themselves on a fresh node and this reports what a real run would do.
+    - name: Report that a real run would add RPM Fusion
+      ansible.builtin.debug:
+        msg: A real run installs the RPM Fusion free repository and its ffmpeg.
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - keel_rpmfusion_repo_installed.rc != 0
+
+    # Fedora's ffmpeg-free and RPM Fusion's ffmpeg ship the same files, and
+    # ffmpeg-free's split-out libav*-free libraries conflict with RPM Fusion's
+    # ffmpeg-libs, so the swap needs allowerasing to take them out too
+    # (D-093). On a fresh node in --check the repository is not there yet,
+    # so dnf would resolve ffmpeg to Fedora's ffmpeg-free; the swap waits
+    # for the real run instead.
+    - name: Swap ffmpeg-free for RPM Fusion's ffmpeg
+      ansible.builtin.dnf:
+        name: ffmpeg
+        state: present
+        allowerasing: true
+      when: >-
+        not ansible_check_mode
+        or keel_rpmfusion_repo_installed.rc == 0
 
     - name: Ensure ~/.local/bin exists
       ansible.builtin.file:

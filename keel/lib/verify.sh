@@ -1187,6 +1187,16 @@ if [[ "$enable_gui" == "true" ]]; then
 				fi
 				rm -f -- "$gui_shot"
 			fi
+
+			# RPM Fusion's ffmpeg: cua-driver 0.76.7 hard-codes libx264 for
+			# `recording start --video`, and Fedora's ffmpeg-free leaves that
+			# encoder out (D-093).
+			gui_ffmpeg_encoders="$(ffmpeg -hide_banner -encoders 2>/dev/null || true)"
+			if grep -q libx264 <<<"$gui_ffmpeg_encoders"; then
+				emit OK "gui: ffmpeg has the libx264 encoder"
+			else
+				emit FAIL "gui: ffmpeg lacks libx264; cua-driver recording needs RPM Fusion's ffmpeg — run \`keel configure\`"
+			fi
 		)
 	fi
 fi

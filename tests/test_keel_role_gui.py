@@ -154,6 +154,12 @@ class GuiRoleTest(unittest.TestCase):
         systemctl = bin_dir / "systemctl"
         systemctl.write_text(SYSTEMCTL)
         systemctl.chmod(0o755)
+        # The gui role probes `rpm -q rpmfusion-free-release`; exit 1 stands
+        # for a node where the repository is not installed yet.
+        rpm = bin_dir / "rpm"
+        rpm.write_text("#!/bin/sh\nexit 1\n")
+        rpm.chmod(0o755)
+        self.bin_dir = bin_dir
         self.runtime_dir = scratch / "run"
         self.runtime_dir.mkdir()
         self.archive = scratch / "cua-driver.tar.gz"
@@ -175,18 +181,28 @@ class GuiRoleTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result
 
-    def run_role_raw(self, check_mode=False, **overrides):
-        # dnf needs root and Fedora, and /usr/local/libexec is root's; the
-        # real-node run covers both.
-        play = role_play("gui", drop_tasks=(
-            "Install the desktop packages",
-            "Ensure /usr/local/libexec exists",
-            "Install the keel-install-cua helper",
-        ))
+    # Tasks that need root, Fedora, or the network are dropped from the
+    # unit-play runs; the real-node container run covers them.
+    DROPPED_ROOT_TASKS = (
+        "Install the desktop packages",
+        "Import RPM Fusion's free signing key, pinned by fingerprint",
+        "Download the RPM Fusion free release package",
+        "Check the release package's RPM signature",
+        "Install the RPM Fusion free repository",
+        "Swap ffmpeg-free for RPM Fusion's ffmpeg",
+        "Ensure /usr/local/libexec exists",
+        "Install the keel-install-cua helper",
+    )
+
+    def run_role_raw(self, check_mode=False, drop_tasks=None, **overrides):
+        if drop_tasks is None:
+            drop_tasks = self.DROPPED_ROOT_TASKS
+        play = role_play("gui", drop_tasks=drop_tasks)
         site = yaml.safe_load((ANSIBLE_DIR / "site.yaml").read_text())
         gui = next(role for role in site[0]["roles"] if role["role"] == "gui")
         tasks = with_role_files(play["tasks"], "gui")
         play["tasks"] = [{"block": tasks, "when": gui["when"]}]
+        scratch_rpm = str(self.home.parent / "rpmfusion-free-release-test.rpm")
         extra = {
             "keel_exec_user": getpass.getuser(),
             "keel_exec_home": str(self.home),
@@ -195,6 +211,10 @@ class GuiRoleTest(unittest.TestCase):
             "keel_cua_version": CUA_VERSION,
             "keel_cua_releases": {"x86_64": cua_release(self.archive)},
             "keel_cua_arch": "x86_64",
+            # The real values template gathered facts; these unit plays
+            # gather none.
+            "keel_rpmfusion_free_release_url": "https://example.invalid/rpmfusion-free-release.rpm",
+            "keel_rpmfusion_free_release_rpm": scratch_rpm,
         }
         return run_playbook([play], dict(extra, **overrides), check_mode, self.env)
 
@@ -203,9 +223,23 @@ class GuiRoleTest(unittest.TestCase):
         return log.read_text().splitlines() if log.exists() else []
 
     def test_disabled_by_default_skips_everything(self):
-        result = self.run_role()
+        # No tasks are dropped, so the RPM Fusion tasks are covered too:
+        # with the toggle off, the block's `when` skips every one of them.
+        result = self.run_role(drop_tasks=())
 
-        self.assertTrue(all(outcome.get("skipped") for _, outcome in task_results(result)))
+        outcomes = dict(task_results(result))
+        self.assertTrue(all(outcome.get("skipped") for outcome in outcomes.values()))
+        for task in (
+            "Check whether the RPM Fusion free repository is installed",
+            "Download the RPM Fusion free release package",
+            "Check the release package's RPM signature",
+            "Install the RPM Fusion free repository",
+            "Delete the downloaded release package",
+            "Report that a real run would add RPM Fusion",
+            "Swap ffmpeg-free for RPM Fusion's ffmpeg",
+        ):
+            with self.subTest(task):
+                self.assertTrue(outcomes[task].get("skipped"))
         self.assertFalse(self.unit_dir.exists())
         self.assertFalse(self.env_helper.exists())
         self.assertFalse(self.cua_binary.exists())
@@ -221,6 +255,7 @@ class GuiRoleTest(unittest.TestCase):
         self.assertIn("Install keel-gui-cua.service", changed)
         self.assertIn("Install keel-gui-env", changed)
         self.assertIn("Report that a real run would install cua-driver", changed)
+        self.assertIn("Report that a real run would add RPM Fusion", changed)
         self.assertFalse(self.unit_dir.exists())
         self.assertFalse(self.env_helper.exists())
         self.assertFalse(self.cua_binary.exists())
@@ -234,6 +269,64 @@ class GuiRoleTest(unittest.TestCase):
 
         self.assertFalse(self.cua_binary.exists())
         self.assertFalse(self.cua_config.exists())
+
+    # Only the root-path tasks are dropped: the RPM Fusion tasks stay in the
+    # play so their check-mode gating is what this test exercises.
+    CHECK_MODE_DROPS = (
+        "Install the desktop packages",
+        "Import RPM Fusion's free signing key, pinned by fingerprint",
+        "Ensure /usr/local/libexec exists",
+        "Install the keel-install-cua helper",
+    )
+
+    def test_check_mode_on_a_fresh_node_downloads_nothing_and_reports_the_rpmfusion_install(self):
+        (self.runtime_dir / "bus").touch()
+
+        result = self.run_role(
+            check_mode=True, drop_tasks=self.CHECK_MODE_DROPS, keel_enable_gui=True,
+        )
+        outcomes = dict(task_results(result))
+        changed = changed_tasks(result)
+
+        # The download, the signature check, and the install all wait for a
+        # real run; nothing is fetched and nothing is written.
+        for task in (
+            "Download the RPM Fusion free release package",
+            "Check the release package's RPM signature",
+            "Install the RPM Fusion free repository",
+            "Delete the downloaded release package",
+            "Swap ffmpeg-free for RPM Fusion's ffmpeg",
+        ):
+            with self.subTest(task):
+                self.assertTrue(outcomes[task].get("skipped"))
+        self.assertIn("Report that a real run would add RPM Fusion", changed)
+        self.assertFalse(Path(
+            self.home.parent / "rpmfusion-free-release-test.rpm"
+        ).exists())
+
+    def test_rpmfusion_tasks_stay_offline_once_the_repository_is_installed(self):
+        (self.runtime_dir / "bus").touch()
+        # The probe's rpm answers "installed".
+        rpm = self.bin_dir / "rpm"
+        rpm.write_text("#!/bin/sh\nexit 0\n")
+        rpm.chmod(0o755)
+
+        result = self.run_role(
+            drop_tasks=self.CHECK_MODE_DROPS
+            + ("Swap ffmpeg-free for RPM Fusion's ffmpeg",),
+            keel_enable_gui=True,
+        )
+        outcomes = dict(task_results(result))
+
+        for task in (
+            "Download the RPM Fusion free release package",
+            "Check the release package's RPM signature",
+            "Install the RPM Fusion free repository",
+            "Delete the downloaded release package",
+            "Report that a real run would add RPM Fusion",
+        ):
+            with self.subTest(task):
+                self.assertTrue(outcomes[task].get("skipped"))
 
     def test_installs_units_helper_and_cua_starts_all_services_and_reruns_with_zero_changes(self):
         (self.runtime_dir / "bus").touch()
@@ -253,9 +346,14 @@ class GuiRoleTest(unittest.TestCase):
                 self.assertTrue((self.home / f"{unit}.active").exists())
 
         # Rerun must not download again and must report zero changes: the
-        # binary matches the pin and telemetry is already disabled.
+        # binary matches the pin, telemetry is already disabled, and the
+        # RPM Fusion probe now answers "installed" the way the configured
+        # node would.
         self.archive.unlink()
         (self.home / "systemctl.log").unlink()
+        rpm = self.bin_dir / "rpm"
+        rpm.write_text("#!/bin/sh\nexit 0\n")
+        rpm.chmod(0o755)
         self.assertEqual(changed_tasks(self.run_role(keel_enable_gui=True)), [])
         self.assertEqual(
             changed_tasks(self.run_role(check_mode=True, keel_enable_gui=True)),
@@ -526,6 +624,85 @@ class GuiRoleShapeTest(unittest.TestCase):
         install = next(task for task in tasks if task["name"] == "Install the desktop packages")
         self.assertEqual(install["ansible.builtin.dnf"]["name"], "{{ keel_gui_packages }}")
 
+    def test_gpg_checks_are_never_skipped(self):
+        for marker in ("--nogpgcheck", "disable_gpg_check"):
+            self.assertNotIn(marker, self.role_text(), msg=marker)
+
+    def test_rpmfusion_key_is_imported_only_with_the_pinned_fingerprint(self):
+        tasks = load_role_yaml("gui", "tasks/main.yaml")[0]["block"]
+        import_key = next(
+            task for task in tasks
+            if task["name"] == "Import RPM Fusion's free signing key, pinned by fingerprint"
+        )
+        rpm_key = import_key["ansible.builtin.rpm_key"]
+        self.assertEqual(rpm_key["key"], "{{ keel_rpmfusion_free_key_url }}")
+        self.assertEqual(rpm_key["fingerprint"], "{{ keel_rpmfusion_free_fingerprint }}")
+        self.assertEqual(rpm_key["state"], "present")
+
+    def test_rpmfusion_release_package_is_signature_checked_before_install(self):
+        tasks = load_role_yaml("gui", "tasks/main.yaml")[0]["block"]
+        probe = next(
+            task for task in tasks
+            if task["name"] == "Check whether the RPM Fusion free repository is installed"
+        )
+        # The probe runs even in --check, so a dry run can tell a fresh node
+        # from a configured one.
+        self.assertEqual(probe["ansible.builtin.command"]["argv"],
+                         ["rpm", "-q", "rpmfusion-free-release"])
+        self.assertFalse(probe["changed_when"])
+        self.assertFalse(probe["failed_when"])
+        self.assertFalse(probe["check_mode"])
+        download = next(
+            task for task in tasks
+            if task["name"] == "Download the RPM Fusion free release package"
+        )
+        get_url = download["ansible.builtin.get_url"]
+        self.assertEqual(get_url["url"], "{{ keel_rpmfusion_free_release_url }}")
+        self.assertEqual(get_url["dest"], "{{ keel_rpmfusion_free_release_rpm }}")
+        # The /tmp copy is scratch for the signature check; the install task
+        # reports the real change.
+        self.assertFalse(download["changed_when"])
+        check = next(
+            task for task in tasks
+            if task["name"] == "Check the release package's RPM signature"
+        )
+        # Plain rpmkeys --checksig exits 0 for a package with its signature
+        # stripped; _pkgverify_level all is what refuses it.
+        self.assertEqual(
+            check["ansible.builtin.command"]["argv"],
+            ["rpmkeys", "--define", "_pkgverify_level all", "--checksig",
+             "{{ keel_rpmfusion_free_release_rpm }}"],
+        )
+        self.assertFalse(check["changed_when"])
+        install = next(
+            task for task in tasks
+            if task["name"] == "Install the RPM Fusion free repository"
+        )
+        self.assertEqual(
+            install["ansible.builtin.dnf"]["name"],
+            "{{ keel_rpmfusion_free_release_rpm }}",
+        )
+        # The scratch RPM does not linger in /tmp after the install.
+        delete = next(
+            task for task in tasks
+            if task["name"] == "Delete the downloaded release package"
+        )
+        self.assertEqual(
+            delete["ansible.builtin.file"],
+            {"path": "{{ keel_rpmfusion_free_release_rpm }}", "state": "absent"},
+        )
+
+    def test_ffmpeg_swap_goes_through_dnf_with_allowerasing(self):
+        tasks = load_role_yaml("gui", "tasks/main.yaml")[0]["block"]
+        install = next(
+            task for task in tasks
+            if task["name"] == "Swap ffmpeg-free for RPM Fusion's ffmpeg"
+        )
+        self.assertEqual(
+            install["ansible.builtin.dnf"],
+            {"name": "ffmpeg", "state": "present", "allowerasing": True},
+        )
+
     def test_role_opens_no_firewall_port(self):
         for marker in ("firewall", "iptables", "nftables"):
             self.assertNotIn(marker, self.role_text())
@@ -576,6 +753,40 @@ class CuaPinTest(unittest.TestCase):
             "certificate-identity",
             "https://token.actions.githubusercontent.com",
             "checksums.txt",
+        ):
+            self.assertIn(marker, text)
+
+
+class RpmFusionPinTest(unittest.TestCase):
+    """The shipped vars pin RPM Fusion's free key and release package."""
+
+    def setUp(self):
+        self.vars = load_role_yaml("gui", "vars/main.yaml")
+
+    def test_pins_the_free_key_fingerprint_checked_against_two_sources(self):
+        self.assertEqual(
+            self.vars["keel_rpmfusion_free_fingerprint"],
+            "E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E",
+        )
+        self.assertEqual(
+            self.vars["keel_rpmfusion_free_key_url"],
+            "https://rpmfusion.org/keys?action=AttachFile&do=get"
+            "&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020",
+        )
+
+    def test_release_package_is_pinned_per_fedora_version(self):
+        self.assertEqual(
+            self.vars["keel_rpmfusion_free_release_url"],
+            "https://download1.rpmfusion.org/free/fedora/"
+            "rpmfusion-free-release-{{ ansible_facts['distribution_version'] }}.noarch.rpm",
+        )
+
+    def test_vars_comment_names_where_the_fingerprint_was_checked(self):
+        text = (ROLES_DIR / "gui/vars/main.yaml").read_text()
+        for marker in (
+            "https://rpmfusion.org/keys",
+            "rpmfusion-free-release-45.noarch.rpm",
+            "byte-identical",
         ):
             self.assertIn(marker, text)
 
