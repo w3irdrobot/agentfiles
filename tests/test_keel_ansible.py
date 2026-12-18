@@ -71,7 +71,8 @@ class SitePlaybookTest(unittest.TestCase):
         roles = plays[0]["roles"]
         expected_order = [
             "base", "tailscale", "nix", "runtime", "git",
-            "claude", "codex", "agy", "maple", "paseo", "anytype", "agentfiles",
+            "claude", "codex", "agy", "maple", "paseo", "anytype", "gui",
+            "agentfiles",
         ]
         self.assertEqual([entry["role"] for entry in roles], expected_order)
         for entry in roles:
@@ -84,6 +85,7 @@ class SitePlaybookTest(unittest.TestCase):
         self.assertEqual(gated["maple"], "keel_enable_maple | default(true) | bool")
         self.assertEqual(gated["paseo"], "keel_enable_paseo | default(true) | bool")
         self.assertEqual(gated["anytype"], "keel_enable_anytype | default(false) | bool")
+        self.assertEqual(gated["gui"], "keel_enable_gui | default(false) | bool")
 
 
 class AutomaticConfTest(unittest.TestCase):

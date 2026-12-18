@@ -31,5 +31,8 @@
     - role: anytype
       when: keel_enable_anytype | default(false) | bool
       tags: [anytype]
+    - role: gui
+      when: keel_enable_gui | default(false) | bool
+      tags: [gui]
     - role: agentfiles
       tags: [agentfiles]

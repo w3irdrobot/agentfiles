@@ -1,0 +1,45 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+# Fedora packages for one software-rendered X11 desktop (D-087). Resolved
+# with `dnf5 install --assumeno` on the Fedora release Keel's AMI uses.
+keel_gui_packages:
+  # Xvnc: a headless X server that is also the VNC endpoint `keel view` uses.
+  - tigervnc-server-minimal
+  # A minimal XFCE session, not the full @xfce-desktop group.
+  - xfce4-session
+  - xfwm4
+  - xfce4-panel
+  - xfdesktop
+  - xfce4-terminal
+  # Software rendering: llvmpipe for OpenGL, lavapipe for Vulkan. Nodes have
+  # no GPU.
+  - mesa-dri-drivers
+  - mesa-vulkan-drivers
+  - vulkan-loader
+  - vulkan-tools
+  # The AT-SPI accessibility stack that CUA Driver reads windows through.
+  - at-spi2-core
+  - at-spi2-atk
+  - google-noto-sans-fonts
+  - google-noto-sans-mono-fonts
+  - xdpyinfo
+  # Screen recording with x11grab.
+  - ffmpeg-free
+
+keel_gui_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+keel_gui_env_helper: "{{ keel_exec_home }}/.local/bin/keel-gui-env"
+
+# The display, its framebuffer, and the VNC port `keel view` tunnels to.
+# keel-gui-env and keel view assume :1 and 5901.
+keel_gui_display_number: 1
+keel_gui_geometry: 1920x1080
+keel_gui_depth: 24
+keel_gui_vnc_port: 5901
+
+# A become session has no login session of its own.
+keel_gui_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_gui_bus: "{{ keel_gui_runtime_dir }}/bus"
+keel_gui_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_gui_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_gui_bus }}"

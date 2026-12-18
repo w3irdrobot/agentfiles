@@ -35,6 +35,7 @@ DEFAULT_HOSTVARS = {
     "keel_enable_paseo": True,
     "keel_enable_paseo_relay": False,
     "keel_enable_anytype": False,
+    "keel_enable_gui": False,
     "keel_enable_capstan": True,
     "keel_enable_agentfiles_pull_timer": True,
     "keel_nix_max_jobs": 2,
@@ -241,6 +242,21 @@ class ValidationTests(FleetConfigTestCase):
                 result = self.run_config(config=f"defaults:\n  podman: {value!r}\n")
 
                 self.assert_invalid(result, "defaults.podman", "boolean")
+
+    def test_gui_is_off_unless_a_node_turns_it_on(self):
+        hostvars = self.assert_hostvars(self.run_config(config="""
+            nodes:
+              builder-2:
+                gui: true
+        """))
+
+        self.assertIs(hostvars["builder-1"]["keel_enable_gui"], False)
+        self.assertIs(hostvars["builder-2"]["keel_enable_gui"], True)
+
+    def test_gui_rejects_a_string(self):
+        result = self.run_config(config="nodes:\n  builder-1:\n    gui: 'yes'\n")
+
+        self.assert_invalid(result, "nodes.builder-1.gui", "boolean")
 
     def test_positive_integer_settings_reject_bools_and_non_positive_numbers(self):
         for value in ("4", 0, -1, True, 2.5):

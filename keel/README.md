@@ -3,14 +3,14 @@
 Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
 
 - `keel` (`bin/keel`) wraps OpenTofu and Ansible and handles fleet onboarding,
-  configuration, verification, and SSH.
+  configuration, verification, SSH, and watching a node's desktop.
 - OpenTofu modules under `tofu/modules/`: `aws-network` (VPC, public subnet,
   security group with port 22 closed by default) and `aws-node` (Fedora Cloud
   EC2 instance with a separate data volume, key-only `root`, and a non-sudo
   `agent` execution user).
 - `ansible/`, the `site.yaml` playbook and core coding-node roles (`base`,
   `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `paseo`,
-  `anytype`, `agentfiles`)
+  `anytype`, `gui`, `agentfiles`)
   that `keel configure` runs.
 - `templates/aws-fleet/`, the starter fleet `keel init` writes into an empty
   directory.
@@ -28,7 +28,8 @@ nix build .#keel-tools --out-link ~/.local/state/keel/tools
 
 `keel-tools` pins `tofu`, `jq`, `age`, `age-plugin-yubikey`, `bws`, `ansible`,
 and `python3` (with `pyyaml`). Keel runs them from `$KEEL_TOOLS/bin` (default
-`~/.local/state/keel/tools`), and `keel version` prints all seven. Nixpkgs
+`~/.local/state/keel/tools`), and `keel version` prints all seven. On Linux
+it also carries TigerVNC's `vncviewer` for `keel view`. Nixpkgs
 marks `bws` and `claude-code` as unfree; `flake.nix` allows only those two in
 `allowUnfreePredicate` (D-054).
 
@@ -134,6 +135,7 @@ defaults:
   paseo: true
   paseo_relay: false
   anytype: false
+  gui: false
   capstan: true
   capstan_backends:
     github.com/w3irdrobot/agentfiles:
@@ -153,7 +155,7 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
-`paseo_relay` (`false`), `anytype` (`false`), `capstan` (`true`), and
+`paseo_relay` (`false`), `anytype` (`false`), `gui` (`false`), `capstan` (`true`), and
 `agentfiles_pull_timer` (`true`). `capstan_backends` is absent by default:
 a mapping in the shape of `~/.config/capstan/backends.yaml`'s `repos:` stanza
 (each key a repository path, each value a mapping with a non-empty string
@@ -263,6 +265,17 @@ checkout.
   service listening on `127.0.0.1:31012` (D-079). Account setup, joining the
   Space, and writing `~/.config/capstan/anytype.yaml` stay manual — see
   [capstan/README.md](../capstan/README.md#ticket-backends) (D-078).
+- **`gui`:** Opt-in (`gui: true`, default `false`). Installs a minimal X11
+  desktop from Fedora (TigerVNC's `Xvnc`, XFCE, Mesa software OpenGL and
+  Vulkan, the AT-SPI accessibility stack, fonts, `ffmpeg-free`) and runs it as
+  two user services: `keel-gui-display.service` (`Xvnc` on display `:1`,
+  1920x1080x24, VNC on `127.0.0.1:5901` with no password) and
+  `keel-gui-session.service` (XFCE on the user's systemd D-Bus session bus).
+  Nothing listens beyond loopback; watch it with `keel view` (D-087, D-088).
+  Agents put a shell on the desktop with `eval "$(keel-gui-env)"`, which
+  exports `DISPLAY=:1`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
+  `XDG_SESSION_TYPE=x11`, and `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, and unsets
+  `WAYLAND_DISPLAY` and `NO_AT_BRIDGE`.
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), and writes `~/.config/agent-config/node.md` once
@@ -332,7 +345,10 @@ for execution-user checks) for every enabled component (D-058):
   waiting for a restart), Paseo's version, user
   service, `daemon.listen` against the node's Tailscale IPv4, enabled provider
   commands, and relay state (`[note] paseo relay: on/off`), opt-in Anytype's
-  version, user service, and `127.0.0.1:31012` TCP listener,
+  version, user service, and `127.0.0.1:31012` TCP listener, the opt-in
+  desktop's two services, display `:1` at 1920x1080, a CPU (lavapipe) Vulkan
+  device, and the AT-SPI registry on the session bus (checked inside
+  `keel-gui-env`),
   `~/.config/capstan/backends.yaml` listing the same repositories as
   `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
   links, `node.md`, and `keel-agentfiles-sync.timer`.
@@ -416,6 +432,20 @@ keel ssh personal-1 --user root      # root over Tailscale
 keel ssh personal-1 --bootstrap      # force public_ip; fails once port 22 is closed
 keel ssh personal-1 -- sudo -n true  # fails: no sudo
 keel ssh personal-1 -- lsblk         # shows the data volume
+```
+
+### Watch a desktop with `keel view`
+
+`keel view <node>` shows a `gui: true` node's desktop live, as the agents on it
+see it. It resolves the node the way `keel ssh` does, forwards a free local
+port to the node's `127.0.0.1:5901` over SSH as the execution user, opens
+TigerVNC's `vncviewer` (from `keel-tools`, Linux only) through it, and closes
+the tunnel when the viewer exits or on Ctrl-C. A node without `gui: true` is
+refused before anything connects.
+
+```bash
+keel view personal-1
+keel view personal-1 --bootstrap     # force public_ip
 ```
 
 ### Tear down

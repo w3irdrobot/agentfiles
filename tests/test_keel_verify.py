@@ -24,6 +24,7 @@ from tests.pty_support import run_pty
 
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
+KEEL_GUI_ENV = ROOT / "keel/ansible/roles/gui/files/keel-gui-env"
 
 
 def real_tool(name):
@@ -1327,6 +1328,139 @@ class VerifyTestCase(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not an OpenSSH public key", result.stderr)
         self.assertEqual(self.calls("ssh"), [])
+
+    def install_gui_node(self):
+        """A desktop that answers only with keel-gui-env's environment, so the
+        checks pass only when the probe evaluates it."""
+        (self.scratch / "keel.yaml").write_text("defaults:\n  gui: true\n")
+        shutil.copy(KEEL_GUI_ENV, self.node_home / ".local/bin/keel-gui-env")
+        write_exec(self.node_bin / "xdpyinfo", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$DISPLAY" == :1 && "$*" == "-display :1" ]] || exit 1
+            echo 'name of display:    :1'
+            echo '  dimensions:    1920x1080 pixels (508x286 millimeters)'
+            """))
+        write_exec(self.node_bin / "vulkaninfo", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$DISPLAY" == :1 && "$*" == --summary ]] || exit 1
+            cat <<'SUMMARY'
+            Devices:
+            ========
+            GPU0:
+            \tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+            \tdeviceName         = Example iGPU
+            GPU1:
+            \tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU
+            \tdeviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+            SUMMARY
+            """))
+        write_exec(self.node_bin / "busctl", textwrap.dedent("""\
+            #!/bin/bash
+            session_bus="unix:path=/run/user/$(id -u)/bus"
+            a11y_bus="unix:path=/run/user/$(id -u)/at-spi/bus"
+            case "$1" in
+              --user)
+                [[ "$DBUS_SESSION_BUS_ADDRESS" == "$session_bus" && "$*" == *" GetAddress" ]] || exit 1
+                echo "s \\"$a11y_bus\\""
+                ;;
+              --address=*)
+                [[ "$1" == "--address=$a11y_bus" && "$*" == *" org.a11y.atspi.Registry "*" Ping" ]]
+                ;;
+              *) exit 1 ;;
+            esac
+            """))
+
+    def test_gui_is_skipped_by_default(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("gui", result.stdout)
+
+    def test_gui_verify_checks_services_display_vulkan_and_accessibility(self):
+        self.install_gui_node()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for line in (
+            "[ok] keel-gui-display.service active",
+            "[ok] keel-gui-session.service active",
+            "[ok] gui: display :1 is 1920x1080",
+            "[ok] gui: Vulkan CPU device llvmpipe (LLVM 22.1.8, 256 bits)",
+            "[ok] gui: AT-SPI registry answering on the session bus",
+        ):
+            self.assertIn(line, result.stdout)
+
+    def test_gui_inactive_services_fail_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_bin / "systemctl",
+            '#!/bin/bash\n[[ "${*: -1}" != keel-gui-* ]]\n',
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] keel-gui-display.service not active", result.stdout)
+        self.assertIn("[fail] keel-gui-session.service not active", result.stdout)
+
+    def test_gui_wrong_display_size_fails_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_bin / "xdpyinfo",
+            "#!/bin/bash\necho '  dimensions:    1024x768 pixels (271x203 millimeters)'\n",
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] gui: display :1 is 1024x768, not 1920x1080", result.stdout)
+
+    def test_gui_unreachable_display_fails_verify(self):
+        self.install_gui_node()
+        write_exec(self.node_bin / "xdpyinfo", "#!/bin/bash\nexit 1\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] gui: display :1 not answering", result.stdout)
+
+    def test_gui_without_a_cpu_vulkan_device_fails_verify(self):
+        self.install_gui_node()
+        write_exec(self.node_bin / "vulkaninfo", textwrap.dedent("""\
+            #!/bin/bash
+            printf '\\tdeviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\\n'
+            printf '\\tdeviceName = Example GPU\\n'
+            """))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] gui: vulkaninfo lists no CPU (lavapipe) device", result.stdout)
+
+    def test_gui_silent_accessibility_registry_fails_verify(self):
+        self.install_gui_node()
+        write_exec(self.node_bin / "busctl", "#!/bin/bash\nexit 1\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: AT-SPI registry not answering on the session bus",
+            result.stdout,
+        )
+
+    def test_gui_without_keel_gui_env_fails_verify(self):
+        self.install_gui_node()
+        (self.node_home / ".local/bin/keel-gui-env").unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: keel-gui-env missing or failed; run `keel configure`",
+            result.stdout,
+        )
 
 
 if __name__ == "__main__":

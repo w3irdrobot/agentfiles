@@ -1,0 +1,106 @@
+---
+# The opt-in desktop: Xvnc on :1 with a minimal XFCE session, run as the exec
+# user's services, and keel-gui-env for agents that want to use it (D-087).
+
+- name: Install the desktop and its user services
+  when: keel_enable_gui | bool
+  block:
+    - name: Install the desktop packages
+      ansible.builtin.dnf:
+        name: "{{ keel_gui_packages }}"
+        state: present
+
+    - name: Ensure ~/.local/bin exists
+      ansible.builtin.file:
+        path: "{{ keel_exec_home }}/.local/bin"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Install keel-gui-env
+      ansible.builtin.copy:
+        src: keel-gui-env
+        dest: "{{ keel_gui_env_helper }}"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Create the GUI user unit directory
+      ansible.builtin.file:
+        path: "{{ keel_gui_unit_dir }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Install keel-gui-display.service
+      ansible.builtin.template:
+        src: keel-gui-display.service.j2
+        dest: "{{ keel_gui_unit_dir }}/keel-gui-display.service"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_gui_display_unit
+
+    - name: Install keel-gui-session.service
+      ansible.builtin.template:
+        src: keel-gui-session.service.j2
+        dest: "{{ keel_gui_unit_dir }}/keel-gui-session.service"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_gui_session_unit
+
+    - name: Look up the execution user's UID
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ keel_exec_user }}"
+
+    - name: Wait for the execution user's systemd bus
+      ansible.builtin.wait_for:
+        path: "{{ keel_gui_bus }}"
+        timeout: 30
+      when: not ansible_check_mode
+
+    - name: Check for the execution user's systemd bus
+      ansible.builtin.stat:
+        path: "{{ keel_gui_bus }}"
+      register: keel_gui_user_bus
+      when: ansible_check_mode
+
+    # In --check, systemd can't be asked about units that aren't installed
+    # yet, so this waits for a real run.
+    - name: Manage the GUI user services
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment: "{{ keel_gui_systemd_env }}"
+      when: >-
+        not (ansible_check_mode
+             and (keel_gui_units_changed | bool
+                  or not keel_gui_user_bus.stat.exists))
+      vars:
+        keel_gui_units_changed: "{{ keel_gui_display_unit is changed or keel_gui_session_unit is changed }}"
+      block:
+        - name: Enable keel-gui-display.service and keel-gui-session.service
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            scope: user
+            enabled: true
+            daemon_reload: "{{ keel_gui_units_changed | bool }}"
+          loop:
+            - keel-gui-display.service
+            - keel-gui-session.service
+
+        # Restarting the display restarts the session too (PartOf=).
+        - name: Start keel-gui-display.service
+          ansible.builtin.systemd_service:
+            name: keel-gui-display.service
+            scope: user
+            state: "{{ 'restarted' if keel_gui_display_unit is changed else 'started' }}"
+
+        - name: Start keel-gui-session.service
+          ansible.builtin.systemd_service:
+            name: keel-gui-session.service
+            scope: user
+            state: "{{ 'restarted' if keel_gui_session_unit is changed else 'started' }}"

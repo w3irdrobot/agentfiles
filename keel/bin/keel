@@ -112,6 +112,11 @@ Commands:
                                       falling back to public_ip (or pass
                                       --bootstrap to force public_ip), as its
                                       execution user or --user.
+  view [--fleet <dir>] <node> [--bootstrap]
+                                      Watch a gui: true node's desktop live:
+                                      tunnel its VNC port over SSH as the
+                                      execution user and open TigerVNC's
+                                      viewer through it (Linux only).
   version                             Print the pinned tool versions.
   help, --help, -h                    Show this help.
 
@@ -173,6 +178,7 @@ Examples:
   keel verify
   keel ssh personal-1
   keel ssh personal-1 --user root
+  keel view personal-1
   keel destroy --yes
   keel plan --fleet ~/projects/fleets/personal --bootstrap-ssh
 EOF
@@ -264,7 +270,7 @@ parse_args() {
 			shift
 			;;
 		--bootstrap)
-			require_option_for "$command" "$1" ssh configure verify
+			require_option_for "$command" "$1" ssh view configure verify
 			use_bootstrap=true
 			;;
 		--name)
@@ -338,8 +344,8 @@ parse_args() {
 	if [[ -z "$fleet" ]]; then
 		fleet="."
 	fi
-	if [[ "$command" == "ssh" && -z "$node" ]]; then
-		usage_error "keel ssh needs a node name"
+	if [[ ("$command" == "ssh" || "$command" == "view") && -z "$node" ]]; then
+		usage_error "keel $command needs a node name"
 	fi
 	if [[ "$bootstrap_ssh" == true && -n "$ssh_cidr" ]]; then
 		usage_error "pass --bootstrap-ssh or --ssh-cidr, not both"
@@ -375,7 +381,7 @@ require_value() {
 
 set_positional() {
 	local command="$1" argument="$2"
-	if [[ ("$command" == "ssh" || "$command" == "configure" || "$command" == "verify") && -z "$node" ]]; then
+	if [[ ("$command" == "ssh" || "$command" == "view" || "$command" == "configure" || "$command" == "verify") && -z "$node" ]]; then
 		node="$argument"
 	else
 		usage_error "unexpected argument for keel $command: $argument"
@@ -978,22 +984,33 @@ fleet_public_keys() {
 	done
 }
 
+# Filled in by load_fleet_node: the fleet's `tofu output -json nodes`.
+fleet_nodes=""
+
+# Read the fleet's nodes from encrypted state and check that $node is one of
+# them. Nothing after the read needs the encryption config, so it is unset
+# before any SSH or Python runs.
+load_fleet_node() {
+	local has_node
+	load_tf_encryption "$fleet"
+	if ! fleet_nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	unset TF_ENCRYPTION BWS_ACCESS_TOKEN
+	# $node is a jq variable, bound with --arg.
+	# shellcheck disable=SC2016
+	has_node="$("$JQ" --arg node "$node" 'has($node)' <<<"$fleet_nodes")"
+	if [[ "$has_node" != true ]]; then
+		die "no node named $node in $fleet"
+	fi
+}
+
 ssh_to_node() {
 	parse_args ssh "$@"
 	shift "$parsed_count"
 
-	local nodes has_node user
-	load_tf_encryption "$fleet"
-	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
-		die "couldn't read the nodes output from $fleet"
-	fi
-	unset TF_ENCRYPTION
-	# $node is a jq variable, bound with --arg.
-	# shellcheck disable=SC2016
-	has_node="$("$JQ" --arg node "$node" 'has($node)' <<<"$nodes")"
-	if [[ "$has_node" != true ]]; then
-		die "no node named $node in $fleet"
-	fi
+	load_fleet_node
+	local nodes="$fleet_nodes" user
 
 	resolve_node_address "$nodes" "$node" "$use_bootstrap"
 
@@ -1017,6 +1034,100 @@ ssh_to_node() {
 		exec ssh "$user@$resolved_node_address" "$@"
 	fi
 	exec ssh "${ssh_options[@]}" "$user@$resolved_node_address" "$@"
+}
+
+# The node's VNC server, which the gui role binds to loopback only (D-088).
+readonly VIEW_VNC_PORT=5901
+readonly VIEW_TUNNEL_WAIT_TRIES=100
+readonly VIEW_TUNNEL_WAIT_INTERVAL=0.2
+
+view_tunnel_pid=""
+
+stop_view_tunnel() {
+	if [[ -n "$view_tunnel_pid" ]]; then
+		kill "$view_tunnel_pid" 2>/dev/null || true
+		wait "$view_tunnel_pid" 2>/dev/null || true
+	fi
+}
+
+# A port nothing on this machine is listening on, for the tunnel's local end.
+free_local_port() {
+	"$PYTHON" -c '
+import socket
+with socket.socket() as sock:
+    sock.bind(("127.0.0.1", 0))
+    print(sock.getsockname()[1])
+'
+}
+
+# Wait until the tunnel accepts connections on <port>, or fail as soon as
+# ssh exits (bad key, unreachable node, port already taken).
+wait_for_view_tunnel() {
+	local port="$1" try
+	for ((try = 0; try < VIEW_TUNNEL_WAIT_TRIES; try++)); do
+		if ! kill -0 "$view_tunnel_pid" 2>/dev/null; then
+			die "the SSH tunnel to $node exited; try keel ssh $node"
+		fi
+		if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+			return
+		fi
+		sleep "$VIEW_TUNNEL_WAIT_INTERVAL"
+	done
+	die "the SSH tunnel to $node didn't open local port $port"
+}
+
+# Watch a node's desktop: forward a free local port to the node's VNC port
+# over SSH as its execution user, run vncviewer against it, and close the
+# tunnel when the viewer exits or keel is interrupted.
+view_node() {
+	parse_args view "$@"
+	shift "$parsed_count"
+	if (($# > 0)); then
+		usage_error "keel view takes no arguments after --"
+	fi
+	if ! command -v vncviewer >/dev/null 2>&1; then
+		die "vncviewer not found; keel-tools carries TigerVNC's viewer on Linux only"
+	fi
+
+	load_fleet_node
+	local nodes="$fleet_nodes" hostvars gui_enabled user
+
+	if ! hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
+		--fleet "$fleet" <<<"$nodes")"; then
+		die "couldn't build the fleet configuration from $fleet/keel.yaml"
+	fi
+	# shellcheck disable=SC2016
+	gui_enabled="$("$JQ" -r --arg node "$node" '.[$node].keel_enable_gui' <<<"$hostvars")"
+	if [[ "$gui_enabled" != true ]]; then
+		die "node $node has no desktop; set gui: true for it in keel.yaml and run keel configure"
+	fi
+
+	resolve_node_address "$nodes" "$node" "$use_bootstrap"
+	user="$(node_field "$nodes" exec_user)"
+	if [[ -z "$user" ]]; then
+		die "node $node in $fleet has no exec_user"
+	fi
+
+	local -a ssh_options=(-N -o ExitOnForwardFailure=yes)
+	local option
+	while IFS= read -r -d '' option; do
+		ssh_options+=("$option")
+	done < <(ssh_key_options "$user")
+
+	local port
+	port="$(free_local_port)"
+	ssh_options+=(-L "127.0.0.1:$port:127.0.0.1:$VIEW_VNC_PORT")
+
+	trap stop_view_tunnel EXIT
+	trap 'exit 130' INT
+	trap 'exit 143' TERM
+	# -N runs no remote command; the last argument is only the destination.
+	# shellcheck disable=SC2029
+	ssh "${ssh_options[@]}" "$user@$resolved_node_address" &
+	view_tunnel_pid=$!
+	wait_for_view_tunnel "$port"
+
+	vncviewer "127.0.0.1::$port"
 }
 
 # Every subcommand answers -h and --help with the shared usage, before it needs
@@ -1068,7 +1179,7 @@ main() {
 		usage
 		return
 		;;
-	init | onboard | plan | apply | destroy | output | ssh | configure | verify | version) ;;
+	init | onboard | plan | apply | destroy | output | ssh | view | configure | verify | version) ;;
 	*)
 		usage_error "unknown command: $command"
 		;;
@@ -1083,6 +1194,7 @@ main() {
 	case "$command" in
 	version) print_versions "$@" ;;
 	ssh) ssh_to_node "$@" ;;
+	view) view_node "$@" ;;
 	configure) configure_fleet "$@" ;;
 	verify) verify_fleet "$@" ;;
 	init) init_fleet "$@" ;;

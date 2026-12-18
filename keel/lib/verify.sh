@@ -417,7 +417,7 @@ verify_run_exec_probe() {
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
 	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
 	local enable_paseo="${13}" enable_anytype="${14}"
-	local capstan_backends="${15}" node_name="${16}"
+	local capstan_backends="${15}" node_name="${16}" enable_gui="${17}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -437,6 +437,7 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$capstan_backends")"
 	remote_cmd+=" $(verify_shell_quote "$verify_maple_feed_url")"
 	remote_cmd+=" $(verify_shell_quote "$node_name")"
+	remote_cmd+=" $(verify_shell_quote "$enable_gui")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -459,6 +460,7 @@ enable_anytype="${12}"
 capstan_backends="${13}"
 maple_feed_url="${14}"
 node_name="${15}"
+enable_gui="${16}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -1041,6 +1043,61 @@ if ((${#af_errors[@]} == 0)); then
 else
 	emit FAIL "agentfiles: $(join_by '; ' "${af_errors[@]}")"
 fi
+
+# 11. GUI desktop (opt-in)
+if [[ "$enable_gui" == "true" ]]; then
+	for gui_unit in keel-gui-display.service keel-gui-session.service; do
+		if systemctl --user is-active --quiet "$gui_unit" 2>/dev/null; then
+			emit OK "$gui_unit active"
+		else
+			emit FAIL "$gui_unit not active"
+		fi
+	done
+
+	if ! gui_env="$(keel-gui-env 2>/dev/null)"; then
+		emit FAIL "gui: keel-gui-env missing or failed; run \`keel configure\`"
+	else
+		# A subshell keeps the desktop's environment to these checks, which
+		# then see the display and bus an agent would.
+		(
+			eval "$gui_env"
+
+			gui_size="$(xdpyinfo -display "$DISPLAY" 2>/dev/null |
+				awk '$1 == "dimensions:" { print $2; exit }' || true)"
+			if [[ "$gui_size" == 1920x1080 ]]; then
+				emit OK "gui: display $DISPLAY is $gui_size"
+			elif [[ -z "$gui_size" ]]; then
+				emit FAIL "gui: display $DISPLAY not answering"
+			else
+				emit FAIL "gui: display $DISPLAY is $gui_size, not 1920x1080"
+			fi
+
+			# deviceType precedes deviceName in each device's summary.
+			gui_vulkan_device="$(timeout 30 vulkaninfo --summary 2>/dev/null |
+				awk '$1 == "deviceType" { cpu = ($3 == "PHYSICAL_DEVICE_TYPE_CPU") }
+					$1 == "deviceName" && cpu { sub(/^[^=]*= /, ""); print; exit }' || true)"
+			if [[ -n "$gui_vulkan_device" ]]; then
+				emit OK "gui: Vulkan CPU device $gui_vulkan_device"
+			else
+				emit FAIL "gui: vulkaninfo lists no CPU (lavapipe) device"
+			fi
+
+			# The registry lives on the accessibility bus, whose address the
+			# session bus hands out.
+			a11y_reply="$(busctl --user --timeout=10 call org.a11y.Bus /org/a11y/bus \
+				org.a11y.Bus GetAddress 2>/dev/null || true)"
+			a11y_address="${a11y_reply#s \"}"
+			a11y_address="${a11y_address%\"}"
+			if [[ -n "$a11y_reply" ]] &&
+				busctl --address="$a11y_address" --timeout=10 call org.a11y.atspi.Registry \
+					/org/a11y/atspi/accessible/root org.freedesktop.DBus.Peer Ping >/dev/null 2>&1; then
+				emit OK "gui: AT-SPI registry answering on the session bus"
+			else
+				emit FAIL "gui: AT-SPI registry not answering on the session bus"
+			fi
+		)
+	fi
+fi
 EOF
 	)"; then
 		printf '  [fail] ssh %s@%s failed\n' "$exec_user" "$address"
@@ -1070,7 +1127,7 @@ verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
-	local enable_paseo enable_anytype capstan_backends
+	local enable_paseo enable_anytype capstan_backends enable_gui
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -1086,6 +1143,7 @@ verify_one_node() {
 	enable_paseo="$(verify_hostvar "$hostvars_json" "$target" keel_enable_paseo)"
 	enable_anytype="$(verify_hostvar "$hostvars_json" "$target" keel_enable_anytype)"
 	capstan_backends="$(verify_hostvar "$hostvars_json" "$target" keel_capstan_backends)"
+	enable_gui="$(verify_hostvar "$hostvars_json" "$target" keel_enable_gui)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -1099,7 +1157,7 @@ verify_one_node() {
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
 		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
-		"$enable_anytype" "$capstan_backends" "$target"
+		"$enable_anytype" "$capstan_backends" "$target" "$enable_gui"
 	verify_print_checklist "$target"
 }
 
