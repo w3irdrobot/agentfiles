@@ -12,10 +12,12 @@ import platform
 import re
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
 
 import yaml
@@ -135,7 +137,7 @@ NODES = {
 
 COMMANDS = (
     "init", "onboard", "plan", "apply", "configure", "verify", "destroy",
-    "output", "ssh", "version",
+    "output", "ssh", "view", "version",
 )
 
 # keel refuses to run when any keel-tools binary is missing.
@@ -1354,6 +1356,176 @@ class SshTests(KeelTestCase):
 
         self.assert_fails(result, "unexpected argument for keel ssh: builder-2")
         self.assertEqual(self.calls("tofu"), [])
+
+
+# keel view's tunnel: records its call, then listens on the -L forward's local
+# end like ssh would until keel stops it. Fails like ssh does when
+# tunnel-fails exists.
+VIEW_SSH = RECORD_CALL + textwrap.dedent("""\
+    import socket
+    (scratch / "tunnel.pid").write_text(str(os.getpid()))
+    if (scratch / "tunnel-fails").exists():
+        sys.exit(255)
+    local_host, local_port, _, _ = sys.argv[sys.argv.index("-L") + 1].split(":")
+    server = socket.socket()
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind((local_host, int(local_port)))
+    server.listen()
+    while True:
+        server.accept()[0].close()
+    """)
+
+# Connects through the tunnel it was pointed at, then exits, or keeps the
+# window "open" while viewer-stays-open exists.
+VNCVIEWER = RECORD_CALL + textwrap.dedent("""\
+    import socket, time
+    host, port = sys.argv[1].split("::")
+    socket.create_connection((host, int(port)), timeout=5).close()
+    (scratch / "viewer-connected").touch()
+    if (scratch / "viewer-stays-open").exists():
+        time.sleep(60)
+    """)
+
+GUI_KEEL_YAML = "nodes:\n  builder-1:\n    gui: true\n"
+
+
+@unittest.skipUnless(REAL_JQ, "keel view reads the nodes output with jq; none on PATH")
+class ViewTests(KeelTestCase):
+    def setUp(self):
+        super().setUp()
+        self.use_real_jq()
+        (self.scratch / "nodes.json").write_text(json.dumps(
+            {"builder-1": NODES["builder-1"], "builder-2": NODES["builder-1"]}
+        ))
+        (self.scratch / "keel.yaml").write_text(GUI_KEEL_YAML)
+        for name, stub in (("ssh", VIEW_SSH), ("vncviewer", VNCVIEWER)):
+            path = self.bin_dir / name
+            path.write_text(f"#!{sys.executable}\n" + stub)
+            path.chmod(0o755)
+        self.addCleanup(self.kill_leftover_tunnel)
+
+    def view(self, *args):
+        # A tunnel keel leaves behind keeps the output pipes open, so a leak
+        # shows up as a timeout instead of a hung test run.
+        return subprocess.run([str(self.keel_bin), "view", *args], env=self.environment,
+                              cwd=self.scratch, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=30)
+
+    def tunnel_pid(self):
+        return int((self.scratch / "tunnel.pid").read_text())
+
+    def tunnel_is_running(self):
+        try:
+            os.kill(self.tunnel_pid(), 0)
+        except ProcessLookupError:
+            return False
+        return True
+
+    def kill_leftover_tunnel(self):
+        if (self.scratch / "tunnel.pid").exists() and self.tunnel_is_running():
+            os.kill(self.tunnel_pid(), signal.SIGKILL)
+
+    def forwarded_port(self):
+        ssh_args = self.only_call("ssh")["args"]
+        forward = ssh_args[ssh_args.index("-L") + 1]
+        local_host, local_port, remote_host, remote_port = forward.split(":")
+        self.assertEqual((local_host, remote_host, remote_port), ("127.0.0.1", "127.0.0.1", "5901"))
+        return local_port
+
+    def test_view_tunnels_to_vnc_and_opens_the_viewer_through_it(self):
+        key = self.scratch / "keys/agent/alex.pub"
+        key.parent.mkdir(parents=True)
+        key.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test@example\n")
+
+        result = self.view("builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        ssh_args = self.only_call("ssh")["args"]
+        self.assertEqual(ssh_args[:3], ["-N", "-o", "ExitOnForwardFailure=yes"])
+        self.assertEqual(ssh_args[3:7], ["-o", "IdentitiesOnly=yes", "-i", "./keys/agent/alex.pub"])
+        self.assertEqual(ssh_args[-1], "w3irdrobot@198.51.100.10")
+        port = self.forwarded_port()
+        self.assertEqual(self.only_call("vncviewer")["args"], [f"127.0.0.1::{port}"])
+        self.assertTrue((self.scratch / "viewer-connected").exists())
+
+    def test_view_closes_the_tunnel_when_the_viewer_exits(self):
+        result = self.view("builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.tunnel_is_running())
+
+    def test_view_closes_the_tunnel_on_ctrl_c(self):
+        (self.scratch / "viewer-stays-open").touch()
+        keel = subprocess.Popen(
+            [str(self.keel_bin), "view", "builder-1"],
+            env=self.environment, cwd=self.scratch, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
+        )
+        self.addCleanup(keel.kill)
+        deadline = time.monotonic() + 20
+        while not (self.scratch / "viewer-connected").exists():
+            self.assertLess(time.monotonic(), deadline, "the viewer never connected")
+            time.sleep(0.1)
+
+        # A terminal's Ctrl-C reaches keel's whole process group.
+        os.killpg(keel.pid, signal.SIGINT)
+        returncode = keel.wait(timeout=20)
+        keel.stdout.close()
+        keel.stderr.close()
+
+        self.assertEqual(returncode, 130)
+        self.assertFalse(self.tunnel_is_running())
+
+    def test_view_stops_without_a_viewer_when_the_tunnel_fails(self):
+        (self.scratch / "tunnel-fails").touch()
+
+        result = self.view("builder-1")
+
+        self.assert_fails(result, "the SSH tunnel to builder-1 exited")
+        self.assertEqual(self.calls("vncviewer"), [])
+
+    def test_view_refuses_a_node_without_gui(self):
+        result = self.view("builder-2")
+
+        self.assert_fails(result, "node builder-2 has no desktop; set gui: true")
+        self.assertEqual(self.calls("ssh"), [])
+
+    def write_uname_stub(self, system_name):
+        uname = self.bin_dir / "uname"
+        uname.write_text(f"#!/bin/sh\necho {system_name}\n")
+        uname.chmod(0o755)
+
+    def test_view_refuses_without_vncviewer_on_linux_with_rebuild_command(self):
+        self.write_uname_stub("Linux")
+        (self.bin_dir / "vncviewer").unlink()
+
+        result = self.view("builder-1")
+
+        self.assert_fails(result, f"vncviewer missing at {self.tools}; rebuild keel-tools with:")
+        self.assertIn(
+            f"nix build {ROOT}#keel-tools --out-link {self.tools}",
+            result.stderr,
+        )
+        self.assertEqual(self.calls("tofu"), [])
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_view_refuses_without_vncviewer_outside_linux(self):
+        self.write_uname_stub("Darwin")
+        (self.bin_dir / "vncviewer").unlink()
+
+        result = self.view("builder-1")
+
+        self.assert_fails(
+            result,
+            "vncviewer not found; keel-tools carries TigerVNC's viewer on Linux only",
+        )
+        self.assertEqual(self.calls("tofu"), [])
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_view_needs_a_node(self):
+        result = self.view()
+
+        self.assert_fails(result, "keel view needs a node name")
 
 
 @unittest.skipUnless(REAL_JQ, "keel ssh reads Tailscale status with jq; none on PATH")

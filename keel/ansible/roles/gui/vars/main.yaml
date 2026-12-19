@@ -1,0 +1,105 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+# Fedora packages for one software-rendered X11 desktop (D-087). Resolved
+# with `dnf5 install --assumeno` on the Fedora release Keel's AMI uses.
+keel_gui_packages:
+  # Xvnc: a headless X server that is also the VNC endpoint `keel view` uses.
+  - tigervnc-server-minimal
+  # A minimal XFCE session, not the full @xfce-desktop group.
+  - xfce4-session
+  - xfwm4
+  - xfce4-panel
+  - xfdesktop
+  - xfce4-terminal
+  # Software rendering: llvmpipe for OpenGL, lavapipe for Vulkan. Nodes have
+  # no GPU.
+  - mesa-dri-drivers
+  - mesa-vulkan-drivers
+  - vulkan-loader
+  - vulkan-tools
+  # The AT-SPI accessibility stack that CUA Driver reads windows through.
+  - at-spi2-core
+  - at-spi2-atk
+  - google-noto-sans-fonts
+  - google-noto-sans-mono-fonts
+  - xdpyinfo
+
+# RPM Fusion "free" (D-093): cua-driver 0.76.7 hard-codes the libx264
+# encoder for `recording start --video`, and Fedora's ffmpeg-free leaves
+# libx264 out for patent reasons. The signing key is pinned by fingerprint
+# and the release package is installed with its RPM signature checked, never
+# with GPG checks skipped.
+#
+# The fingerprint was checked in two independent places 2026-12-18:
+#   - rpmfusion.org's key page over HTTPS (https://rpmfusion.org/keys)
+#   - the RPM-GPG-KEY-rpmfusion-free-fedora-2020 shipped inside
+#     rpmfusion-free-release-45.noarch.rpm, whose RPM signature was first
+#     verified against the web key; the two key files are byte-identical.
+# The key import is gated on the release-package probe rather than shipping
+# the key file in the role: gating keeps the fingerprint-pinned rpm_key flow
+# and avoids committing a key blob to git. Note that if an admin removes the
+# RPM Fusion key while the release package stays installed, reruns won't
+# re-import it and dnf fails closed.
+keel_rpmfusion_free_key_url: "https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020"
+keel_rpmfusion_free_fingerprint: "E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E"
+# The release package for the Fedora release the node runs; staged into a
+# private root-only temp directory for the signature check before install.
+keel_rpmfusion_free_release_url: "https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-{{ ansible_facts['distribution_version'] }}.noarch.rpm"
+
+keel_gui_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+keel_gui_autostart_dir: "{{ keel_exec_home }}/.config/autostart"
+keel_gui_polkit_autostart: "{{ keel_gui_autostart_dir }}/xfce-polkit.desktop"
+keel_gui_env_helper: "{{ keel_exec_home }}/.local/bin/keel-gui-env"
+
+keel_cua_installer: /usr/local/libexec/keel-install-cua
+# keel-install-cua installs here, under the exec user's ${HOME}.
+keel_cua_binary: "{{ keel_exec_home }}/.local/bin/cua-driver"
+keel_cua_unit: "{{ keel_gui_unit_dir }}/keel-gui-cua.service"
+
+# The pinned cua-driver release for this node; the role asserts it exists
+# first. `cua-driver call` needs the daemon `cua-driver serve` provides, so
+# the role runs it as keel-gui-cua.service (D-089).
+keel_cua_release: "{{ keel_cua_releases[keel_cua_arch] }}"
+
+# The pinned cua-driver release, keyed by keel_cua_arch.
+#
+# trycua/cua publishes a checksums.txt and a keyless Sigstore signature for
+# every asset. Pinned 2026-12-18 for cua-driver-rs v0.76.7 (the release
+# notes explain the GitHub "Pre-release" label; a plain SemVer tag is their
+# stable channel). Both Linux archives were checked against the release's
+# checksums.txt and verified with cosign 2.x:
+#   cosign verify-blob --bundle <asset>.sigstore.json \
+#     --certificate-identity \
+#     https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.76.7 \
+#     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+#     <asset>
+# which printed "Verified OK" for both. The values below:
+#   sha256         the archive digest from the release's checksums.txt
+#   binary_sha256  the `cua-driver` executable inside that archive, which
+#                  lets a rerun confirm the installed binary without
+#                  downloading.
+keel_cua_version: "0.76.7"
+keel_cua_releases:
+  x86_64:
+    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.7/cua-driver-rs-0.76.7-linux-x86_64.tar.gz
+    sha256: d95848c2e5f8697a35d9c714ca392b7bcbfeef88407b408c92877d154f7986ec
+    binary_sha256: 51a81c7783818f7f158d1995629df89fd8b392612871f4b0f50c1dae74bc043c
+  aarch64:
+    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.76.7/cua-driver-rs-0.76.7-linux-arm64.tar.gz
+    sha256: a60975394683b1424cff2e8466b704dca092fdcbe018df9cb7c196a12e940deb
+    binary_sha256: 9d612edb77a2a3b1158b5f478250a7068ce169d065e8d7001eaf625210ad9daf
+
+# The display, its framebuffer, and the VNC port `keel view` tunnels to.
+# keel-gui-env and keel view assume :1 and 5901.
+keel_gui_display_number: 1
+keel_gui_geometry: 1920x1080
+keel_gui_depth: 24
+keel_gui_vnc_port: 5901
+
+# A become session has no login session of its own.
+keel_gui_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_gui_bus: "{{ keel_gui_runtime_dir }}/bus"
+keel_gui_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_gui_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_gui_bus }}"

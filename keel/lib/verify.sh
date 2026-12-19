@@ -18,6 +18,8 @@ verify_node_failed=false
 verify_probe_had_result=false
 verify_root_keys=""
 verify_agent_keys=""
+# The playwright role's package list, read once per run in verify_fleet.
+verify_playwright_packages=""
 # The Maple feed URL matches roles/maple/defaults/main.yaml. The probe's
 # check is informational, so it is a plain fetch without a signature check.
 verify_maple_feed_url="https://updates.maple.ai/agent/stable/linux/latest.json"
@@ -112,6 +114,19 @@ verify_load_ssh_options() {
 	while IFS= read -r -d '' option; do
 		verify_ssh_options+=("$option")
 	done < <(ssh_key_options "$user")
+}
+
+# The package list the playwright role installs, read from its vars so verify
+# and configure can't drift apart. One package name per word; dnf package
+# names never contain whitespace.
+verify_playwright_package_list() {
+	# $PYTHON is keel-tools' python3, which carries PyYAML.
+	"$PYTHON" -c '
+import sys, yaml
+
+packages = yaml.safe_load(open(sys.argv[1]))["keel_playwright_packages"]
+print(" ".join(packages))
+' "$(agentfiles_root)/keel/ansible/roles/playwright/vars/main.yaml"
 }
 
 verify_parse_probe_output() {
@@ -417,7 +432,8 @@ verify_run_exec_probe() {
 	local enable_git_signing="$7" enable_claude="$8" enable_codex="$9"
 	local enable_agy="${10}" enable_pull_timer="${11}" enable_maple="${12}"
 	local enable_paseo="${13}" enable_anytype="${14}"
-	local capstan_backends="${15}" node_name="${16}"
+	local capstan_backends="${15}" node_name="${16}" enable_gui="${17}"
+	local enable_playwright="${18}" playwright_packages="${19}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -437,6 +453,9 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$capstan_backends")"
 	remote_cmd+=" $(verify_shell_quote "$verify_maple_feed_url")"
 	remote_cmd+=" $(verify_shell_quote "$node_name")"
+	remote_cmd+=" $(verify_shell_quote "$enable_gui")"
+	remote_cmd+=" $(verify_shell_quote "$enable_playwright")"
+	remote_cmd+=" $(verify_shell_quote "$playwright_packages")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -459,6 +478,9 @@ enable_anytype="${12}"
 capstan_backends="${13}"
 maple_feed_url="${14}"
 node_name="${15}"
+enable_gui="${16}"
+enable_playwright="${17}"
+playwright_packages="${18}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -718,14 +740,35 @@ maple_version_newer() {
 	return 1
 }
 
+# Fetch `maple-agent remote status` once per probe run and remember the
+# outcome, so the service check and the remote check agree and the CLI runs
+# at most once. Keep the raw status on the node: error text and peer details
+# may identify the account or its paired machines.
+maple_remote_status_checked=false
+maple_remote_status=""
+maple_remote_status_available=false
+maple_service_login_todo=false
+
+check_maple_remote_status() {
+	if [[ "$maple_remote_status_checked" != true ]]; then
+		if maple_remote_status="$(maple-agent remote status </dev/null 2>/dev/null)"; then
+			maple_remote_status_available=true
+		fi
+		maple_remote_status_checked=true
+	fi
+}
+
 verify_maple_remote() {
-	local status summary
+	local summary
 	local next_steps='ssh to node, run `maple-agent login`, then `maple-agent remote enable` and pair'
 
-	# Keep the raw status on the node. Error text and peer details may
-	# identify the account or its paired machines.
-	if ! status="$(maple-agent remote status </dev/null 2>/dev/null)"; then
-		emit TODO "Maple Agent: remote status unavailable; $next_steps"
+	check_maple_remote_status
+	if [[ "$maple_remote_status_available" != true ]]; then
+		# The service check already emitted the login step when both are
+		# down; don't repeat it.
+		if [[ "$maple_service_login_todo" != true ]]; then
+			emit TODO "Maple Agent: remote status unavailable; $next_steps"
+		fi
 		return
 	fi
 
@@ -738,7 +781,7 @@ verify_maple_remote() {
 		elif (.peers | type) != "array" then "paired peer status unavailable"
 		elif (.peers | length) == 0 then "no paired peers"
 		else (.peers | length | tostring) end
-	' <<<"$status" 2>/dev/null)" || summary="remote status unavailable"
+	' <<<"$maple_remote_status" 2>/dev/null)" || summary="remote status unavailable"
 
 	if [[ "$summary" =~ ^[0-9]+$ ]]; then
 		emit DONE "Maple Agent: remote access ready, $summary paired"
@@ -757,8 +800,10 @@ if [[ "$enable_maple" == "true" ]]; then
 	if [[ "$maple_arch" != "x86_64" ]]; then
 		emit NOTE "Maple Agent: no Linux build for $maple_arch"
 	else
+		maple_cli_available=false
 		maple_version=""
 		if command -v maple-agent >/dev/null 2>&1; then
+			maple_cli_available=true
 			if ! maple_version="$(maple-agent --version </dev/null 2>/dev/null)" ||
 				[[ -z "$maple_version" ]]; then
 				maple_receipt="$HOME/.local/share/maple-agent-installer/prod.json"
@@ -778,8 +823,20 @@ if [[ "$enable_maple" == "true" ]]; then
 
 		if systemctl --user is-active --quiet maple-agent.service 2>/dev/null; then
 			emit OK "maple-agent.service active"
-		else
+		elif [[ "$maple_cli_available" != true ]]; then
 			emit FAIL "maple-agent.service not active"
+		else
+			# On a fresh node nobody has logged in yet, so the service is
+			# expected to be down. `remote status` doubles as the login
+			# probe: when it fails, point at the login step instead of
+			# reporting a failure.
+			check_maple_remote_status
+			if [[ "$maple_remote_status_available" == true ]]; then
+				emit FAIL "maple-agent.service not active"
+			else
+				maple_service_login_todo=true
+				emit TODO "maple-agent.service: waits for login; ssh to node, run \`maple-agent login\`, then \`maple-agent remote enable\` and pair"
+			fi
 		fi
 
 		# An upgrade staged by `keel configure --upgrade maple` waits for the
@@ -810,7 +867,9 @@ if [[ "$enable_maple" == "true" ]]; then
 			fi
 		fi
 
-		verify_maple_remote
+		if [[ "$maple_cli_available" == true ]]; then
+			verify_maple_remote
+		fi
 	fi
 fi
 
@@ -932,15 +991,26 @@ if [[ "$enable_anytype" == "true" ]]; then
 	anytype_port=31012
 	if python3 -c 'import socket, sys; socket.create_connection(("127.0.0.1", int(sys.argv[1])), timeout=2).close()' "$anytype_port" </dev/null >/dev/null 2>&1; then
 		emit OK "anytype: listening on 127.0.0.1:$anytype_port"
-	else
+	elif ! command -v anytype >/dev/null 2>&1; then
 		emit FAIL "anytype: not listening on 127.0.0.1:$anytype_port"
+	else
+		# `anytype --json auth status` can exit 2 when no account is logged in.
+		# Keep the account details on the node and check for explicit confirmation.
+		anytype_status_rc=0
+		anytype_status="$(timeout 10 anytype --json auth status </dev/null 2>/dev/null)" || anytype_status_rc=$?
+		if [[ "$anytype_status_rc" == 0 || "$anytype_status_rc" == 2 ]] &&
+			jq -es 'length == 1 and .[0].result.account.authenticated == false' <<<"$anytype_status" >/dev/null 2>&1; then
+			emit TODO "Anytype: no account logged in; see \"Anytype bot setup\" in keel/README.md"
+		else
+			emit FAIL "anytype: not listening on 127.0.0.1:$anytype_port"
+		fi
 	fi
 
 	# Check file existence only; never read or print API keys from anytype.yaml.
 	if [[ -f "$HOME/.config/capstan/anytype.yaml" ]]; then
 		emit DONE "Anytype: ~/.config/capstan/anytype.yaml present"
 	else
-		emit TODO "Anytype: log in with the node's bot account, join the Space, and write ~/.config/capstan/anytype.yaml (see capstan/README.md)"
+		emit TODO "Anytype: log in with the node's bot account, join the Space, and write ~/.config/capstan/anytype.yaml (see \"Anytype bot setup\" in keel/README.md)"
 	fi
 fi
 
@@ -1041,6 +1111,113 @@ if ((${#af_errors[@]} == 0)); then
 else
 	emit FAIL "agentfiles: $(join_by '; ' "${af_errors[@]}")"
 fi
+
+# 11. GUI desktop (opt-in)
+if [[ "$enable_gui" == "true" ]]; then
+	for gui_unit in keel-gui-display.service keel-gui-session.service keel-gui-cua.service; do
+		if systemctl --user is-active --quiet "$gui_unit" 2>/dev/null; then
+			emit OK "$gui_unit active"
+		else
+			emit FAIL "$gui_unit not active"
+		fi
+	done
+
+	if ! gui_env="$(keel-gui-env 2>/dev/null)"; then
+		emit FAIL "gui: keel-gui-env missing or failed; run \`keel configure\`"
+	else
+		# A subshell keeps the desktop's environment to these checks, which
+		# then see the display and bus an agent would.
+		(
+			eval "$gui_env"
+
+			gui_size="$(xdpyinfo -display "$DISPLAY" 2>/dev/null |
+				awk '$1 == "dimensions:" { print $2; exit }' || true)"
+			if [[ "$gui_size" == 1920x1080 ]]; then
+				emit OK "gui: display $DISPLAY is $gui_size"
+			elif [[ -z "$gui_size" ]]; then
+				emit FAIL "gui: display $DISPLAY not answering"
+			else
+				emit FAIL "gui: display $DISPLAY is $gui_size, not 1920x1080"
+			fi
+
+			# deviceType precedes deviceName in each device's summary.
+			gui_vulkan_device="$(timeout 30 vulkaninfo --summary 2>/dev/null |
+				awk '$1 == "deviceType" { cpu = ($3 == "PHYSICAL_DEVICE_TYPE_CPU") }
+					$1 == "deviceName" && cpu { sub(/^[^=]*= /, ""); print; exit }' || true)"
+			if [[ -n "$gui_vulkan_device" ]]; then
+				emit OK "gui: Vulkan CPU device $gui_vulkan_device"
+			else
+				emit FAIL "gui: vulkaninfo lists no CPU (lavapipe) device"
+			fi
+
+			# The registry lives on the accessibility bus, whose address the
+			# session bus hands out.
+			a11y_reply="$(busctl --user --timeout=10 call org.a11y.Bus /org/a11y/bus \
+				org.a11y.Bus GetAddress 2>/dev/null || true)"
+			a11y_address="${a11y_reply#s \"}"
+			a11y_address="${a11y_address%\"}"
+			if [[ -n "$a11y_reply" ]] &&
+				busctl --address="$a11y_address" --timeout=10 call org.a11y.atspi.Registry \
+					/org/a11y/atspi/accessible/root org.freedesktop.DBus.Peer Ping >/dev/null 2>&1; then
+				emit OK "gui: AT-SPI registry answering on the session bus"
+			else
+				emit FAIL "gui: AT-SPI registry not answering on the session bus"
+			fi
+
+			# CUA Driver: the pinned CLI agents drive the desktop with, and a
+			# real screenshot through its daemon (D-089).
+			if ! gui_cua_version="$(cua-driver --version 2>/dev/null)"; then
+				emit FAIL "gui: cua-driver missing; run \`keel configure\`"
+			else
+				emit OK "gui: $gui_cua_version"
+
+				gui_shot="$(mktemp "${TMPDIR:-/tmp}/keel-gui-verify.XXXXXX.png")"
+				if cua-driver call get_desktop_state --screenshot-out-file "$gui_shot" '{}' \
+					>/dev/null 2>&1 && [[ -s "$gui_shot" ]]; then
+					# PNG IHDR: bytes 16-23 are the big-endian width and height.
+					gui_shot_pixels="$(od -An -tu4 -j16 -N8 --endian=big "$gui_shot" |
+						awk '{ print $1 "x" $2 }')"
+					if [[ "$gui_shot_pixels" == "1920x1080" ]]; then
+						emit OK "gui: cua-driver screenshot is $gui_shot_pixels"
+					else
+						emit FAIL "gui: cua-driver screenshot is $gui_shot_pixels, not 1920x1080"
+					fi
+				else
+					emit FAIL "gui: cua-driver screenshot failed; run \`cua-driver doctor\`"
+				fi
+				rm -f -- "$gui_shot"
+			fi
+
+			# RPM Fusion's ffmpeg: cua-driver 0.76.7 hard-codes libx264 for
+			# `recording start --video`, and Fedora's ffmpeg-free leaves that
+			# encoder out (D-093).
+			gui_ffmpeg_encoders="$(ffmpeg -hide_banner -encoders 2>/dev/null || true)"
+			if grep -q libx264 <<<"$gui_ffmpeg_encoders"; then
+				emit OK "gui: ffmpeg has the libx264 encoder"
+			else
+				emit FAIL "gui: ffmpeg lacks libx264; cua-driver recording needs RPM Fusion's ffmpeg; run \`keel configure\`"
+			fi
+		)
+	fi
+fi
+
+# 12. Playwright system libraries (opt-in)
+if [[ "$enable_playwright" == "true" ]]; then
+	# The role's package list, passed in from verify_one_node; rpm -q names
+	# must match the packages dnf installs.
+	read -ra playwright_pkgs <<<"$playwright_packages"
+	missing_playwright=()
+	for playwright_pkg in "${playwright_pkgs[@]}"; do
+		if ! rpm -q "$playwright_pkg" >/dev/null 2>&1; then
+			missing_playwright+=("$playwright_pkg")
+		fi
+	done
+	if ((${#missing_playwright[@]} == 0)); then
+		emit OK "playwright: all ${#playwright_pkgs[@]} browser runtime packages installed"
+	else
+		emit FAIL "playwright: missing $(join_by ', ' "${missing_playwright[@]}"); run \`keel configure\`"
+	fi
+fi
 EOF
 	)"; then
 		printf '  [fail] ssh %s@%s failed\n' "$exec_user" "$address"
@@ -1070,7 +1247,7 @@ verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
 	local exec_user enable_podman enable_kache git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
-	local enable_paseo enable_anytype capstan_backends
+	local enable_paseo enable_anytype capstan_backends enable_gui enable_playwright
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
@@ -1086,6 +1263,8 @@ verify_one_node() {
 	enable_paseo="$(verify_hostvar "$hostvars_json" "$target" keel_enable_paseo)"
 	enable_anytype="$(verify_hostvar "$hostvars_json" "$target" keel_enable_anytype)"
 	capstan_backends="$(verify_hostvar "$hostvars_json" "$target" keel_capstan_backends)"
+	enable_gui="$(verify_hostvar "$hostvars_json" "$target" keel_enable_gui)"
+	enable_playwright="$(verify_hostvar "$hostvars_json" "$target" keel_enable_playwright)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -1099,7 +1278,8 @@ verify_one_node() {
 		"$enable_podman" "$enable_kache" "$git_name" "$git_email" \
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
 		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
-		"$enable_anytype" "$capstan_backends" "$target"
+		"$enable_anytype" "$capstan_backends" "$target" "$enable_gui" \
+		"$enable_playwright" "$verify_playwright_packages"
 	verify_print_checklist "$target"
 }
 
@@ -1124,6 +1304,9 @@ verify_fleet() {
 	if ! fleet_hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
 		--fleet "$fleet" <<<"$nodes")"; then
 		die "couldn't build the fleet configuration from $fleet/keel.yaml"
+	fi
+	if ! verify_playwright_packages="$(verify_playwright_package_list)"; then
+		die "couldn't read the playwright package list from the playwright role"
 	fi
 	verify_select_targets "$nodes"
 	verify_validate_targets "$nodes"

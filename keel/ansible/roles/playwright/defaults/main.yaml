@@ -1,0 +1,5 @@
+---
+# Fallback for the toggle fleet_config.py writes from keel.yaml; it matches its
+# built-in default. Playwright is independent of `gui`: headless browser tests
+# need no desktop.
+keel_enable_playwright: false

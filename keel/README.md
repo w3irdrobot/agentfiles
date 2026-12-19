@@ -3,14 +3,14 @@
 Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
 
 - `keel` (`bin/keel`) wraps OpenTofu and Ansible and handles fleet onboarding,
-  configuration, verification, and SSH.
+  configuration, verification, SSH, and watching a node's desktop.
 - OpenTofu modules under `tofu/modules/`: `aws-network` (VPC, public subnet,
   security group with port 22 closed by default) and `aws-node` (Fedora Cloud
   EC2 instance with a separate data volume, key-only `root`, and a non-sudo
   `agent` execution user).
 - `ansible/`, the `site.yaml` playbook and core coding-node roles (`base`,
   `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `paseo`,
-  `anytype`, `agentfiles`)
+  `anytype`, `gui`, `playwright`, `agentfiles`)
   that `keel configure` runs.
 - `templates/aws-fleet/`, the starter fleet `keel init` writes into an empty
   directory.
@@ -28,7 +28,8 @@ nix build .#keel-tools --out-link ~/.local/state/keel/tools
 
 `keel-tools` pins `tofu`, `jq`, `age`, `age-plugin-yubikey`, `bws`, `ansible`,
 and `python3` (with `pyyaml`). Keel runs them from `$KEEL_TOOLS/bin` (default
-`~/.local/state/keel/tools`), and `keel version` prints all seven. Nixpkgs
+`~/.local/state/keel/tools`), and `keel version` prints all seven. On Linux
+it also carries TigerVNC's `vncviewer` for `keel view`. Nixpkgs
 marks `bws` and `claude-code` as unfree; `flake.nix` allows only those two in
 `allowUnfreePredicate` (D-054).
 
@@ -134,6 +135,8 @@ defaults:
   paseo: true
   paseo_relay: false
   anytype: false
+  gui: false
+  playwright: false
   capstan: true
   capstan_backends:
     github.com/w3irdrobot/agentfiles:
@@ -153,8 +156,9 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
-`paseo_relay` (`false`), `anytype` (`false`), `capstan` (`true`), and
-`agentfiles_pull_timer` (`true`). `capstan_backends` is absent by default:
+`paseo_relay` (`false`), `anytype` (`false`), `gui` (`false`),
+`playwright` (`false`), `capstan` (`true`), and `agentfiles_pull_timer`
+(`true`). `capstan_backends` is absent by default:
 a mapping in the shape of `~/.config/capstan/backends.yaml`'s `repos:` stanza
 (each key a repository path, each value a mapping with a non-empty string
 `backend` and only string values). When set, `keel configure` writes it to
@@ -175,7 +179,7 @@ folders must hold a valid public key, or the run stops before Ansible), writes
 the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
 checkout.
 
-`site.yaml` runs twelve roles in order (each tagged with its role name):
+`site.yaml` runs fourteen roles in order (each tagged with its role name):
 
 - **`base`:** Sets the hostname, formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
@@ -262,7 +266,31 @@ checkout.
   `~/.local/bin/anytype` and runs `anytype.service` (`anytype serve`) as a user
   service listening on `127.0.0.1:31012` (D-079). Account setup, joining the
   Space, and writing `~/.config/capstan/anytype.yaml` stay manual — see
-  [capstan/README.md](../capstan/README.md#ticket-backends) (D-078).
+  [Anytype bot setup](#anytype-bot-setup).
+- **`gui`:** Opt-in (`gui: true`, default `false`). Installs a minimal X11
+  desktop from Fedora (TigerVNC's `Xvnc` on `:1` at 1920x1080x24 with VNC on
+  `127.0.0.1:5901`, XFCE, Mesa software OpenGL/Vulkan, AT-SPI, fonts) and
+  runs `keel-gui-display.service`, `keel-gui-session.service`, and
+  `keel-gui-cua.service` as user services, with `keel-gui-env` for agent
+  shells and XFCE's PolicyKit autostart disabled (D-087, D-088). On x86_64
+  or aarch64 Linux it installs the pinned, SHA-256-verified `cua-driver`
+  with telemetry off (D-089), and adds RPM Fusion's "free" repository (key
+  pinned by fingerprint, release package signature-checked) to swap
+  `ffmpeg-free` for RPM Fusion's `ffmpeg` with `libx264` (D-093). See
+  [Watch a desktop with `keel view`](#watch-a-desktop-with-keel-view) and
+  [Drive the desktop with CUA Driver](#drive-the-desktop-with-cua-driver).
+- **`playwright`:** Opt-in (`playwright: true`, default `false`, independent
+  of `gui`). Installs the Fedora runtime libraries Playwright's bundled
+  Chromium, Firefox, and WebKit builds load (D-090), derived from what those
+  builds actually need on Fedora — not from `install-deps`, which doesn't
+  support Fedora. Keel installs no Node, no Playwright, and no browsers:
+  each project runs `npx playwright install` itself, which downloads the
+  browser builds its own `@playwright/test` version expects into
+  `~/.cache/ms-playwright`, and prints an unsupported-host warning on Fedora
+  that is safe to ignore. Tests run headless by default. Known gap: the
+  WebKit build Playwright 1.66 downloads on unsupported hosts needs four
+  sonames Fedora 45 doesn't ship (listed in the role's `vars/main.yaml`), so
+  WebKit fails at test time there while Chromium and Firefox pass.
 - **`agentfiles`:** Clones `agentfiles` (`main`) only if absent, links
   instructions and skills via `link.py` for enabled providers (plus `--capstan`
   when enabled), and writes `~/.config/agent-config/node.md` once
@@ -332,7 +360,14 @@ for execution-user checks) for every enabled component (D-058):
   waiting for a restart), Paseo's version, user
   service, `daemon.listen` against the node's Tailscale IPv4, enabled provider
   commands, and relay state (`[note] paseo relay: on/off`), opt-in Anytype's
-  version, user service, and `127.0.0.1:31012` TCP listener,
+  version, user service, and `127.0.0.1:31012` TCP listener, the opt-in
+  desktop's three services, display `:1` at 1920x1080, a CPU (lavapipe) Vulkan
+  device, and the AT-SPI registry on the session bus (checked inside
+  `keel-gui-env`), the pinned `cua-driver`'s version, and a screenshot of
+  `:1` through it (checked into a temp file that is deleted afterward), RPM
+  Fusion's `ffmpeg` carrying the `libx264` encoder `cua-driver`'s recording
+  needs, opt-in Playwright's browser runtime packages (`rpm -q` over the role's
+  list, one line naming anything missing),
   `~/.config/capstan/backends.yaml` listing the same repositories as
   `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
   links, `node.md`, and `keel-agentfiles-sync.timer`.
@@ -345,6 +380,50 @@ when signing is enabled, login status/commands for enabled `claude`,
 `~/.config/capstan/anytype.yaml` exists when Anytype is enabled)
 without failing on pending logins and without ever printing private keys,
 tokens, password hashes, or auth-store contents.
+
+### Anytype bot setup
+
+Keel installs and runs the `anytype` CLI and its user service but never logs
+it in; on a fresh node `keel verify` reports `[todo]` until the bot account
+exists (D-092). Do this once per node, as the node's execution user over SSH:
+
+```bash
+anytype auth create <node>-bot        # prints the account key once; store it in Bitwarden
+anytype auth status
+anytype space join "<invite link from the Anytype app's share settings>"
+anytype space list                    # the Space appears, after approval if the invite needs it
+anytype auth apikey create <node> --space "<Space>" --read-only   # --read-write only for a Hamster node
+mkdir -p ~/.config/capstan && chmod 700 ~/.config/capstan
+read -rsp 'Anytype API key: ' KEY; echo
+umask 077
+cat > ~/.config/capstan/anytype.yaml <<YAML
+url: http://127.0.0.1:31012
+api_version: "2025-11-08"
+spaces:
+  <Space>:
+    api_key: "$KEY"
+YAML
+unset KEY
+```
+
+- `anytype auth create` prints the account key exactly once. Store it in
+  Bitwarden before moving on. Don't pass `--listen-address`: the CLI
+  remembers it, and Keel expects the default `127.0.0.1:31012`.
+- The invite link comes from the Anytype app's share settings for the Space
+  (`anytype://invite/?cid=<cid>&key=<key>`). If the invite needs approval,
+  `anytype space list` shows the Space only after it is approved.
+- `--read-only` is enough for a worker node; only a shared PM/worker node
+  (a Hamster node) gets `--read-write`.
+- `api_version` is the version Capstan speaks; `capstan/README.md` documents
+  the same value. Change both together if it ever moves.
+- `read -s` keeps the key out of shell history; `umask 077` and the `chmod 700`
+  keep it unreadable by anyone but the node's user.
+- If `keel verify` still reports the port closed after this, restart the
+  user service with `systemctl --user restart anytype.service`.
+
+Capstan reads `anytype.yaml` to talk to the Space over the local HTTP API;
+see [capstan/README.md](../capstan/README.md#ticket-backends) for what it does
+with it.
 
 ### Upgrade components
 
@@ -417,6 +496,97 @@ keel ssh personal-1 --bootstrap      # force public_ip; fails once port 22 is cl
 keel ssh personal-1 -- sudo -n true  # fails: no sudo
 keel ssh personal-1 -- lsblk         # shows the data volume
 ```
+
+### Watch a desktop with `keel view`
+
+`keel view <node>` shows a `gui: true` node's desktop live, as the agents on it
+see it. It resolves the node the way `keel ssh` does, forwards a free local
+port to the node's `127.0.0.1:5901` over SSH as the execution user, opens
+TigerVNC's `vncviewer` (from `keel-tools`, Linux only) through it, and closes
+the tunnel when the viewer exits or on Ctrl-C. A node without `gui: true` is
+refused before anything connects.
+
+```bash
+keel view personal-1
+keel view personal-1 --bootstrap     # force public_ip
+```
+
+### Drive the desktop with CUA Driver
+
+On a `gui: true` node, agents drive the shared desktop with the pinned
+`cua-driver` CLI in `~/.local/bin`. Its daemon (`cua-driver serve`) runs as
+`keel-gui-cua.service`; every `cua-driver call` goes through it, so the unit
+must be active (`keel verify` checks that it is).
+
+```bash
+eval "$(keel-gui-env)"                       # DISPLAY=:1, the session bus, telemetry off
+xfce4-terminal &                              # the app opens on the shared desktop
+cua-driver call list_windows                 # find its window (pid and window_id)
+cua-driver call get_window_state '{"pid":<pid>,"window_id":<id>,"session":"demo"}' \
+  --screenshot-out-file shot.png            # look at it
+cua-driver call click '{"pid":<pid>,"x":100,"y":200,"session":"demo","delivery_mode":"foreground"}'
+cua-driver call type_text '{"pid":<pid>,"text":"hello","session":"demo","delivery_mode":"foreground"}'
+cua-driver call press_key '{"pid":<pid>,"key":"return","session":"demo","delivery_mode":"foreground"}'
+cua-driver call get_desktop_state --screenshot-out-file desktop.png '{}'
+```
+
+Input needs `"delivery_mode":"foreground"` for `click`, `type_text`, and
+`press_key` alike. On the Xvnc desktop the background modes do not work:
+some applications ignore background clicks, and background typing is
+refused because Xtigervnc cannot hot-add a uinput device — cua's platform
+matrix notes that background input on X11 depends on the toolkit. Key
+names are lowercase (`"return"`, not `"Return"`).
+
+One-shot `cua-driver call`s that act on a window must pass the same
+`"session"` label as the `get_window_state` whose coordinates they use —
+without it the driver answers `screenshot_context_missing`, because it
+cannot tell which window state the coordinates came from.
+
+#### Record a session
+
+`cua-driver` records what happens on the desktop and renders it as a video.
+The `--video` flag is what makes that work: `recording start` without it
+writes only the action log, and `recording render` then fails. Rendering
+needs the `libx264` encoder, which the role's RPM Fusion `ffmpeg` provides
+(D-093) and `keel verify` checks.
+
+```bash
+eval "$(keel-gui-env)"
+cua-driver recording start ~/recordings/demo --video
+# ... drive the app with `cua-driver call`, as above ...
+cua-driver recording stop
+cua-driver recording render ~/recordings/demo ~/recordings/demo.mp4
+```
+
+Everything lands on the node, in the directory passed to `recording start`:
+the session metadata always, and with `--video` the captured video as
+`recording.mp4` when the recording stops. `recording render` writes its
+own MP4 at the path it is given. Copy either off the node over SSH:
+
+```bash
+keel ssh <node> -- cat /home/<exec-user>/recordings/demo.mp4 > demo.mp4
+```
+
+`cua-driver list-tools` and `cua-driver describe <tool>` document every tool;
+the upstream docs cover [the whole CLI and its MCP
+tools](https://cua.ai/docs/cua-driver/reference/cli).
+
+Telemetry is off through the driver's own switches, not by blocking network:
+the `gui` role persists `cua-driver telemetry disable` for the execution user
+(`"telemetry_enabled": false` in `~/.cua-driver/config.json`), and
+`CUA_DRIVER_RS_TELEMETRY_ENABLED=false` — the driver's documented per-process
+override — is set in `keel-gui-env` and in `keel-gui-cua.service`. See
+[Telemetry and privacy in the Cua Driver
+docs](https://cua.ai/docs/cua-driver/guides/operate#telemetry).
+
+Keel pins the release by version and per-architecture SHA-256 in
+`keel/ansible/roles/gui/vars/main.yaml`, the same model as Anytype's CLI
+(D-089). Whoever bumps the pin verifies the release's `checksums.txt` digest
+and its keyless Sigstore signature with `cosign verify-blob` (the certificate
+identity and OIDC issuer are recorded in the vars comment). Keel never runs
+upstream's `install.sh` — it edits `.bashrc`, registers MCP servers in Claude
+and Codex configs, and turns telemetry on — and it never registers CUA as an
+MCP server in any agent config; a project that wants that wires it itself.
 
 ### Tear down
 

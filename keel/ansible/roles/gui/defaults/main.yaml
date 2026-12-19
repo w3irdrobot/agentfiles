@@ -1,0 +1,8 @@
+---
+# Fallback for the toggle fleet_config.py writes from keel.yaml; it matches its
+# built-in default.
+keel_enable_gui: false
+
+# The node's CPU architecture, from gathered facts; it picks the release in
+# the role's vars.
+keel_cua_arch: "{{ ansible_facts['architecture'] }}"

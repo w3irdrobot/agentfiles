@@ -1,0 +1,16 @@
+[Unit]
+Description=Keel GUI display (Xvnc on :{{ keel_gui_display_number }})
+
+[Service]
+# VNC listens on 127.0.0.1 only (not ::1 either) and has no password: SSH is the access
+# control, and `keel view` tunnels to it (D-088).
+ExecStart=/usr/bin/Xvnc :{{ keel_gui_display_number }} -geometry {{ keel_gui_geometry }} -depth {{ keel_gui_depth }} -localhost -interface 127.0.0.1 -UseIPv6=0 -rfbport {{ keel_gui_vnc_port }} -SecurityTypes None -nolisten tcp
+# Xvnc can't tell systemd when it is ready, so wait for its X socket before
+# the session starts against it.
+ExecStartPost=/bin/sh -c 'until [ -S /tmp/.X11-unix/X{{ keel_gui_display_number }} ]; do sleep 0.2; done'
+TimeoutStartSec=30
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

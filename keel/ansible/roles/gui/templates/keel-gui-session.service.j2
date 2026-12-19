@@ -1,0 +1,20 @@
+[Unit]
+Description=Keel GUI session (XFCE on :{{ keel_gui_display_number }})
+Requires=keel-gui-display.service
+After=keel-gui-display.service
+# Restarting the display restarts the session on it.
+PartOf=keel-gui-display.service
+
+[Service]
+# The user manager's own D-Bus session bus, so agents over SSH share one bus
+# and one accessibility registry with the desktop.
+Environment=DISPLAY=:{{ keel_gui_display_number }}
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+Environment=XDG_SESSION_TYPE=x11
+Environment=QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1
+ExecStart=/usr/bin/xfce4-session
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
