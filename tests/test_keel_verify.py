@@ -1715,7 +1715,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
             "[fail] gui: ffmpeg lacks libx264; cua-driver recording needs "
-            "RPM Fusion's ffmpeg — run `keel configure`",
+            "RPM Fusion's ffmpeg; run `keel configure`",
             result.stdout,
         )
 

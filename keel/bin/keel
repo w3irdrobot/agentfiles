@@ -208,6 +208,13 @@ agentfiles_root() {
 	cd -P "$(dirname "$source")/../.." && pwd
 }
 
+# Print how to rebuild the keel-tools out-link at $TOOLS, then exit.
+print_tools_rebuild_hint() {
+	printf 'keel: %s; rebuild keel-tools with:\n' "$1" >&2
+	printf '  nix build %q --out-link %q\n' "$(agentfiles_root)#keel-tools" "$TOOLS" >&2
+	exit 1
+}
+
 require_tools() {
 	if [[ -x "$TOFU" && -x "$JQ" && -x "$AGE" && -x "$AGE_PLUGIN_YUBIKEY" && -x "$BWS" && -x "$ANSIBLE_PLAYBOOK" && -x "$PYTHON" ]]; then
 		# age finds the age-plugin-yubikey binary by searching PATH, so the
@@ -215,9 +222,7 @@ require_tools() {
 		export PATH="$TOOLS/bin:$PATH"
 		return
 	fi
-	printf 'keel: tools missing at %s; build them with:\n' "$TOOLS" >&2
-	printf '  nix build %q --out-link %q\n' "$(agentfiles_root)#keel-tools" "$TOOLS" >&2
-	exit 1
+	print_tools_rebuild_hint "tools missing at $TOOLS"
 }
 
 # Reads the fleet, the node for ssh, and the options the command allows.
@@ -1086,6 +1091,9 @@ view_node() {
 		usage_error "keel view takes no arguments after --"
 	fi
 	if ! command -v vncviewer >/dev/null 2>&1; then
+		if [[ "$(uname -s)" == Linux ]]; then
+			print_tools_rebuild_hint "vncviewer missing at $TOOLS"
+		fi
 		die "vncviewer not found; keel-tools carries TigerVNC's viewer on Linux only"
 	fi
 

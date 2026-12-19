@@ -356,14 +356,18 @@ class AgyWrapperTest(unittest.TestCase):
                                      "arg=--flag=$HOME"])
 
 
+BLOCK_SECTIONS = ("block", "rescue", "always")
+
+
 def without_become(tasks):
     """The tasks with become removed, inside blocks too."""
     stripped = []
     for task in tasks:
         task = {key: value for key, value in task.items()
                 if key not in ("become", "become_user")}
-        if "block" in task:
-            task["block"] = without_become(task["block"])
+        for section in BLOCK_SECTIONS:
+            if section in task:
+                task[section] = without_become(task[section])
         stripped.append(task)
     return stripped
 
@@ -374,8 +378,9 @@ def without_tasks(tasks, names):
     for task in tasks:
         if task.get("name") in names:
             continue
-        if "block" in task:
-            task = dict(task, block=without_tasks(task["block"], names))
+        for section in BLOCK_SECTIONS:
+            if section in task:
+                task = dict(task, **{section: without_tasks(task[section], names)})
         kept.append(task)
     return kept
 
@@ -389,8 +394,9 @@ def with_role_templates(tasks, role):
         if template:
             source = str(ROLES_DIR / role / "templates" / template["src"])
             task = dict(task, **{"ansible.builtin.template": dict(template, src=source)})
-        if "block" in task:
-            task = dict(task, block=with_role_templates(task["block"], role))
+        for section in BLOCK_SECTIONS:
+            if section in task:
+                task = dict(task, **{section: with_role_templates(task[section], role)})
         resolved.append(task)
     return resolved
 

@@ -1195,7 +1195,7 @@ if [[ "$enable_gui" == "true" ]]; then
 			if grep -q libx264 <<<"$gui_ffmpeg_encoders"; then
 				emit OK "gui: ffmpeg has the libx264 encoder"
 			else
-				emit FAIL "gui: ffmpeg lacks libx264; cua-driver recording needs RPM Fusion's ffmpeg — run \`keel configure\`"
+				emit FAIL "gui: ffmpeg lacks libx264; cua-driver recording needs RPM Fusion's ffmpeg; run \`keel configure\`"
 			fi
 		)
 	fi

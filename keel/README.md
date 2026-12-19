@@ -268,34 +268,17 @@ checkout.
   Space, and writing `~/.config/capstan/anytype.yaml` stay manual — see
   [Anytype bot setup](#anytype-bot-setup).
 - **`gui`:** Opt-in (`gui: true`, default `false`). Installs a minimal X11
-  desktop from Fedora (TigerVNC's `Xvnc`, XFCE, Mesa software OpenGL and
-  Vulkan, the AT-SPI accessibility stack, fonts) and runs it as
-  two user services: `keel-gui-display.service` (`Xvnc` on display `:1`,
-  1920x1080x24, VNC on `127.0.0.1:5901` with no password) and
-  `keel-gui-session.service` (XFCE on the user's systemd D-Bus session bus).
-  Nothing listens beyond loopback; watch it with `keel view` (D-087, D-088).
-  Agents put a shell on the desktop with `eval "$(keel-gui-env)"`, which
-  exports `DISPLAY=:1`, `XDG_RUNTIME_DIR`, `DBUS_SESSION_BUS_ADDRESS`,
-  `XDG_SESSION_TYPE=x11`, `QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, and
-  `CUA_DRIVER_RS_TELEMETRY_ENABLED=false`, and unsets `WAYLAND_DISPLAY` and
-  `NO_AT_BRIDGE`.
-  On x86_64 or aarch64 Linux it also installs the pinned, SHA-256-verified
-  `cua-driver` release (D-089) to `~/.local/bin/cua-driver` and runs its
-  daemon as `keel-gui-cua.service` (after the session, on the same display
-  and bus), because `cua-driver call` needs `cua-driver serve` running.
-  Telemetry is off through the driver's own switches: the role persists
-  `cua-driver telemetry disable` (`~/.cua-driver/config.json`), and
-  `CUA_DRIVER_RS_TELEMETRY_ENABLED=false` covers the daemon and any shell
-  that evaluated `keel-gui-env`. Keel never runs upstream's installer (it
-  edits `.bashrc`, registers MCP servers in agent configs, and turns
-  telemetry on) and never registers CUA as an MCP server anywhere. See
+  desktop from Fedora (TigerVNC's `Xvnc` on `:1` at 1920x1080x24 with VNC on
+  `127.0.0.1:5901`, XFCE, Mesa software OpenGL/Vulkan, AT-SPI, fonts) and
+  runs `keel-gui-display.service`, `keel-gui-session.service`, and
+  `keel-gui-cua.service` as user services, with `keel-gui-env` for agent
+  shells and XFCE's PolicyKit autostart disabled (D-087, D-088). On x86_64
+  or aarch64 Linux it installs the pinned, SHA-256-verified `cua-driver`
+  with telemetry off (D-089), and adds RPM Fusion's "free" repository (key
+  pinned by fingerprint, release package signature-checked) to swap
+  `ffmpeg-free` for RPM Fusion's `ffmpeg` with `libx264` (D-093). See
+  [Watch a desktop with `keel view`](#watch-a-desktop-with-keel-view) and
   [Drive the desktop with CUA Driver](#drive-the-desktop-with-cua-driver).
-  The role also adds the RPM Fusion "free" repository — its signing key
-  pinned by fingerprint in the role's vars, its release package installed
-  with the RPM signature checked, never with GPG checks skipped — and swaps
-  Fedora's `ffmpeg-free` for RPM Fusion's `ffmpeg`, which carries the
-  `libx264` encoder `cua-driver` needs to render recordings (D-093). Nodes
-  without `gui: true` get nothing from RPM Fusion.
 - **`playwright`:** Opt-in (`playwright: true`, default `false`, independent
   of `gui`). Installs the Fedora runtime libraries Playwright's bundled
   Chromium, Firefox, and WebKit builds load (D-090), derived from what those

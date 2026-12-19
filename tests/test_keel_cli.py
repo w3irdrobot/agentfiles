@@ -1490,12 +1490,35 @@ class ViewTests(KeelTestCase):
         self.assert_fails(result, "node builder-2 has no desktop; set gui: true")
         self.assertEqual(self.calls("ssh"), [])
 
-    def test_view_refuses_without_vncviewer(self):
+    def write_uname_stub(self, system_name):
+        uname = self.bin_dir / "uname"
+        uname.write_text(f"#!/bin/sh\necho {system_name}\n")
+        uname.chmod(0o755)
+
+    def test_view_refuses_without_vncviewer_on_linux_with_rebuild_command(self):
+        self.write_uname_stub("Linux")
         (self.bin_dir / "vncviewer").unlink()
 
         result = self.view("builder-1")
 
-        self.assert_fails(result, "vncviewer not found")
+        self.assert_fails(result, f"vncviewer missing at {self.tools}; rebuild keel-tools with:")
+        self.assertIn(
+            f"nix build {ROOT}#keel-tools --out-link {self.tools}",
+            result.stderr,
+        )
+        self.assertEqual(self.calls("tofu"), [])
+        self.assertEqual(self.calls("ssh"), [])
+
+    def test_view_refuses_without_vncviewer_outside_linux(self):
+        self.write_uname_stub("Darwin")
+        (self.bin_dir / "vncviewer").unlink()
+
+        result = self.view("builder-1")
+
+        self.assert_fails(
+            result,
+            "vncviewer not found; keel-tools carries TigerVNC's viewer on Linux only",
+        )
         self.assertEqual(self.calls("tofu"), [])
         self.assertEqual(self.calls("ssh"), [])
 

@@ -36,14 +36,20 @@ keel_gui_packages:
 #   - the RPM-GPG-KEY-rpmfusion-free-fedora-2020 shipped inside
 #     rpmfusion-free-release-45.noarch.rpm, whose RPM signature was first
 #     verified against the web key; the two key files are byte-identical.
+# The key import is gated on the release-package probe rather than shipping
+# the key file in the role: gating keeps the fingerprint-pinned rpm_key flow
+# and avoids committing a key blob to git. Note that if an admin removes the
+# RPM Fusion key while the release package stays installed, reruns won't
+# re-import it and dnf fails closed.
 keel_rpmfusion_free_key_url: "https://rpmfusion.org/keys?action=AttachFile&do=get&target=RPM-GPG-KEY-rpmfusion-free-fedora-2020"
 keel_rpmfusion_free_fingerprint: "E9A4 91A3 DE24 7814 E7E0 67EA E06F 8ECD D651 FF2E"
-# The release package for the Fedora release the node runs, downloaded to a
-# fixed path so its RPM signature can be checked before the install.
+# The release package for the Fedora release the node runs; staged into a
+# private root-only temp directory for the signature check before install.
 keel_rpmfusion_free_release_url: "https://download1.rpmfusion.org/free/fedora/rpmfusion-free-release-{{ ansible_facts['distribution_version'] }}.noarch.rpm"
-keel_rpmfusion_free_release_rpm: "/tmp/rpmfusion-free-release-{{ ansible_facts['distribution_version'] }}.noarch.rpm"
 
 keel_gui_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+keel_gui_autostart_dir: "{{ keel_exec_home }}/.config/autostart"
+keel_gui_polkit_autostart: "{{ keel_gui_autostart_dir }}/xfce-polkit.desktop"
 keel_gui_env_helper: "{{ keel_exec_home }}/.local/bin/keel-gui-env"
 
 keel_cua_installer: /usr/local/libexec/keel-install-cua
