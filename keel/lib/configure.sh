@@ -17,6 +17,8 @@ configure_target_addresses=()
 configure_target_modes=()
 configure_root_keys=""
 configure_agent_keys=""
+configure_kache_bucket=""
+configure_kache_region=""
 configure_root_ssh_options=()
 configure_join_timeout_seconds=30
 configure_join_interval_seconds=2
@@ -95,9 +97,10 @@ configure_keys_json() {
 configure_inventory_host() {
 	local nodes_json="$1" node_name="$2" address="$3" fleet_name="$4" common_args="$5"
 	local hostvars_json="$6" agentfiles_checkout="$7" root_keys="$8" agent_keys="$9"
+	local kache_bucket="${10}" kache_region="${11}"
 
 	# $nodes, $node, $address, $fleet, $common, $hostvars, $agentfiles_checkout,
-	# $root_keys, and $agent_keys are jq variables.
+	# $root_keys, $agent_keys, $kache_bucket, and $kache_region are jq variables.
 	# shellcheck disable=SC2016
 	"$JQ" -nc \
 		--argjson nodes "$nodes_json" \
@@ -108,7 +111,9 @@ configure_inventory_host() {
 		--argjson hostvars "$hostvars_json" \
 		--arg agentfiles_checkout "$agentfiles_checkout" \
 		--argjson root_keys "$root_keys" \
-		--argjson agent_keys "$agent_keys" '
+		--argjson agent_keys "$agent_keys" \
+		--arg kache_bucket "$kache_bucket" \
+		--arg kache_region "$kache_region" '
 		$nodes[$node] as $target
 		| ($hostvars[$node] // {}) as $fleet_hostvars
 		| {
@@ -123,9 +128,60 @@ configure_inventory_host() {
 				keel_data_volume_id: ($target.data_volume_id // ""),
 				keel_agentfiles_root: $agentfiles_checkout,
 				keel_root_ssh_public_keys: $root_keys,
-				keel_agent_ssh_public_keys: $agent_keys
+				keel_agent_ssh_public_keys: $agent_keys,
+				keel_kache_bucket: $kache_bucket,
+				keel_kache_region: $kache_region
 			} + $fleet_hostvars)
 		}'
+}
+
+configure_extract_nodes() {
+	local outputs_json="$1" nodes_json
+	if ! nodes_json="$("$JQ" -ce '
+		if type == "object" and (.nodes | type) == "object" and (.nodes.value | type) == "object" then
+			.nodes.value
+		else
+			error("missing nodes")
+		end
+	' <<<"$outputs_json" 2>/dev/null)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	printf '%s' "$nodes_json"
+}
+
+configure_read_kache_bucket() {
+	local outputs_json="$1" bucket_json
+	configure_kache_bucket=""
+	configure_kache_region=""
+
+	if ! bucket_json="$("$JQ" -c '
+		if has("kache_bucket") then
+			if (.kache_bucket | type) == "object" and (.kache_bucket | has("value")) then
+				.kache_bucket.value
+			else
+				error("malformed kache_bucket")
+			end
+		else
+			null
+		end
+	' <<<"$outputs_json" 2>/dev/null)"; then
+		die "kache_bucket output from $fleet must be null or an object with non-empty string name and region"
+	fi
+
+	if [[ "$bucket_json" == "null" ]]; then
+		return
+	fi
+
+	if ! "$JQ" -e '
+		type == "object"
+		and (.name | type == "string" and length > 0)
+		and (.region | type == "string" and length > 0)
+	' <<<"$bucket_json" >/dev/null 2>&1; then
+		die "kache_bucket output from $fleet must be null or an object with non-empty string name and region"
+	fi
+
+	configure_kache_bucket="$("$JQ" -r '.name' <<<"$bucket_json")"
+	configure_kache_region="$("$JQ" -r '.region' <<<"$bucket_json")"
 }
 
 configure_validate_nodes() {
@@ -186,7 +242,7 @@ configure_resolve_targets() {
 }
 
 configure_build_inventory() {
-	local nodes_json="$1" fleet_name="$2"
+	local nodes_json="$1" fleet_name="$2" kache_bucket="$3" kache_region="$4"
 	local common_args host_json hosts_json fleet_hostvars checkout
 	local root_keys_json agent_keys_json
 	local -a host_entries=()
@@ -209,7 +265,9 @@ configure_build_inventory() {
 			"$fleet_hostvars" \
 			"$checkout" \
 			"$root_keys_json" \
-			"$agent_keys_json")"
+			"$agent_keys_json" \
+			"$kache_bucket" \
+			"$kache_region")"
 		host_entries+=("$host_json")
 	done
 
@@ -361,16 +419,20 @@ configure_fleet() {
 	parse_args configure "$@"
 	shift "$parsed_count"
 
-	local fleet_name nodes
+	local fleet_name outputs nodes
 	fleet_name="$(resolve_fleet_name "$fleet")"
 	load_tf_encryption "$fleet" "$fleet_name"
 
-	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
-		die "couldn't read the nodes output from $fleet"
+	if ! outputs="$("$TOFU" "-chdir=$fleet" output -json)"; then
+		die "couldn't read the tofu outputs from $fleet"
 	fi
 	# Nothing after the state read needs the encryption config, and the
 	# playbook, SSH, inventory, and Git prompts must never see it.
 	unset TF_ENCRYPTION BWS_ACCESS_TOKEN
+
+	nodes="$(configure_extract_nodes "$outputs")"
+	configure_validate_nodes "$nodes"
+	configure_read_kache_bucket "$outputs"
 
 	# Ask for the Git identity before the inventory is built. The fleet is
 	# resolved, onboarded, and its state read by here, so a fleet that can't
@@ -381,7 +443,6 @@ configure_fleet() {
 		ensure_fleet_config
 	fi
 
-	configure_validate_nodes "$nodes"
 	configure_select_targets "$nodes"
 	configure_validate_targets "$nodes"
 	configure_resolve_targets "$nodes"
@@ -402,7 +463,11 @@ configure_fleet() {
 	if ! (umask 077 && : >"$inventory_file"); then
 		die "couldn't create the temporary Ansible inventory"
 	fi
-	configure_build_inventory "$nodes" "$fleet_name" >"$inventory_file"
+	configure_build_inventory \
+		"$nodes" \
+		"$fleet_name" \
+		"$configure_kache_bucket" \
+		"$configure_kache_region" >"$inventory_file"
 
 	# Validate these before a full Ansible run, not after it.
 	configure_read_poll_settings
