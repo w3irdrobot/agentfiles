@@ -8,22 +8,46 @@ script keel sends on stdin against a temporary fake node $HOME and stubbed
 node binaries (plus real git), so the real user-side checks run end to end.
 """
 
+import base64
 import json
 import os
 import re
 from pathlib import Path
 import shutil
 import socket
+import struct
 import subprocess
 import sys
+import time
 import tempfile
 import textwrap
 import unittest
+import zlib
+
+import yaml
 
 from tests.pty_support import run_pty
 
 ROOT = Path(__file__).resolve().parents[1]
 KEEL = ROOT / "keel/bin/keel"
+KEEL_GUI_ENV = ROOT / "keel/ansible/roles/gui/files/keel-gui-env"
+KEEL_PLAYWRIGHT_VARS = ROOT / "keel/ansible/roles/playwright/vars/main.yaml"
+
+
+def png_bytes(width, height):
+    """A minimal all-black PNG, so the probe's IHDR size check reads a real
+    header."""
+    def chunk(tag, body):
+        return (struct.pack(">I", len(body)) + tag + body
+                + struct.pack(">I", zlib.crc32(tag + body)))
+    header = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    rows = b"".join(b"\x00" + bytes(3 * width) for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+# What the stub cua-driver writes for a screenshot: a real 1920x1080 PNG.
+CUA_SCREENSHOT_PNG = base64.b64encode(png_bytes(1920, 1080)).decode()
 
 
 def real_tool(name):
@@ -802,6 +826,36 @@ class VerifyTestCase(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
         self.assertIn("[fail] maple-agent.service not active", result.stdout)
+        self.assertNotIn("maple-agent login", result.stdout)
+
+    def test_maple_service_inactive_with_remote_status_available_fails_verify(self):
+        # The stub fails only for maple-agent.service; the status file is
+        # present, so the CLI answers and the service failure is real.
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] maple-agent.service not active", result.stdout)
+        self.assertNotIn("waits for login", result.stdout)
+        # The status is still parsed and reported.
+        self.assertIn("[todo] Maple Agent: remote access not enabled", result.stdout)
+
+    def test_maple_service_inactive_with_remote_status_unavailable_is_a_todo(self):
+        (self.node_home / "maple-remote-status.json").unlink()
+        write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[todo] maple-agent.service: waits for login; "
+            "ssh to node, run `maple-agent login`, then `maple-agent remote enable` and pair",
+            result.stdout,
+        )
+        self.assertNotIn("[fail] maple-agent.service", result.stdout)
+        # The login step is named once, not repeated by the remote check.
+        self.assertEqual(result.stdout.count("maple-agent login"), 1)
 
     def write_maple_feed(self, version):
         (self.node_home / "maple-feed.json").write_text(json.dumps({
@@ -1081,7 +1135,8 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] anytype: listening on 127.0.0.1:31012", result.stdout)
         self.assertIn(
             "[todo] Anytype: log in with the node's bot account, join the Space, "
-            "and write ~/.config/capstan/anytype.yaml (see capstan/README.md)",
+            "and write ~/.config/capstan/anytype.yaml "
+            "(see \"Anytype bot setup\" in keel/README.md)",
             result.stdout,
         )
 
@@ -1119,6 +1174,132 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[fail] anytype: anytype --version failed", result.stdout)
         self.assertIn("[fail] anytype.service not active", result.stdout)
         self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+
+    def write_anytype_cli(self, body):
+        write_exec(self.node_home / ".local/bin/anytype", body)
+
+    def anytype_status_stub(self, status_body, exit_code):
+        # Mirrors the real v0.5.4 `anytype --json auth status`: a JSON
+        # envelope on stdout and a non-zero exit when no account is logged in.
+        return textwrap.dedent(f"""\
+            #!/bin/bash
+            if [[ "$1" == "--version" ]]; then
+                echo 'anytype-cli v0.5.4 (2026-11-17 21:14:00)'
+                exit 0
+            fi
+            if [[ "$1" == "--json" && "$2" == "auth" && "$3" == "status" ]]; then
+                cat <<'JSON'
+            {status_body}
+            JSON
+                exit {exit_code}
+            fi
+            exit 1
+            """)
+
+    def test_anytype_port_closed_with_no_account_is_a_todo(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        # Real v0.5.4 shape for a fresh HOME, with a sentinel in place of
+        # the account identifiers it prints.
+        status = json.dumps({
+            "schema_version": 1,
+            "state": "needs_input",
+            "result": {
+                "account": {
+                    "authenticated": False,
+                    "observation": "configured",
+                    "name": "SENTINEL-ACCOUNT-NAME",
+                    "account_key": "SENTINEL-ACCOUNT-KEY",
+                },
+            },
+        })
+        self.write_anytype_cli(self.anytype_status_stub(status, 2))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            '[todo] Anytype: no account logged in; see "Anytype bot setup" in keel/README.md',
+            result.stdout,
+        )
+        self.assertNotIn("[fail] anytype: not listening", result.stdout)
+        self.assertNotIn("SENTINEL-ACCOUNT-NAME", result.stdout + result.stderr)
+        self.assertNotIn("SENTINEL-ACCOUNT-KEY", result.stdout + result.stderr)
+
+    def test_anytype_port_closed_with_logged_in_account_fails(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        status = json.dumps({
+            "schema_version": 1,
+            "state": "ready",
+            "result": {
+                "account": {
+                    "authenticated": True,
+                    "observation": "configured",
+                    "name": "SENTINEL-ACCOUNT-NAME",
+                    "account_key": "SENTINEL-ACCOUNT-KEY",
+                },
+            },
+        })
+        self.write_anytype_cli(self.anytype_status_stub(status, 0))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
+        self.assertNotIn("SENTINEL-ACCOUNT-NAME", result.stdout + result.stderr)
+        self.assertNotIn("SENTINEL-ACCOUNT-KEY", result.stdout + result.stderr)
+
+    def test_anytype_port_closed_with_non_json_status_fails(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        self.write_anytype_cli(self.anytype_status_stub("auth status unavailable", 2))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
+
+    def test_anytype_port_closed_with_crashed_status_fails(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        status = json.dumps({"result": {"account": {"authenticated": False}}})
+        self.write_anytype_cli(self.anytype_status_stub(status, 139))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
+
+    def test_anytype_auth_status_timeout_fails_verify(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  anytype: true\n")
+        self.redirect_anytype_port(self.closed_tcp_port())
+        # Keep the real timeout behavior, with a shorter wait for the test.
+        write_exec(self.node_bin / "timeout", '#!/bin/bash\nshift\nexec /usr/bin/timeout 0.2 "$@"\n')
+        self.write_anytype_cli(textwrap.dedent("""\
+            #!/bin/bash
+            if [[ "$1" == "--version" ]]; then
+                echo 'anytype-cli v0.5.4 (2026-11-17 21:14:00)'
+                exit 0
+            fi
+            if [[ "$1" == "--json" && "$2" == "auth" && "$3" == "status" ]]; then
+                echo '{"result":{"account":{"authenticated":false}}}'
+                exec sleep 60
+            fi
+            exit 1
+            """))
+
+        start = time.monotonic()
+        result = self.keel("verify", "builder-1")
+        elapsed = time.monotonic() - start
+
+        self.assertLess(elapsed, 10, "verify should bound the auth status probe")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
+        self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
 
     def test_capstan_backends_check_is_skipped_when_the_setting_is_absent(self):
         result = self.keel("verify", "builder-1")
@@ -1327,6 +1508,264 @@ class VerifyTestCase(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not an OpenSSH public key", result.stderr)
         self.assertEqual(self.calls("ssh"), [])
+
+    def install_gui_node(self):
+        """A desktop that answers only with keel-gui-env's environment, so the
+        checks pass only when the probe evaluates it."""
+        (self.scratch / "keel.yaml").write_text("defaults:\n  gui: true\n")
+        shutil.copy(KEEL_GUI_ENV, self.node_home / ".local/bin/keel-gui-env")
+        write_exec(self.node_bin / "xdpyinfo", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$DISPLAY" == :1 && "$*" == "-display :1" ]] || exit 1
+            echo 'name of display:    :1'
+            echo '  dimensions:    1920x1080 pixels (508x286 millimeters)'
+            """))
+        write_exec(self.node_bin / "vulkaninfo", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$DISPLAY" == :1 && "$*" == --summary ]] || exit 1
+            cat <<'SUMMARY'
+            Devices:
+            ========
+            GPU0:
+            \tdeviceType         = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+            \tdeviceName         = Example iGPU
+            GPU1:
+            \tdeviceType         = PHYSICAL_DEVICE_TYPE_CPU
+            \tdeviceName         = llvmpipe (LLVM 22.1.8, 256 bits)
+            SUMMARY
+            """))
+        write_exec(self.node_bin / "busctl", textwrap.dedent("""\
+            #!/bin/bash
+            session_bus="unix:path=/run/user/$(id -u)/bus"
+            a11y_bus="unix:path=/run/user/$(id -u)/at-spi/bus"
+            case "$1" in
+              --user)
+                [[ "$DBUS_SESSION_BUS_ADDRESS" == "$session_bus" && "$*" == *" GetAddress" ]] || exit 1
+                echo "s \\"$a11y_bus\\""
+                ;;
+              --address=*)
+                [[ "$1" == "--address=$a11y_bus" && "$*" == *" org.a11y.atspi.Registry "*" Ping" ]]
+                ;;
+              *) exit 1 ;;
+            esac
+            """))
+        # The pinned cua-driver: --version for the report line, and one real
+        # PNG through `call get_desktop_state` for the screenshot check.
+        cua_stub = (
+            '#!/bin/bash\n'
+            'if [[ "$1 $2" == "call get_desktop_state" ]]; then\n'
+            '  [[ "$3" == --screenshot-out-file && "$5" == "{}" && "$DISPLAY" == :1 ]] || exit 1\n'
+            f"  echo '{CUA_SCREENSHOT_PNG}' | base64 -d > \"$4\"\n"
+            "  echo '\"content\":[]'\n"
+            '  exit 0\n'
+            'fi\n'
+            "case \"$*\" in\n"
+            "  --version) echo 'cua-driver 0.76.7' ;;\n"
+            '  *) exit 1 ;;\n'
+            'esac\n'
+        )
+        write_exec(self.node_home / ".local/bin/cua-driver", cua_stub)
+        # RPM Fusion's ffmpeg answering `ffmpeg -hide_banner -encoders`.
+        write_exec(
+            self.node_bin / "ffmpeg",
+            '#!/bin/bash\n'
+            '[[ "$1 $2" == "-hide_banner -encoders" ]] || exit 1\n'
+            "echo ' V....D libx264 H.264 / AVC / MPEG-4 AVC / MPEG-4 part 10'\n",
+        )
+
+    def test_gui_is_skipped_by_default(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("gui", result.stdout)
+
+    def test_gui_verify_checks_services_display_vulkan_accessibility_and_cua(self):
+        self.install_gui_node()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for line in (
+            "[ok] keel-gui-display.service active",
+            "[ok] keel-gui-session.service active",
+            "[ok] keel-gui-cua.service active",
+            "[ok] gui: display :1 is 1920x1080",
+            "[ok] gui: Vulkan CPU device llvmpipe (LLVM 22.1.8, 256 bits)",
+            "[ok] gui: AT-SPI registry answering on the session bus",
+            "[ok] gui: cua-driver 0.76.7",
+            "[ok] gui: cua-driver screenshot is 1920x1080",
+            "[ok] gui: ffmpeg has the libx264 encoder",
+        ):
+            self.assertIn(line, result.stdout)
+
+    def test_gui_inactive_services_fail_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_bin / "systemctl",
+            '#!/bin/bash\n[[ "${*: -1}" != keel-gui-* ]]\n',
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] keel-gui-display.service not active", result.stdout)
+        self.assertIn("[fail] keel-gui-session.service not active", result.stdout)
+        self.assertIn("[fail] keel-gui-cua.service not active", result.stdout)
+
+    def test_gui_wrong_display_size_fails_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_bin / "xdpyinfo",
+            "#!/bin/bash\necho '  dimensions:    1024x768 pixels (271x203 millimeters)'\n",
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] gui: display :1 is 1024x768, not 1920x1080", result.stdout)
+
+    def test_gui_unreachable_display_fails_verify(self):
+        self.install_gui_node()
+        write_exec(self.node_bin / "xdpyinfo", "#!/bin/bash\nexit 1\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] gui: display :1 not answering", result.stdout)
+
+    def test_gui_without_a_cpu_vulkan_device_fails_verify(self):
+        self.install_gui_node()
+        write_exec(self.node_bin / "vulkaninfo", textwrap.dedent("""\
+            #!/bin/bash
+            printf '\\tdeviceType = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU\\n'
+            printf '\\tdeviceName = Example GPU\\n'
+            """))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] gui: vulkaninfo lists no CPU (lavapipe) device", result.stdout)
+
+    def test_gui_silent_accessibility_registry_fails_verify(self):
+        self.install_gui_node()
+        write_exec(self.node_bin / "busctl", "#!/bin/bash\nexit 1\n")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: AT-SPI registry not answering on the session bus",
+            result.stdout,
+        )
+
+    def test_gui_without_keel_gui_env_fails_verify(self):
+        self.install_gui_node()
+        (self.node_home / ".local/bin/keel-gui-env").unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: keel-gui-env missing or failed; run `keel configure`",
+            result.stdout,
+        )
+
+    def test_gui_without_cua_driver_fails_verify(self):
+        self.install_gui_node()
+        (self.node_home / ".local/bin/cua-driver").unlink()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: cua-driver missing; run `keel configure`",
+            result.stdout,
+        )
+
+    def test_gui_failed_cua_screenshot_fails_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_home / ".local/bin/cua-driver",
+            '#!/bin/bash\n'
+            "case \"$*\" in\n"
+            "  --version) echo 'cua-driver 0.76.7' ;;\n"
+            '  *) exit 1 ;;\n'
+            'esac\n',
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: cua-driver screenshot failed; run `cua-driver doctor`",
+            result.stdout,
+        )
+
+    def test_gui_ffmpeg_without_libx264_fails_verify(self):
+        self.install_gui_node()
+        write_exec(
+            self.node_bin / "ffmpeg",
+            '#!/bin/bash\n'
+            '[[ "$1 $2" == "-hide_banner -encoders" ]] || exit 1\n'
+            "echo ' V....D libopenjpeg JPEG 2000'\n",
+        )
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] gui: ffmpeg lacks libx264; cua-driver recording needs "
+            "RPM Fusion's ffmpeg; run `keel configure`",
+            result.stdout,
+        )
+
+    def install_playwright_node(self, missing=()):
+        """A node with `playwright: true` whose rpm answers for every package
+        in the role's list except the named ones."""
+        (self.scratch / "keel.yaml").write_text("defaults:\n  playwright: true\n")
+        cases = "".join(f"  {name}) exit 1 ;;\n" for name in missing)
+        write_exec(self.node_bin / "rpm", textwrap.dedent(f"""\
+            #!/bin/bash
+            [[ "$1" == -q ]] || exit 2
+            case "$2" in
+            {cases}esac
+            exit 0
+            """))
+
+    def playwright_packages(self):
+        return yaml.safe_load(KEEL_PLAYWRIGHT_VARS.read_text())[
+            "keel_playwright_packages"
+        ]
+
+    def test_playwright_is_skipped_by_default(self):
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("playwright", result.stdout)
+
+    def test_playwright_all_packages_installed_passes_verify(self):
+        self.install_playwright_node()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            f"[ok] playwright: all {len(self.playwright_packages())} "
+            "browser runtime packages installed",
+            result.stdout,
+        )
+
+    def test_playwright_missing_packages_fail_verify(self):
+        self.install_playwright_node(missing=("gtk4", "nss"))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        # The missing names come out in the role's list order.
+        self.assertIn(
+            "[fail] playwright: missing nss, gtk4; run `keel configure`",
+            result.stdout,
+        )
 
 
 if __name__ == "__main__":

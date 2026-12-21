@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# Install one pinned cua-driver release for the current user.
+#
+# The archive must match the pinned SHA-256. Only its `cua-driver` regular
+# file is installed — the release archive also ships the SDK library and docs
+# that Keel does not install. The binary lands at ~/.local/bin/cua-driver.
+# Prints CHANGED after an install, or UNCHANGED when the installed binary
+# already matches the pinned hash.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+readonly BINARY_NAME="cua-driver"
+
+usage() {
+	echo "usage: keel-install-cua --url <url> --sha256 <hex> --binary-sha256 <hex>" >&2
+	exit 2
+}
+
+die() {
+	echo "keel-install-cua: $*" >&2
+	exit 1
+}
+
+# sha256_matches <file> <expected hex>
+sha256_matches() {
+	local file="$1" expected="$2"
+	local actual
+	actual="$(sha256sum "$file")"
+	actual="${actual%% *}"
+	[[ "$actual" == "${expected,,}" ]]
+}
+
+# The archive's binary member: `cua-driver`, optionally inside one leading
+# directory (the release wraps its files in `<name>-<version>-<arch>/`).
+# Absolute paths and `..` anywhere reject the archive; the entry must be a
+# regular file, so symlinks, hard links, directories, and devices are refused.
+check_archive_contents() {
+	local archive="$1"
+	local -a names listing
+	local name member="" count=0 entry_type
+
+	mapfile -t names < <(tar -tzf "$archive")
+	if [[ ${#names[@]} -eq 0 ]]; then
+		die "archive holds no entries"
+	fi
+	for name in "${names[@]}"; do
+		name="${name%/}"
+		[[ "$name" != /* && "$name" != *..* ]] ||
+			die "archive entry '${name}' has an unsafe path"
+		if [[ "$name" == "$BINARY_NAME" || "$name" == */"$BINARY_NAME" ]]; then
+			member="$name"
+			count=$((count + 1))
+		fi
+	done
+	if [[ $count -ne 1 ]]; then
+		die "archive must hold exactly one '${BINARY_NAME}', found: $count"
+	fi
+
+	mapfile -t listing < <(tar -tvzf "$archive" "$member")
+	if [[ ${#listing[@]} -ne 1 ]]; then
+		die "failed to inspect archive entry '${member}'"
+	fi
+	entry_type="${listing[0]:0:1}"
+	if [[ "$entry_type" != "-" ]]; then
+		die "archive entry '${member}' is not a regular file"
+	fi
+
+	echo "$member"
+}
+
+main() {
+	local url="" sha256="" binary_sha256=""
+	while [[ $# -gt 0 ]]; do
+		[[ $# -ge 2 ]] || usage
+		case "$1" in
+		--url) url="$2" ;;
+		--sha256) sha256="$2" ;;
+		--binary-sha256) binary_sha256="$2" ;;
+		*) usage ;;
+		esac
+		shift 2
+	done
+	if [[ -z "$url" || -z "$sha256" || -z "$binary_sha256" ]]; then
+		usage
+	fi
+
+	local bin_dir="${HOME}/.local/bin"
+	local target="${bin_dir}/${BINARY_NAME}"
+
+	if [[ -f "$target" && ! -L "$target" ]] && sha256_matches "$target" "$binary_sha256"; then
+		# The right binary with the wrong mode needs only its mode restored.
+		if [[ "$(stat -c %a "$target")" == 755 ]]; then
+			echo UNCHANGED
+		else
+			chmod 0755 "$target"
+			echo CHANGED
+		fi
+		exit 0
+	fi
+
+	# Staged beside ~/.local/bin, not in TMPDIR: the extracted binary is
+	# ~38 MB, and the final rename stays atomic on one filesystem (safe
+	# while running).
+	mkdir -p "$bin_dir"
+	staging="$(mktemp -d "${bin_dir}/.cua-staging.XXXXXX")"
+	trap 'rm -rf -- "$staging"' EXIT
+
+	local archive="${staging}/cua-driver.tar.gz"
+	# --disable ignores ~/.curlrc; curl only honors it as the first argument.
+	curl --disable --fail --silent --show-error --location --output "$archive" -- "$url"
+
+	sha256_matches "$archive" "$sha256" || die "archive SHA-256 does not match the pinned value"
+	local member
+	member="$(check_archive_contents "$archive")"
+
+	local release="${staging}/release"
+	mkdir "$release"
+	tar -xzf "$archive" -C "$release" --no-same-owner "$member"
+	chmod 0755 "${release}/${member}"
+	sha256_matches "${release}/${member}" "$binary_sha256" ||
+		die "extracted binary SHA-256 does not match the pinned value"
+
+	mv -fT "${release}/${member}" "$target"
+	echo CHANGED
+}
+
+main "$@"

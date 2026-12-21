@@ -1,0 +1,8 @@
+# Disable the XFCE PolicyKit agent in the headless desktop session.
+# keel-gui-session.service runs as a systemd user service with no logind
+# seat, so xfce-polkit fails to register and opens an error dialog on the
+# desktop; agents never need interactive privilege prompts.
+[Desktop Entry]
+Type=Application
+Name=XFCE PolicyKit Agent
+Hidden=true

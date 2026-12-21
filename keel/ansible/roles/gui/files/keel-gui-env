@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Print the shell exports that put a process on the node's shared desktop:
+#
+#   eval "$(keel-gui-env)"
+#
+# The display is Xvnc on :1, and the bus is the user manager's D-Bus session
+# bus, the same one the XFCE session and its accessibility registry use.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+readonly DISPLAY_NAME=":1"
+
+export_var() {
+	printf 'export %s=%q\n' "$1" "$2"
+}
+
+main() {
+	local runtime_dir
+	runtime_dir="/run/user/$(id -u)"
+
+	export_var DISPLAY "$DISPLAY_NAME"
+	export_var XDG_RUNTIME_DIR "$runtime_dir"
+	export_var DBUS_SESSION_BUS_ADDRESS "unix:path=${runtime_dir}/bus"
+	# Toolkits pick Wayland when they see a compositor; the desktop is X11.
+	export_var XDG_SESSION_TYPE x11
+	echo "unset WAYLAND_DISPLAY"
+	# GTK and WebKitGTK load the AT-SPI bridge unless NO_AT_BRIDGE is set;
+	# Qt needs to be told to expose its accessibility tree.
+	echo "unset NO_AT_BRIDGE"
+	export_var QT_LINUX_ACCESSIBILITY_ALWAYS_ON 1
+	# CUA Driver's documented per-process telemetry switch; the gui role also
+	# persists `cua-driver telemetry disable` for the user (D-089).
+	export_var CUA_DRIVER_RS_TELEMETRY_ENABLED false
+}
+
+main "$@"

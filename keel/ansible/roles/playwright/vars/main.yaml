@@ -1,0 +1,80 @@
+---
+# The Fedora runtime libraries for Playwright's bundled browsers (D-090).
+# Keel installs no Node, no Playwright, and no browsers; each project's own
+# `npx playwright install` brings the browser builds its @playwright/test
+# version expects.
+#
+# Derived 2026-12-18 from what those builds actually load on Fedora, not from
+# Debian package names: in a Fedora 45 container, `npx playwright install
+# chromium firefox webkit` (Playwright 1.66.1, which downloads its
+# ubuntu24.04-x64 fallback builds on unsupported hosts: Chrome for Testing
+# 161.0.8219.4, Firefox 162.0.1, WebKit 27.2), then `ldd` over every ELF file
+# under ~/.cache/ms-playwright plus the libraries `playwright install` itself
+# validates, and each soname those browser directories don't bundle mapped to
+# a package with `dnf provides`.
+#
+# Fedora 45 cannot satisfy four sonames the WebKit build wants (ICU 74, and
+# libjpeg.so.8, libjxl.so.0.8, libbacktrace.so.0), so WebKit fails at test
+# time; Chromium and Firefox run headless. Playwright's host validator flags
+# two more: libxml2 (the build wants libxml2.so.2, Fedora 45's libxml2 2.15
+# ships libxml2.so.16) and gstreamer1.0-libav (Debian's GStreamer ffmpeg
+# plugins, no Fedora package of that name). WebKit's other packages stay in
+# the list so a build whose sonames Fedora ships works without a Keel change.
+keel_playwright_packages:
+  # Chromium and Firefox, headless: the X11 client and GTK3 stacks, and
+  # Chromium's direct NSS use (Firefox bundles its own copy).
+  - alsa-lib
+  - at-spi2-atk
+  - at-spi2-core
+  - atk
+  - cairo
+  - cairo-gobject
+  - cups-libs
+  - dbus-libs
+  - expat
+  - fontconfig
+  - freetype
+  - gdk-pixbuf2
+  - gtk3
+  - libX11
+  - libX11-xcb
+  - libXcomposite
+  - libXcursor
+  - libXdamage
+  - libXext
+  - libXfixes
+  - libXi
+  - libXrandr
+  - libXrender
+  - libxcb
+  - libxkbcommon
+  - libdrm
+  - mesa-libgbm
+  - nss
+  - pango
+  # WebKit: the GTK4 and GStreamer stacks.
+  - enchant2
+  - graphene
+  - gstreamer1
+  - gstreamer1-plugins-bad-free-libs
+  - gstreamer1-plugins-base
+  - gtk4
+  - harfbuzz
+  - harfbuzz-icu
+  - hyphen
+  - lcms2
+  - libavif
+  - libepoxy
+  - libglvnd-gles
+  - libmanette
+  - libsecret
+  - libsoup3
+  - libwayland-client
+  - libwayland-egl
+  - libwayland-server
+  - libwebp
+  - libxml2
+  - libxslt
+  - libatomic
+  - opus
+  - vulkan-loader

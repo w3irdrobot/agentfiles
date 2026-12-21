@@ -96,7 +96,9 @@
             pkgs.bws
             pkgs.ansible
             (pkgs.python3.withPackages (python: [ python.pyyaml ]))
-          ];
+          ]
+          # keel view's VNC viewer; the workstation that watches nodes is Linux.
+          ++ pkgs.lib.optionals pkgs.stdenv.hostPlatform.isLinux [ pkgs.tigervnc ];
         };
 
       # Built on configured nodes by the nix/runtime/agent roles. Each role

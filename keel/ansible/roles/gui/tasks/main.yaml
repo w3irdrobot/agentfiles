@@ -1,0 +1,340 @@
+---
+# The opt-in desktop: Xvnc on :1 with a minimal XFCE session, run as the exec
+# user's services, keel-gui-env for agents that want to use it (D-087), the
+# pinned cua-driver with its daemon (D-089), and RPM Fusion's ffmpeg so the
+# driver can render recordings (D-093).
+
+- name: Install the desktop and its user services
+  when: keel_enable_gui | bool
+  block:
+    - name: Require a pinned cua-driver release for this architecture
+      ansible.builtin.assert:
+        that: keel_cua_arch in keel_cua_releases
+        fail_msg: >-
+          No cua-driver {{ keel_cua_version }} release is pinned for
+          {{ keel_cua_arch }}; pinned: {{ keel_cua_releases.keys() | join(', ') }}.
+        quiet: true
+
+    - name: Install the desktop packages
+      ansible.builtin.dnf:
+        name: "{{ keel_gui_packages }}"
+        state: present
+
+    # Read-only probe: the key import, download, signature check, and install
+    # below only run while the repository is missing, so configured reruns and
+    # --check stay offline. It runs in --check too, so a dry run can tell a
+    # fresh node from a configured one.
+    - name: Check whether the RPM Fusion free repository is installed
+      ansible.builtin.command:
+        argv:
+          - rpm
+          - -q
+          - rpmfusion-free-release
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      register: keel_rpmfusion_repo_installed
+
+    # Gating the key import on the probe (and skipping in --check) keeps
+    # configured reruns and dry runs off rpmfusion.org, since rpm_key with a
+    # URL downloads before checking whether the key is already imported.
+    - name: Add the RPM Fusion free repository
+      when:
+        - keel_rpmfusion_repo_installed.rc != 0
+        - not ansible_check_mode
+      vars:
+        keel_rpmfusion_staged_rpm: "{{ keel_rpmfusion_staging_dir.path }}/rpmfusion-free-release.rpm"
+      block:
+        # The key is fetched from rpmfusion.org and imported only when its
+        # fingerprint matches the pin in vars, so a swapped key is refused.
+        - name: Import RPM Fusion's free signing key, pinned by fingerprint
+          ansible.builtin.rpm_key:
+            key: "{{ keel_rpmfusion_free_key_url }}"
+            fingerprint: "{{ keel_rpmfusion_free_fingerprint }}"
+            state: present
+
+        # Stage the release RPM in a private root-only directory (mkdtemp
+        # creates mode 0700) instead of a fixed /tmp path, so nothing
+        # unprivileged can pre-create or swap the file between checksig and
+        # install.
+        - name: Create a private staging directory for the RPM Fusion release package
+          ansible.builtin.tempfile:
+            state: directory
+            prefix: keel-rpmfusion.
+          changed_when: false
+          register: keel_rpmfusion_staging_dir
+
+        # dnf5 skips OpenPGP checks for @commandline packages, so the role
+        # verifies the release package itself before dnf sees it. Plain
+        # rpmkeys --checksig exits 0 even for a package with its signature
+        # stripped, so _pkgverify_level all is what makes an unsigned or
+        # tampered package fail the check.
+        - name: Download the RPM Fusion free release package
+          ansible.builtin.get_url:
+            url: "{{ keel_rpmfusion_free_release_url }}"
+            dest: "{{ keel_rpmfusion_staged_rpm }}"
+            mode: "0600"
+          # The staged copy is scratch for the signature check, so only the
+          # install task below reports a change.
+          changed_when: false
+
+        - name: Check the release package's RPM signature
+          ansible.builtin.command:
+            argv:
+              - rpmkeys
+              - --define
+              - _pkgverify_level all
+              - --checksig
+              - "{{ keel_rpmfusion_staged_rpm }}"
+          changed_when: false
+
+        - name: Install the RPM Fusion free repository
+          ansible.builtin.dnf:
+            name: "{{ keel_rpmfusion_staged_rpm }}"
+            state: present
+      always:
+        - name: Remove the RPM Fusion staging directory
+          ansible.builtin.file:
+            path: "{{ keel_rpmfusion_staging_dir.path }}"
+            state: absent
+          changed_when: false
+          when: keel_rpmfusion_staging_dir.path is defined
+
+    # Nothing may be downloaded in --check, so the tasks above skip
+    # themselves on a fresh node and this reports what a real run would do.
+    - name: Report that a real run would add RPM Fusion
+      ansible.builtin.debug:
+        msg: A real run installs the RPM Fusion free repository and its ffmpeg.
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - keel_rpmfusion_repo_installed.rc != 0
+
+    # Fedora's ffmpeg-free and RPM Fusion's ffmpeg ship the same files, and
+    # ffmpeg-free's split-out libav*-free libraries conflict with RPM Fusion's
+    # ffmpeg-libs, so the swap needs allowerasing to take them out too
+    # (D-093). On a fresh node in --check the repository is not there yet,
+    # so dnf would resolve ffmpeg to Fedora's ffmpeg-free; the swap waits
+    # for the real run instead.
+    - name: Swap ffmpeg-free for RPM Fusion's ffmpeg
+      ansible.builtin.dnf:
+        name: ffmpeg
+        state: present
+        allowerasing: true
+      when: >-
+        not ansible_check_mode
+        or keel_rpmfusion_repo_installed.rc == 0
+
+    - name: Ensure ~/.local/bin exists
+      ansible.builtin.file:
+        path: "{{ keel_exec_home }}/.local/bin"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Install keel-gui-env
+      ansible.builtin.copy:
+        src: keel-gui-env
+        dest: "{{ keel_gui_env_helper }}"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Create the GUI autostart directory
+      ansible.builtin.file:
+        path: "{{ keel_gui_autostart_dir }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    # xfce4-session pulls in xfce-polkit, whose autostart entry fails to
+    # register a Polkit agent without a logind graphical session and opens an
+    # error dialog on the desktop. Hidden=true overrides /etc/xdg/autostart.
+    - name: Disable XFCE PolicyKit Agent autostart
+      ansible.builtin.copy:
+        src: xfce-polkit.desktop
+        dest: "{{ keel_gui_polkit_autostart }}"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_gui_polkit_override
+
+    - name: Create the GUI user unit directory
+      ansible.builtin.file:
+        path: "{{ keel_gui_unit_dir }}"
+        state: directory
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0755"
+
+    - name: Install keel-gui-display.service
+      ansible.builtin.template:
+        src: keel-gui-display.service.j2
+        dest: "{{ keel_gui_unit_dir }}/keel-gui-display.service"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_gui_display_unit
+
+    - name: Install keel-gui-session.service
+      ansible.builtin.template:
+        src: keel-gui-session.service.j2
+        dest: "{{ keel_gui_unit_dir }}/keel-gui-session.service"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_gui_session_unit
+
+    - name: Ensure /usr/local/libexec exists
+      ansible.builtin.file:
+        path: /usr/local/libexec
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Install the keel-install-cua helper
+      ansible.builtin.copy:
+        src: keel-install-cua
+        dest: "{{ keel_cua_installer }}"
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Check the installed cua-driver binary
+      ansible.builtin.stat:
+        path: "{{ keel_cua_binary }}"
+        checksum_algorithm: sha256
+      register: keel_cua_binary_stat
+
+    # The command module skips itself in --check, where nothing may be
+    # downloaded. Real runs always call the helper, which re-hashes the
+    # installed binary and prints UNCHANGED when it is the pinned one.
+    - name: Install the pinned cua-driver release
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_cua_installer }}"
+          - --url
+          - "{{ keel_cua_release.url }}"
+          - --sha256
+          - "{{ keel_cua_release.sha256 }}"
+          - --binary-sha256
+          - "{{ keel_cua_release.binary_sha256 }}"
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_cua_install
+      changed_when: keel_cua_install.stdout == "CHANGED"
+
+    - name: Report that a real run would install cua-driver
+      ansible.builtin.debug:
+        msg: "A real run downloads and installs cua-driver {{ keel_cua_version }}."
+      changed_when: true
+      when:
+        - ansible_check_mode
+        - keel_cua_binary_stat.stat.checksum | default('') != keel_cua_release.binary_sha256
+
+    # The driver's own documented switch; `telemetry status` is read-only, so
+    # it runs even in --check, where the binary may not exist yet.
+    - name: Check cua-driver telemetry
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_cua_binary }}"
+          - telemetry
+          - status
+          - --json
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      register: keel_cua_telemetry
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Turn cua-driver telemetry off
+      ansible.builtin.command:
+        argv:
+          - "{{ keel_cua_binary }}"
+          - telemetry
+          - disable
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      when: >-
+        keel_cua_telemetry.rc == 0
+        and (keel_cua_telemetry.stdout | from_json).enabled
+
+    - name: Install keel-gui-cua.service
+      ansible.builtin.template:
+        src: keel-gui-cua.service.j2
+        dest: "{{ keel_cua_unit }}"
+        owner: "{{ keel_exec_user }}"
+        group: "{{ keel_exec_user }}"
+        mode: "0644"
+      register: keel_cua_unit
+
+    - name: Look up the execution user's UID
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ keel_exec_user }}"
+
+    - name: Wait for the execution user's systemd bus
+      ansible.builtin.wait_for:
+        path: "{{ keel_gui_bus }}"
+        timeout: 30
+      when: not ansible_check_mode
+
+    - name: Check for the execution user's systemd bus
+      ansible.builtin.stat:
+        path: "{{ keel_gui_bus }}"
+      register: keel_gui_user_bus
+      when: ansible_check_mode
+
+    # In --check, systemd can't be asked about units that aren't installed
+    # yet, so this waits for a real run.
+    - name: Manage the GUI user services
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment: "{{ keel_gui_systemd_env }}"
+      when: >-
+        not (ansible_check_mode
+             and (keel_gui_units_changed | bool
+                  or not keel_gui_user_bus.stat.exists))
+      vars:
+        keel_gui_units_changed: "{{ keel_gui_display_unit is changed
+                                    or keel_gui_session_unit is changed
+                                    or keel_cua_unit is changed }}"
+      block:
+        - name: Enable the GUI user services
+          ansible.builtin.systemd_service:
+            name: "{{ item }}"
+            scope: user
+            enabled: true
+            daemon_reload: "{{ keel_gui_units_changed | bool }}"
+          loop:
+            - keel-gui-display.service
+            - keel-gui-session.service
+            - keel-gui-cua.service
+
+        # Restarting the display restarts the session and the CUA daemon
+        # with it (PartOf=); restarting the session restarts the daemon.
+        - name: Start keel-gui-display.service
+          ansible.builtin.systemd_service:
+            name: keel-gui-display.service
+            scope: user
+            state: "{{ 'restarted' if keel_gui_display_unit is changed else 'started' }}"
+
+        - name: Start keel-gui-session.service
+          ansible.builtin.systemd_service:
+            name: keel-gui-session.service
+            scope: user
+            state: "{{ 'restarted' if keel_gui_session_needs_restart | bool else 'started' }}"
+          vars:
+            keel_gui_session_needs_restart: "{{ keel_gui_session_unit is changed or keel_gui_polkit_override is changed }}"
+
+        - name: Start keel-gui-cua.service
+          ansible.builtin.systemd_service:
+            name: keel-gui-cua.service
+            scope: user
+            state: "{{ 'restarted' if keel_cua_needs_restart | bool else 'started' }}"
+          vars:
+            keel_cua_needs_restart: "{{ keel_cua_unit is changed or keel_cua_install is changed }}"

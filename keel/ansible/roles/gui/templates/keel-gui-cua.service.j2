@@ -1,0 +1,23 @@
+[Unit]
+Description=Keel GUI CUA Driver daemon (cua-driver serve)
+# `cua-driver call` needs the daemon, and the daemon needs the desktop's
+# display and the session bus.
+Requires=keel-gui-session.service
+After=keel-gui-session.service
+# Restarting the display or the session restarts the daemon with it.
+PartOf=keel-gui-display.service
+PartOf=keel-gui-session.service
+
+[Service]
+# The same display and user bus keel-gui-env points agents at.
+Environment=DISPLAY=:{{ keel_gui_display_number }}
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=%t/bus
+# The driver's documented per-process telemetry switch; the role also
+# persists `cua-driver telemetry disable` for the user (D-089).
+Environment=CUA_DRIVER_RS_TELEMETRY_ENABLED=false
+ExecStart={{ keel_cua_binary }} serve
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target
