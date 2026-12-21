@@ -92,8 +92,10 @@ Follow `install-maple-agent` for verification:
 - Verify the raw manifest bytes with `minisign -V`, then the manifest fields,
   then the artifact size and SHA-256 before extraction.
 - Inspect the archive, and on Linux run the upstream `validate_bundle`.
-- Feeds: `https://updates.maple.ai/agent/stable/linux/latest.json`, plus the
-  darwin feed.
+- Feeds: Linux is `https://updates.maple.ai/agent/stable/linux/latest.json`;
+  macOS arm64 uses the default `https://updates.maple.ai/agent/stable/latest.json`.
+  There is no `darwin/` feed. The Linux feed wraps the manifest as a JSON string in its
+  `manifest` field; verify those raw bytes.
 
 There's no headless update command; the in-app updater is desktop-only. Stage
 the update, then swap the bundle:
@@ -107,7 +109,8 @@ the update, then swap the bundle:
   systemctl --user start maple-agent.service
   ```
 - macOS, `/Applications/Maple Agent.app`, launchd `ai.maple.agent-host`:
-  run `maple-agent host stop` and `launchctl bootout`, `mv` the app out and the
+  run `"/Applications/Maple Agent.app/Contents/MacOS/maple-agent" host stop`
+  and `launchctl bootout`, `mv` the app out and the
   new one in, then `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/ai.maple.agent-host.plist`.
   No sudo is needed. If `mv` fails with "Operation not permitted", grant App
   Management to the terminal or sshd.
