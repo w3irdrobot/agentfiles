@@ -134,7 +134,7 @@ resolve_fleet_name() {
 	fi
 
 	if ! valid_fleet_name "$name"; then
-		die "invalid fleet name '$name'; use lowercase letters, digits, and '-', starting with a letter"
+		die "invalid fleet name '$name'; use lowercase letters, digits, and '-', starting with a letter, at most 30 characters, without a trailing hyphen"
 	fi
 	printf '%s' "$name"
 }

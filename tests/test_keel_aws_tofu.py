@@ -1,7 +1,8 @@
 """Check Keel's AWS module contracts.
 
-The HCL contract tests run offline without OpenTofu. The OpenTofu test suite
-under aws-node/tests/ runs when KEEL_TOOLS provides tofu.
+The HCL contract tests run offline without OpenTofu. The OpenTofu test
+suites under aws-node/tests/ and aws-kache-bucket/tests/ run when
+KEEL_TOOLS provides tofu.
 """
 
 import json
@@ -19,6 +20,7 @@ import yaml
 MODULES = Path(__file__).resolve().parents[1] / "keel/tofu/modules"
 NETWORK = MODULES / "aws-network"
 NODE = MODULES / "aws-node"
+KACHE_BUCKET = MODULES / "aws-kache-bucket"
 
 
 def keel_tools_tofu():
@@ -216,6 +218,98 @@ class AwsTofuTests(unittest.TestCase):
         matched_44 = [name for name in OBSERVED_FEDORA_AMI_NAMES if pattern_44.match(name)]
         self.assertEqual(matched_44, ["Fedora-Cloud-Base-AmazonEC2.x86_64-44-20261221.0"])
 
+    def test_kache_bucket_name_stays_a_valid_bucket_prefix(self):
+        name = self.block(KACHE_BUCKET, "variables.tf", 'variable "name"')
+        self.assertIn(
+            'can(regex("^[a-z][a-z0-9-]{0,29}$", var.name)) && !endswith(var.name, "-")',
+            name,
+        )
+
+    def test_kache_bucket_defaults_to_destroyable_30_day_cache(self):
+        force_destroy = self.block(KACHE_BUCKET, "variables.tf", 'variable "force_destroy"')
+        self.assertRegex(force_destroy, r"(?m)^\s*type\s*= bool$")
+        self.assertRegex(force_destroy, r"(?m)^\s*default\s*= true$")
+
+        expiration = self.block(KACHE_BUCKET, "variables.tf", 'variable "expiration_days"')
+        self.assertRegex(expiration, r"(?m)^\s*default\s*= 30$")
+        self.assertIn(
+            "var.expiration_days >= 0 && floor(var.expiration_days) == var.expiration_days",
+            expiration,
+        )
+
+        abort = self.block(KACHE_BUCKET, "variables.tf", 'variable "abort_multipart_days"')
+        self.assertRegex(abort, r"(?m)^\s*default\s*= 7$")
+        self.assertIn(
+            "var.abort_multipart_days >= 1 && floor(var.abort_multipart_days) == var.abort_multipart_days",
+            abort,
+        )
+
+    def test_kache_bucket_is_named_by_prefix_and_destroyable(self):
+        bucket = self.block(KACHE_BUCKET, "main.tf", 'resource "aws_s3_bucket" "kache"')
+        self.assertIn('bucket_prefix = "${var.name}-kache-"', bucket)
+        self.assertIn("force_destroy = var.force_destroy", bucket)
+        self.assertIn('tags = {\n    Name = "${var.name}-kache"\n  }', bucket)
+
+    def test_kache_bucket_locks_itself_down(self):
+        ownership = self.block(
+            KACHE_BUCKET, "main.tf", 'resource "aws_s3_bucket_ownership_controls" "kache"'
+        )
+        self.assertIn('object_ownership = "BucketOwnerEnforced"', ownership)
+
+        public_block = self.block(
+            KACHE_BUCKET, "main.tf", 'resource "aws_s3_bucket_public_access_block" "kache"'
+        )
+        for flag in (
+            "block_public_acls",
+            "block_public_policy",
+            "ignore_public_acls",
+            "restrict_public_buckets",
+        ):
+            with self.subTest(flag=flag):
+                self.assertRegex(public_block, rf"(?m)^\s*{flag}\s+= true$")
+
+    def test_kache_bucket_encrypts_with_sse_s3_and_bucket_keys(self):
+        sse = self.block(
+            KACHE_BUCKET,
+            "main.tf",
+            'resource "aws_s3_bucket_server_side_encryption_configuration" "kache"',
+        )
+        self.assertIn('sse_algorithm = "AES256"', sse)
+        self.assertIn("bucket_key_enabled = true", sse)
+
+    def test_kache_bucket_bounds_its_cache_with_lifecycle_rules(self):
+        lifecycle = self.block(
+            KACHE_BUCKET, "main.tf", 'resource "aws_s3_bucket_lifecycle_configuration" "kache"'
+        )
+        self.assertIn('id     = "kache-cache-retention"', lifecycle)
+        self.assertIn('status = "Enabled"', lifecycle)
+        self.assertIn("filter {}", lifecycle)
+        self.assertIn("for_each = var.expiration_days > 0 ? [var.expiration_days] : []", lifecycle)
+        self.assertIn("days = expiration.value", lifecycle)
+        self.assertIn("days_after_initiation = var.abort_multipart_days", lifecycle)
+
+    def test_kache_bucket_policy_denies_non_tls_requests(self):
+        policy = self.block(KACHE_BUCKET, "main.tf", 'resource "aws_s3_bucket_policy" "kache"')
+        self.assertIn("depends_on = [aws_s3_bucket_public_access_block.kache]", policy)
+        self.assertIn('Effect    = "Deny"', policy)
+        self.assertIn('Action    = "s3:*"', policy)
+        self.assertIn('Principal = "*"', policy)
+        self.assertIn('"aws:SecureTransport" = "false"', policy)
+        self.assertIn(
+            "Resource = [\n          aws_s3_bucket.kache.arn,\n          \"${aws_s3_bucket.kache.arn}/*\",\n        ]",
+            policy,
+        )
+
+    def test_kache_bucket_exports_its_coordinates(self):
+        for output, attribute in (
+            ("bucket_name", "bucket"),
+            ("bucket_arn", "arn"),
+            ("bucket_region", "region"),
+        ):
+            with self.subTest(output=output):
+                block = self.block(KACHE_BUCKET, "outputs.tf", f'output "{output}"')
+                self.assertIn(f"value       = aws_s3_bucket.kache.{attribute}", block)
+
     def test_cloud_init_installs_python3_libdnf5(self):
         template = (NODE / "templates/cloud-init.yaml.tftpl").read_text()
         rendered = (
@@ -273,14 +367,14 @@ class AwsTofuTests(unittest.TestCase):
 
 
 @unittest.skipUnless(KEEL_TOFU, "tofu not available in KEEL_TOOLS")
-class AwsNodeTofuTestSuite(unittest.TestCase):
-    """Run aws-node's .tftest.hcl suite in a temporary copy of the module."""
+class AwsTofuTestSuites(unittest.TestCase):
+    """Run each module's .tftest.hcl suite in a temporary copy of the module."""
 
-    def test_aws_node_tofu_tests_pass(self):
+    def run_tofu_suite(self, module):
         with tempfile.TemporaryDirectory() as tmp:
-            module_copy = Path(tmp) / "aws-node"
+            module_copy = Path(tmp) / module.name
             shutil.copytree(
-                NODE,
+                module,
                 module_copy,
                 ignore=shutil.ignore_patterns(".terraform", ".terraform.lock.hcl"),
             )
@@ -300,3 +394,9 @@ class AwsNodeTofuTestSuite(unittest.TestCase):
                 text=True,
             )
             self.assertEqual(test.returncode, 0, msg=test.stdout + test.stderr)
+
+    def test_aws_node_tofu_tests_pass(self):
+        self.run_tofu_suite(NODE)
+
+    def test_aws_kache_bucket_tofu_tests_pass(self):
+        self.run_tofu_suite(KACHE_BUCKET)

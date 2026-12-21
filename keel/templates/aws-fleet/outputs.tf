@@ -1,3 +1,12 @@
+output "kache_bucket" {
+  description = "Fleet Kache S3 bucket coordinates read by keel configure and keel verify."
+  value = {
+    name   = module.kache_bucket.bucket_name
+    arn    = module.kache_bucket.bucket_arn
+    region = module.kache_bucket.bucket_region
+  }
+}
+
 output "nodes" {
   description = "Fleet nodes keyed by name, in the shape keel ssh and future Ansible inventory read."
   value = {

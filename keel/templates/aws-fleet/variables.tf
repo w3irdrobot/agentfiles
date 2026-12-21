@@ -2,9 +2,11 @@ variable "fleet_name" {
   description = "Name of the fleet; drives the network, node names, and tags."
   type        = string
 
+  # Matches aws-kache-bucket's name rule: "<name>-kache-" must stay
+  # within AWS's 37-character bucket_prefix limit without a doubled hyphen.
   validation {
-    condition     = can(regex("^[a-z][a-z0-9-]*$", var.fleet_name))
-    error_message = "fleet_name must start with a lowercase letter and contain only lowercase letters, digits, and hyphens."
+    condition     = can(regex("^[a-z][a-z0-9-]{0,29}$", var.fleet_name)) && !endswith(var.fleet_name, "-")
+    error_message = "fleet_name must start with a lowercase letter, contain only lowercase letters, digits, and hyphens, be at most 30 characters, and not end with a hyphen."
   }
 }
 
