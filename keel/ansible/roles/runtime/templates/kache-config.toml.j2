@@ -1,7 +1,10 @@
-# Managed by Keel (runtime role). Local-only Btrfs Rust compiler cache.
+{% set kache_remote_active = (keel_enable_kache_remote | default(true) | bool)
+    and ((keel_kache_bucket | default('', true)) | length > 0)
+    and ((keel_kache_region | default('', true)) | length > 0) -%}
+# Managed by Keel (runtime role). Btrfs Rust compiler cache{{ ' with S3 remote' if kache_remote_active else ' (local-only)' }}.
 [cache]
 local_store = "/home/{{ keel_exec_user }}/.cache/kache"
-local_only = true
+local_only = {{ 'false' if kache_remote_active else 'true' }}
 local_max_size = "{{ keel_kache_max_size }}"
 
 # Cache-internal GC is allowed; project build outputs stay untouched.
@@ -17,3 +20,11 @@ auto_share_target_files = false
 scheduler = false
 seed_new_targets = false
 seed_incremental = false
+{% if kache_remote_active %}
+
+[cache.remote]
+type = "s3"
+bucket = "{{ keel_kache_bucket }}"
+region = "{{ keel_kache_region }}"
+prefix = "{{ keel_kache_remote_prefix | default('artifacts', true) }}"
+{% endif %}

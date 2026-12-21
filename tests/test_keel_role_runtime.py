@@ -217,6 +217,10 @@ class RuntimeRoleContractTest(unittest.TestCase):
                 "keel_enable_podman": True,
                 "keel_enable_kache": True,
                 "keel_kache_max_size": "50GiB",
+                "keel_enable_kache_remote": True,
+                "keel_kache_remote_prefix": "artifacts",
+                "keel_kache_bucket": "",
+                "keel_kache_region": "",
                 "keel_cargo_jobs": 4,
                 "keel_node_tools_binaries": list(NODE_TOOLS),
             },
@@ -309,6 +313,35 @@ class RuntimeRoleContractTest(unittest.TestCase):
         for name, file_args in link_tasks:
             self.assertIs(file_args.get("follow"), False, msg=name)
             self.assertIs(file_args.get("force"), True, msg=name)
+
+    def test_kache_daemon_stop_runs_as_exec_user_without_systemd_service(self):
+        kache_tasks = load_yaml("tasks/kache.yaml")
+        kache_block = kache_tasks[0]["block"]
+        for task in kache_block:
+            self.assertNotIn("ansible.builtin.systemd_service", task)
+            self.assertNotIn("ansible.builtin.systemd", task)
+            self.assertNotIn("ansible.builtin.service", task)
+
+        stop_task = next(
+            task
+            for task in kache_block
+            if task["name"]
+            == "Stop running Kache daemon after config or binary change"
+        )
+        self.assertIs(stop_task["become"], True)
+        self.assertEqual(stop_task["become_user"], "{{ keel_exec_user }}")
+        self.assertIs(stop_task["changed_when"], False)
+        self.assertEqual(
+            stop_task["ansible.builtin.command"]["argv"],
+            ["/home/{{ keel_exec_user }}/.local/bin/kache", "daemon", "stop"],
+        )
+        self.assertEqual(
+            stop_task["environment"],
+            {
+                "HOME": "/home/{{ keel_exec_user }}",
+                "KACHE_CONFIG": "/home/{{ keel_exec_user }}/.config/kache/config.toml",
+            },
+        )
 
     def test_subid_grep_command_matches_only_exact_user_prefix(self):
         tasks = load_yaml("tasks/podman.yaml")
@@ -409,6 +442,67 @@ class RenderedTomlTemplatesTest(unittest.TestCase):
         parsed = tomllib.loads(render_template("kache-config.toml.j2", hostvars))
         self.assertEqual(parsed["cache"]["local_max_size"], "80GiB")
 
+    def test_kache_config_renders_s3_remote_when_bucket_and_region_are_set(self):
+        hostvars = fleet_hostvars(
+            "defaults:\n  kache_remote_prefix: 'team/rust-artifacts'\n"
+        )
+        hostvars.update(
+            keel_kache_bucket="personal-kache-12345",
+            keel_kache_region="us-east-2",
+        )
+        parsed = tomllib.loads(render_template("kache-config.toml.j2", hostvars))
+
+        self.assertIs(parsed["cache"]["local_only"], False)
+        self.assertEqual(
+            parsed["cache"]["remote"],
+            {
+                "type": "s3",
+                "bucket": "personal-kache-12345",
+                "region": "us-east-2",
+                "prefix": "team/rust-artifacts",
+            },
+        )
+
+    def test_kache_config_falls_back_to_local_only_when_remote_disabled_or_incomplete(
+        self,
+    ):
+        cases = (
+            (
+                "kache_remote disabled",
+                "defaults:\n  kache_remote: false\n",
+                {
+                    "keel_kache_bucket": "personal-kache-12345",
+                    "keel_kache_region": "us-east-2",
+                },
+            ),
+            (
+                "missing region",
+                None,
+                {
+                    "keel_kache_bucket": "personal-kache-12345",
+                    "keel_kache_region": "",
+                },
+            ),
+            (
+                "missing bucket",
+                None,
+                {
+                    "keel_kache_bucket": "",
+                    "keel_kache_region": "us-east-2",
+                },
+            ),
+        )
+        for label, keel_yaml, overrides in cases:
+            with self.subTest(label):
+                hostvars = fleet_hostvars(keel_yaml)
+                hostvars.update(overrides)
+                parsed = tomllib.loads(
+                    render_template("kache-config.toml.j2", hostvars)
+                )
+
+                self.assertIs(parsed["cache"]["local_only"], True)
+                self.assertNotIn("remote", parsed["cache"])
+
     def test_cargo_config_includes_kache_wrapper_and_env_when_kache_enabled(self):
         rendered = render_template("cargo-config.toml.j2", fleet_hostvars())
         parsed = tomllib.loads(rendered)
@@ -454,16 +548,29 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
         node_tools_bin.mkdir(parents=True)
         for tool in NODE_TOOLS:
             write_executable(node_tools_bin / tool, "#!/bin/sh\nexit 0\n")
-        kache_store = store / "keel-kache"
+        calls = tmp / "calls.log"
+        kache_stub = (
+            "#!/bin/sh\n"
+            f'echo "kache $* KACHE_CONFIG=${{KACHE_CONFIG:-}}" >> "{calls}"\n'
+            "exit 0\n"
+        )
+        kache_store = store / "keel-kache-v1"
         kache_bin = kache_store / "bin"
         kache_bin.mkdir(parents=True)
-        write_executable(kache_bin / "kache", "#!/bin/sh\nexit 0\n")
+        write_executable(kache_bin / "kache", kache_stub)
+
+        kache_store_v2 = store / "keel-kache-v2"
+        kache_bin_v2 = kache_store_v2 / "bin"
+        kache_bin_v2.mkdir(parents=True)
+        write_executable(kache_bin_v2 / "kache", kache_stub)
+
+        kache_target = tmp / "kache-target"
+        kache_target.write_text(str(kache_store))
 
         etc = tmp / "etc"
         etc.mkdir()
         subuid = etc / "subuid"
         subgid = etc / "subgid"
-        calls = tmp / "calls.log"
         stub_bin = tmp / "bin"
         stub_bin.mkdir()
 
@@ -484,7 +591,7 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
             echo "nix build $attr" >> "{calls}"
             case "$attr" in
               keel-node-tools) ln -sfn "{node_tools_store}" "$out_link" ;;
-              keel-kache) ln -sfn "{kache_store}" "$out_link" ;;
+              keel-kache) ln -sfn "$(cat "{kache_target}")" "$out_link" ;;
               *) echo "unexpected attr: $attr" >&2; exit 2 ;;
             esac
             """,
@@ -525,6 +632,8 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
             "subgid": subgid,
             "calls": calls,
             "stub_bin": stub_bin,
+            "kache_target": kache_target,
+            "kache_store_v2": kache_store_v2,
         }
 
     def run_role(
@@ -535,6 +644,7 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
         check_mode=False,
         enable_podman=True,
         enable_kache=True,
+        extra_vars=None,
         helper_path=BUILD_LINK_HELPER,
     ):
         exec_user = getpass.getuser()
@@ -554,6 +664,8 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
                 "keel_enable_kache": enable_kache,
             }
         )
+        if extra_vars:
+            role_vars.update(extra_vars)
         play = [
             {
                 "hosts": "localhost",
@@ -704,6 +816,10 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
                     f"usermod --add-subgids 100000-165535 {user}",
                     "podman system migrate",
                     "nix build keel-kache",
+                    (
+                        "kache daemon stop "
+                        f"KACHE_CONFIG={home / '.config' / 'kache' / 'config.toml'}"
+                    ),
                 ],
             )
 
@@ -782,6 +898,100 @@ class RuntimeRoleExecutionTest(unittest.TestCase):
                 enable_kache=False,
             )
             self.assertEqual(rerun["changed"], 0)
+
+    def test_kache_daemon_stop_runs_on_config_or_binary_change_and_skips_in_check_mode(
+        self,
+    ):
+        with tempfile.TemporaryDirectory() as tmp:
+            sandbox = self.make_sandbox(Path(tmp))
+            home = sandbox["home"]
+            kache_config = home / ".config" / "kache" / "config.toml"
+            expected_stop = f"kache daemon stop KACHE_CONFIG={kache_config}"
+
+            self.run_role(sandbox, dnf_changed=False, enable_podman=False)
+            sandbox["calls"].unlink()
+
+            remote_vars = {
+                "keel_kache_bucket": "personal-kache-12345",
+                "keel_kache_region": "us-east-2",
+                "keel_kache_remote_prefix": "team/artifacts",
+            }
+
+            # Check mode previews the config diff without stopping the daemon.
+            check = self.run_role(
+                sandbox,
+                dnf_changed=False,
+                check_mode=True,
+                enable_podman=False,
+                extra_vars=remote_vars,
+            )
+            self.assertGreater(check["changed"], 0)
+            self.assertEqual(self.logged_calls(sandbox), [])
+            self.assertIs(
+                tomllib.loads(kache_config.read_text())["cache"]["local_only"],
+                True,
+            )
+
+            # Config-only change stops the running daemon.
+            config_update = self.run_role(
+                sandbox,
+                dnf_changed=False,
+                enable_podman=False,
+                extra_vars=remote_vars,
+            )
+            self.assertGreater(config_update["changed"], 0)
+            parsed = tomllib.loads(kache_config.read_text())
+            self.assertIs(parsed["cache"]["local_only"], False)
+            self.assertEqual(
+                parsed["cache"]["remote"],
+                {
+                    "type": "s3",
+                    "bucket": "personal-kache-12345",
+                    "region": "us-east-2",
+                    "prefix": "team/artifacts",
+                },
+            )
+            self.assertEqual(
+                self.logged_calls(sandbox),
+                [
+                    "nix build keel-node-tools",
+                    "nix build keel-kache",
+                    expected_stop,
+                ],
+            )
+
+            # Idempotent rerun reports 0 changes and leaves the daemon alone.
+            sandbox["calls"].unlink()
+            rerun = self.run_role(
+                sandbox,
+                dnf_changed=False,
+                enable_podman=False,
+                extra_vars=remote_vars,
+            )
+            self.assertEqual(rerun["changed"], 0)
+            self.assertEqual(
+                self.logged_calls(sandbox),
+                ["nix build keel-node-tools", "nix build keel-kache"],
+            )
+
+            # Binary-only change stops the running daemon.
+            sandbox["calls"].unlink()
+            sandbox["kache_target"].write_text(str(sandbox["kache_store_v2"]))
+            binary_update = self.run_role(
+                sandbox,
+                dnf_changed=False,
+                enable_podman=False,
+                extra_vars=remote_vars,
+            )
+            self.assertGreater(binary_update["changed"], 0)
+            self.assertEqual(
+                self.logged_calls(sandbox),
+                [
+                    "nix build keel-node-tools",
+                    "nix build keel-kache",
+                    expected_stop,
+                ],
+            )
 
 
 if __name__ == "__main__":

@@ -35,9 +35,21 @@ file alone, so edit it here when the node changes.
   toolchains.
 - Cargo runs {{ keel_cargo_jobs }} jobs by default (~/.cargo/config.toml).
 {% if keel_enable_kache | bool %}
+{% set kache_remote_active = (keel_enable_kache_remote | default(true) | bool)
+    and ((keel_kache_bucket | default('', true)) | length > 0)
+    and ((keel_kache_region | default('', true)) | length > 0) %}
+{% if kache_remote_active %}
+- Kache is the Rust compiler wrapper. Its local store is ~/.cache/kache with a
+  {{ keel_kache_max_size }} budget and a shared S3 remote at
+  s3://{{ keel_kache_bucket }}/{{ keel_kache_remote_prefix | default('artifacts', true) }}
+  in {{ keel_kache_region }} (authenticated via the node's EC2 instance
+  profile); automatic build-output cleanup is disabled. Do not stack sccache
+  with Kache.
+{% else %}
 - Kache is the Rust compiler wrapper. Its local-only store is ~/.cache/kache
   with a {{ keel_kache_max_size }} budget; automatic build-output cleanup is
   disabled. Do not stack sccache with Kache.
+{% endif %}
 {% else %}
 - No Rust compiler cache is configured.
 {% endif %}

@@ -7,7 +7,14 @@
 keel_enable_podman: true
 keel_enable_kache: true
 keel_kache_max_size: "50GiB"
+keel_enable_kache_remote: true
+keel_kache_remote_prefix: "artifacts"
 keel_cargo_jobs: 4
+
+# Optional S3 bucket coordinates passed by `keel configure` from OpenTofu's
+# `kache_bucket` output; empty falls back to local-only caching.
+keel_kache_bucket: ""
+keel_kache_region: ""
 
 keel_node_tools_binaries:
   - rg

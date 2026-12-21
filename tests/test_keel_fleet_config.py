@@ -27,6 +27,7 @@ NODES = {
 DEFAULT_HOSTVARS = {
     "keel_enable_podman": True,
     "keel_enable_kache": True,
+    "keel_enable_kache_remote": True,
     "keel_enable_git_signing": False,
     "keel_enable_claude": True,
     "keel_enable_codex": True,
@@ -44,6 +45,7 @@ DEFAULT_HOSTVARS = {
     "keel_nix_min_free": "10737418240",
     "keel_nix_max_free": "21474836480",
     "keel_kache_max_size": "50GiB",
+    "keel_kache_remote_prefix": "artifacts",
     "keel_cargo_jobs": 4,
     "keel_git_name": "",
     "keel_git_email": "",
@@ -470,6 +472,70 @@ class CapstanBackendsTests(FleetConfigTestCase):
             "capstan_backends['github.com/w3irdrobot/agentfiles'].space must "
             "be a string",
         )
+
+
+class KacheRemoteTests(FleetConfigTestCase):
+    def test_defaults_and_node_overrides_control_remote_and_prefix(self):
+        hostvars = self.assert_hostvars(self.run_config(config="""
+            defaults:
+              kache_remote: false
+              kache_remote_prefix: "team/rust-cache"
+            nodes:
+              builder-2:
+                kache_remote: true
+                kache_remote_prefix: "v1.0/x86_64/artifacts_2"
+        """))
+
+        first = hostvars["builder-1"]
+        self.assertIs(first["keel_enable_kache_remote"], False)
+        self.assertEqual(first["keel_kache_remote_prefix"], "team/rust-cache")
+
+        second = hostvars["builder-2"]
+        self.assertIs(second["keel_enable_kache_remote"], True)
+        self.assertEqual(
+            second["keel_kache_remote_prefix"], "v1.0/x86_64/artifacts_2"
+        )
+
+    def test_kache_remote_rejects_non_booleans(self):
+        for value in ("yes", "true", 1, 0):
+            with self.subTest(value=value):
+                result = self.run_config(
+                    config=f"nodes:\n  builder-1:\n    kache_remote: {json.dumps(value)}\n"
+                )
+
+                self.assert_invalid(
+                    result, "nodes.builder-1.kache_remote", "boolean"
+                )
+
+    def test_kache_remote_prefix_rejects_malformed_and_non_string_values(self):
+        invalid_values = (
+            "",
+            "/artifacts",
+            "artifacts/",
+            "/artifacts/",
+            "a//b",
+            "a b",
+            " artifacts",
+            "artifacts ",
+            "artifacts\n",
+            "a:b",
+            123,
+            True,
+            None,
+            ["artifacts"],
+        )
+        for value in invalid_values:
+            with self.subTest(value=value):
+                result = self.run_config(
+                    config=(
+                        "defaults:\n"
+                        f"  kache_remote_prefix: {json.dumps(value)}\n"
+                    )
+                )
+
+                self.assert_invalid(
+                    result, "defaults.kache_remote_prefix", "prefix"
+                )
 
 
 if __name__ == "__main__":
