@@ -1,5 +1,6 @@
 locals {
-  manage_kache_profile = var.kache_bucket_arn != null
+  fedora_ami_name_regex = "^Fedora-Cloud-Base-AmazonEC2\\.[a-z0-9_]+-${var.fedora_release}-[0-9]{8}\\.[0-9]+$"
+  manage_kache_profile  = var.kache_bucket_arn != null
   node_tags = merge(
     {
       "keel:node" = var.name
@@ -13,15 +14,23 @@ data "aws_ami" "fedora" {
   count       = var.ami_id == null ? 1 : 0
   most_recent = true
   owners      = ["125523088429"]
+  name_regex  = local.fedora_ami_name_regex
 
   filter {
     name   = "name"
-    values = ["Fedora-Cloud-Base-AmazonEC2.*"]
+    values = ["Fedora-Cloud-Base-AmazonEC2.*-${var.fedora_release}-*"]
   }
 
   filter {
     name   = "architecture"
     values = [var.architecture]
+  }
+
+  lifecycle {
+    postcondition {
+      condition     = can(regex(local.fedora_ami_name_regex, self.name))
+      error_message = "Expected a stable Fedora ${var.fedora_release} AMI name, got ${self.name}."
+    }
   }
 }
 

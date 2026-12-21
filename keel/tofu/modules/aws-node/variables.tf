@@ -29,8 +29,19 @@ variable "architecture" {
   }
 }
 
+variable "fedora_release" {
+  description = "Fedora release number for the Fedora Cloud AMI lookup."
+  type        = number
+  default     = 45
+
+  validation {
+    condition     = var.fedora_release >= 1 && floor(var.fedora_release) == var.fedora_release
+    error_message = "fedora_release must be a positive whole number."
+  }
+}
+
 variable "ami_id" {
-  description = "Fedora Cloud AMI ID override, or null to look up the latest official image."
+  description = "Fedora Cloud AMI ID override, or null to look up the latest stable image for fedora_release."
   type        = string
   default     = null
 }
