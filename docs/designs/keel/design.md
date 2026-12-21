@@ -502,11 +502,11 @@ prompt.
 
 None block the next feature. These remain:
 
-- **Beta AMI selection:** The AMI lookup matches
-  `Fedora-Cloud-Base-AmazonEC2.*` with `most_recent = true`, so it can pick a
-  Beta image from Fedora's account. Since existing instances ignore AMI changes
-  (D-065), the lookup only matters when a node is created. Use `ami_id` to pin
-  one when that matters.
+- **Beta AMI selection:** Resolved by `keel-fedora-pin` (D-099, D-102). The
+  `aws-node` module now pins `fedora_release` (default `45`) with a strict
+  `name_regex` and postcondition that reject ELN, Rawhide, and Beta images, and
+  `keel-tools` pins `ansible-core` 2.22+ via `nixpkgs-ansible` for Fedora 45's
+  Python 3.15.
 - **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
   fleet contract test match HCL with regular expressions. Harmless refactors can break them.
   Revisit if they start getting in the way.

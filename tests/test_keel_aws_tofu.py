@@ -1,13 +1,46 @@
-"""Check Keel's AWS module contracts without OpenTofu or network access."""
+"""Check Keel's AWS module contracts.
 
+The HCL contract tests run offline without OpenTofu. The OpenTofu test suite
+under aws-node/tests/ runs when KEEL_TOOLS provides tofu.
+"""
+
+import json
+import os
 from pathlib import Path
 import re
+import shutil
+import subprocess
+import tempfile
 import unittest
+
+import yaml
 
 
 MODULES = Path(__file__).resolve().parents[1] / "keel/tofu/modules"
 NETWORK = MODULES / "aws-network"
 NODE = MODULES / "aws-node"
+
+
+def keel_tools_tofu():
+    tools = os.environ.get("KEEL_TOOLS")
+    if not tools:
+        return None
+    binary = Path(tools) / "bin" / "tofu"
+    if binary.is_file() and os.access(binary, os.X_OK):
+        return binary.resolve()
+    return None
+
+
+KEEL_TOFU = keel_tools_tofu()
+
+# Observed in us-east-2 on 2026-12-21 via aws ec2 describe-images --owners 125523088429.
+OBSERVED_FEDORA_AMI_NAMES = (
+    "Fedora-Cloud-Base-AmazonEC2.x86_64-ELN-20261221.1",
+    "Fedora-Cloud-Base-AmazonEC2.x86_64-ELN-20261221.0",
+    "Fedora-Cloud-Base-AmazonEC2.x86_64-Rawhide-20261221.0",
+    "Fedora-Cloud-Base-AmazonEC2.x86_64-45-20261221.0",
+    "Fedora-Cloud-Base-AmazonEC2.x86_64-44-20261221.0",
+)
 
 
 class AwsTofuTests(unittest.TestCase):
@@ -132,8 +165,68 @@ class AwsTofuTests(unittest.TestCase):
         self.assertRegex(lifecycle[0], r"(?m)^\s*ignore_changes\s*= \[ami, user_data\]$")
 
     def test_node_keeps_the_ami_id_override(self):
+        ami_id = self.block(NODE, "variables.tf", 'variable "ami_id"')
+        self.assertIn("fedora_release", ami_id)
+
         node = self.block(NODE, "main.tf", 'resource "aws_instance" "node"')
         self.assertIn("var.ami_id == null ? data.aws_ami.fedora[0].id : var.ami_id", node)
+
+    def test_node_pins_fedora_release_to_45_with_positive_integer_validation(self):
+        release = self.block(NODE, "variables.tf", 'variable "fedora_release"')
+        self.assertRegex(release, r"(?m)^\s*type\s*= number$")
+        self.assertRegex(release, r"(?m)^\s*default\s*= 45$")
+        self.assertIn(
+            "var.fedora_release >= 1 && floor(var.fedora_release) == var.fedora_release",
+            release,
+        )
+
+    def test_node_ami_lookup_filters_and_postconditions_the_fedora_release(self):
+        ami = self.block(NODE, "main.tf", 'data "aws_ami" "fedora"')
+        self.assertRegex(ami, r"(?m)^\s*most_recent\s*= true$")
+        self.assertRegex(ami, r'(?m)^\s*owners\s*= \["125523088429"\]$')
+        self.assertRegex(ami, r"(?m)^\s*name_regex\s*= local\.fedora_ami_name_regex$")
+        self.assertIn('values = ["Fedora-Cloud-Base-AmazonEC2.*-${var.fedora_release}-*"]', ami)
+        self.assertIn("values = [var.architecture]", ami)
+
+        postcondition = ami.split("postcondition {\n", 1)[1].split("\n    }", 1)[0]
+        self.assertRegex(
+            postcondition,
+            r"(?m)^\s*condition\s*= can\(regex\(local\.fedora_ami_name_regex, self\.name\)\)$",
+        )
+        self.assertIn("${var.fedora_release}", postcondition)
+        self.assertIn("${self.name}", postcondition)
+
+    def test_node_ami_regex_matches_only_the_pinned_fedora_release(self):
+        locals_block = self.block(NODE, "main.tf", "locals")
+        match = re.search(r'(?m)^\s*fedora_ami_name_regex\s*= "([^"]+)"$', locals_block)
+        self.assertIsNotNone(match)
+        hcl_pattern = match.group(1).replace("\\\\", "\\")
+
+        pattern_45 = re.compile(hcl_pattern.replace("${var.fedora_release}", "45"))
+        matched_45 = [name for name in OBSERVED_FEDORA_AMI_NAMES if pattern_45.match(name)]
+        self.assertEqual(matched_45, ["Fedora-Cloud-Base-AmazonEC2.x86_64-45-20261221.0"])
+        self.assertIsNone(
+            pattern_45.match("Fedora-Cloud-Base-AmazonEC2.x86_64-45_Beta-20261221.0")
+        )
+        self.assertIsNotNone(
+            pattern_45.match("Fedora-Cloud-Base-AmazonEC2.aarch64-45-20261221.0")
+        )
+
+        pattern_44 = re.compile(hcl_pattern.replace("${var.fedora_release}", "44"))
+        matched_44 = [name for name in OBSERVED_FEDORA_AMI_NAMES if pattern_44.match(name)]
+        self.assertEqual(matched_44, ["Fedora-Cloud-Base-AmazonEC2.x86_64-44-20261221.0"])
+
+    def test_cloud_init_installs_python3_libdnf5(self):
+        template = (NODE / "templates/cloud-init.yaml.tftpl").read_text()
+        rendered = (
+            template
+            .replace("${jsonencode(exec_user)}", json.dumps("agent"))
+            .replace("${jsonencode(root_ssh_public_keys)}", json.dumps(["ssh-ed25519 AAAA root"]))
+            .replace("${jsonencode(exec_ssh_public_keys)}", json.dumps(["ssh-ed25519 BBBB agent"]))
+            .replace("${exec_user}", "agent")
+        )
+        parsed = yaml.safe_load(rendered)
+        self.assertIn("python3-libdnf5", parsed["packages"])
 
     def test_node_passes_split_ssh_keys_to_cloud_init(self):
         node = self.block(NODE, "main.tf", 'resource "aws_instance" "node"')
@@ -177,3 +270,33 @@ class AwsTofuTests(unittest.TestCase):
             "[chmod, '0600', /root/.ssh/authorized_keys, /home/${exec_user}/.ssh/authorized_keys]",
             config,
         )
+
+
+@unittest.skipUnless(KEEL_TOFU, "tofu not available in KEEL_TOOLS")
+class AwsNodeTofuTestSuite(unittest.TestCase):
+    """Run aws-node's .tftest.hcl suite in a temporary copy of the module."""
+
+    def test_aws_node_tofu_tests_pass(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            module_copy = Path(tmp) / "aws-node"
+            shutil.copytree(
+                NODE,
+                module_copy,
+                ignore=shutil.ignore_patterns(".terraform", ".terraform.lock.hcl"),
+            )
+
+            init = subprocess.run(
+                [str(KEEL_TOFU), "init", "-backend=false", "-input=false", "-no-color"],
+                cwd=module_copy,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(init.returncode, 0, msg=init.stdout + init.stderr)
+
+            test = subprocess.run(
+                [str(KEEL_TOFU), "test", "-no-color"],
+                cwd=module_copy,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(test.returncode, 0, msg=test.stdout + test.stderr)

@@ -3,6 +3,9 @@ ssh_pwauth: false
 disable_root: false
 allow_public_ssh_keys: false
 
+packages:
+  - python3-libdnf5
+
 users:
   - name: root
     lock_passwd: true

@@ -3,10 +3,14 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    # Fedora 45 ships Python 3.15, which requires ansible-core >= 2.22. Keep
+    # Ansible on its own input so bumping it does not move the other pinned
+    # tools; fold it back into nixpkgs once that pin carries ansible-core >= 2.22.
+    nixpkgs-ansible.url = "github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575";
   };
 
   outputs =
-    { nixpkgs, ... }:
+    { nixpkgs, nixpkgs-ansible, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -23,6 +27,8 @@
           config.allowUnfreePredicate =
             pkg: builtins.elem (nixpkgs.lib.getName pkg) [ "bws" "claude-code" ];
         };
+
+      ansiblePkgsFor = system: import nixpkgs-ansible { inherit system; };
 
       # Use upstream's patched release until nixpkgs ships the fix for CVE-2026-145650.
       capstanPnpm =
@@ -84,7 +90,7 @@
       # community.general collections, so keel configure needs no
       # ansible-galaxy network installs.
       keelTools =
-        pkgs:
+        pkgs: ansiblePkgs:
         pkgs.buildEnv {
           name = "keel-tools";
           paths = [
@@ -94,7 +100,7 @@
             pkgs.age
             pkgs.age-plugin-yubikey
             pkgs.bws
-            pkgs.ansible
+            ansiblePkgs.ansible
             (pkgs.python3.withPackages (python: [ python.pyyaml ]))
           ]
           # keel view's VNC viewer; the workstation that watches nodes is Linux.
@@ -121,7 +127,7 @@
     {
       packages = forEachSystem (pkgs: {
         capstan-tools = capstanTools pkgs;
-        keel-tools = keelTools pkgs;
+        keel-tools = keelTools pkgs (ansiblePkgsFor pkgs.stdenv.hostPlatform.system);
         keel-node-tools = keelNodeTools pkgs;
         keel-kache = pkgs.kache;
         keel-claude-code = pkgs.claude-code;

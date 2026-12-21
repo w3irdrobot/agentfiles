@@ -149,6 +149,27 @@ class BtrfsRoleTest(unittest.TestCase):
 
 
 class BaseRoleTest(unittest.TestCase):
+    def test_libdnf5_guard_runs_first_in_base_role(self):
+        tasks = load_yaml("roles/base/tasks/main.yaml")
+        probe, install, fail = tasks[:3]
+
+        self.assertEqual(
+            probe["ansible.builtin.command"],
+            {"argv": ["rpm", "-q", "python3-libdnf5"]},
+        )
+        self.assertIs(probe["check_mode"], False)
+        self.assertIs(probe["changed_when"], False)
+        self.assertIs(probe["failed_when"], False)
+
+        self.assertEqual(
+            install["ansible.builtin.dnf"],
+            {"name": "python3-libdnf5", "state": "present"},
+        )
+        self.assertEqual(
+            fail["ansible.builtin.fail"],
+            {"msg": "python3-libdnf5 is missing; run keel configure once without --check"},
+        )
+
     def test_handlers_flush_at_the_end_of_the_base_role(self):
         # The relabel of the Btrfs mount points must run before the nix,
         # runtime, and agent roles write into them, so base cannot leave its
@@ -165,6 +186,84 @@ class BaseRoleTest(unittest.TestCase):
         self.assertEqual(
             keys_import["name"], "Sync the login keys from the fleet's keys/ directories"
         )
+
+
+@unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
+                     "ansible-playbook not available via KEEL_TOOLS or PATH")
+class BaseLibdnf5GuardTest(unittest.TestCase):
+    """The base role's python3-libdnf5 guard handles check mode and real runs.
+
+    Runs the first three tasks from roles/base/tasks/main.yaml against a stub
+    rpm binary, replacing only the dnf module call with a marker task so the
+    real conditions decide whether it runs or skips.
+    """
+
+    def run_guard(self, rpm_exit_code, check_mode=False):
+        probe, install, fail = load_yaml("roles/base/tasks/main.yaml")[:3]
+        with tempfile.TemporaryDirectory() as tmp:
+            scratch = Path(tmp)
+            stub_bin = scratch / "bin"
+            stub_bin.mkdir()
+            write_executable(
+                stub_bin / "rpm",
+                f"#!/bin/sh\nexit {rpm_exit_code}\n",
+            )
+            marker = scratch / "dnf-installed"
+            install_stub = {
+                "name": install["name"],
+                "ansible.builtin.shell": f'touch "{marker}"',
+                "when": install["when"],
+            }
+            play = [{
+                "hosts": "localhost",
+                "connection": "local",
+                "gather_facts": False,
+                "tasks": [probe, install_stub, fail],
+            }]
+            playbook = scratch / "libdnf5-guard.yaml"
+            playbook.write_text(yaml.safe_dump(play))
+            command = [str(REAL_ANSIBLE_PLAYBOOK), "-i", "localhost,", "-c", "local"]
+            if check_mode:
+                command.append("--check")
+            command.append(str(playbook))
+            env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"))
+            env["PATH"] = f"{stub_bin}{os.pathsep}{env['PATH']}"
+            result = subprocess.run(
+                command, cwd=ROOT, env=env, capture_output=True, text=True
+            )
+            installed = marker.exists()
+        return result, installed
+
+    def test_check_mode_stops_when_python3_libdnf5_is_missing(self):
+        result, installed = self.run_guard(rpm_exit_code=1, check_mode=True)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(
+            "python3-libdnf5 is missing; run keel configure once without --check",
+            result.stdout + result.stderr,
+        )
+        self.assertIn("changed=0", result.stdout)
+        self.assertFalse(installed)
+
+    def test_check_mode_passes_when_python3_libdnf5_is_installed(self):
+        result, installed = self.run_guard(rpm_exit_code=0, check_mode=True)
+
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("changed=0", result.stdout)
+        self.assertFalse(installed)
+
+    def test_real_run_installs_when_python3_libdnf5_is_missing(self):
+        result, installed = self.run_guard(rpm_exit_code=1, check_mode=False)
+
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertTrue(installed)
+
+    def test_real_run_skips_install_when_python3_libdnf5_is_installed(self):
+        result, installed = self.run_guard(rpm_exit_code=0, check_mode=False)
+
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("changed=0", result.stdout)
+        self.assertFalse(installed)
 
 
 @unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,

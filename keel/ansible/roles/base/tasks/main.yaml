@@ -1,4 +1,31 @@
 ---
+# Ansible's dnf module needs python3-libdnf5 for check mode and only installs
+# it itself on normal runs. Cloud-init installs it on new nodes; probe here so
+# older nodes install it on real runs and stop cleanly on dry runs.
+- name: Check whether python3-libdnf5 is installed
+  ansible.builtin.command:
+    argv: [rpm, -q, python3-libdnf5]
+  register: keel_libdnf5_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# Normally reports ok because the dnf module bootstraps the package itself; kept as an explicit guarantee.
+- name: Install python3-libdnf5
+  ansible.builtin.dnf:
+    name: python3-libdnf5
+    state: present
+  when:
+    - keel_libdnf5_probe.rc != 0
+    - not ansible_check_mode
+
+- name: Require python3-libdnf5 before running in check mode
+  ansible.builtin.fail:
+    msg: "python3-libdnf5 is missing; run keel configure once without --check"
+  when:
+    - keel_libdnf5_probe.rc != 0
+    - ansible_check_mode
+
 - name: Set the system hostname
   ansible.builtin.hostname:
     name: "{{ keel_node_name }}"

@@ -29,7 +29,9 @@ nix build .#keel-tools --out-link ~/.local/state/keel/tools
 `keel-tools` pins `tofu`, `jq`, `age`, `age-plugin-yubikey`, `bws`, `ansible`,
 and `python3` (with `pyyaml`). Keel runs them from `$KEEL_TOOLS/bin` (default
 `~/.local/state/keel/tools`), and `keel version` prints all seven. On Linux
-it also carries TigerVNC's `vncviewer` for `keel view`. Nixpkgs
+it also carries TigerVNC's `vncviewer` for `keel view`. `ansible` comes from
+its own `nixpkgs-ansible` flake input so bumping it for a newer Fedora's Python
+does not move the other pinned tools (D-102). Nixpkgs
 marks `bws` and `claude-code` as unfree; `flake.nix` allows only those two in
 `allowUnfreePredicate` (D-054).
 
@@ -181,7 +183,9 @@ checkout.
 
 `site.yaml` runs fourteen roles in order (each tagged with its role name):
 
-- **`base`:** Sets the hostname, formats a blank data volume as Btrfs labeled
+- **`base`:** Ensures `python3-libdnf5` is present (installed on new nodes by
+  cloud-init, installed on real runs, and required before a `--check` dry run),
+  sets the hostname, formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
   `data_device_name` only when `data_volume_id` is empty, and refusing the root
   disk, partitioned disks, or non-Btrfs filesystems), mounts `/srv/agent-data`,
@@ -451,7 +455,10 @@ restart. `--upgrade` accepts only `maple` for now.
 
 Everything else upgrades through its pins: Claude Code and Codex by
 bumping `flake.lock` in agentfiles (the `keel-claude-code` and
-`keel-codex` inputs), Paseo by bumping the npm pin (below), agy and Anytype by
+`keel-codex` inputs), Ansible by updating the `nixpkgs-ansible` input in
+`flake.nix` and running `nix flake update nixpkgs-ansible` (then checking fact
+gathering on the default Fedora release and rebuilding `keel-tools`), Paseo by
+bumping the npm pin (below), agy and Anytype by
 bumping their pinned versions and digests in the role defaults. After a pin
 bump, run `keel configure` for every node, one node, or several with
 `-- --limit`, and the roles rebuild and relink (D-081). A Paseo pin bump
@@ -630,6 +637,15 @@ plaintext state.
   pins a different commit. That commit must already be on a
   remote-tracking branch so OpenTofu can fetch it. Each module line carries its
   own `?ref=`, so `aws-network` and `aws-node` can move independently.
+- **`aws-node` image selection (`fedora_release` and `ami_id`):** `aws-node`
+  accepts `fedora_release` (number, default `45`) and matches only stable
+  `Fedora-Cloud-Base-AmazonEC2.<arch>-<release>-<date>.<n>` images, failing the
+  plan on any other name (such as ELN, Rawhide, or Beta). The release is pinned
+  because Fedora must run on a Python version Keel's pinned `ansible-core`
+  supports; `ami_id` still overrides the lookup when set. Existing fleets pick
+  up the pinned lookup and cloud-init `python3-libdnf5` install by moving their
+  `aws-node` `?ref=` (existing instances ignore AMI and user-data changes per
+  D-065; new nodes get them).
 - **State and gitignore:** Commit the `.tf` files, `terraform.tfvars`, optional
   `keel.yaml`, `keys/`, `.gitignore`, `.terraform.lock.hcl`, and encrypted
   `terraform.tfstate` to your private fleet repository. When scaffolding a fleet,
