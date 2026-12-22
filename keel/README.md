@@ -478,9 +478,9 @@ running. On a busy node it prints
 Paseo 0.22.3 is installed but not switched: 2 agents are running on personal-1. Rerun `keel configure` when no agents are running to switch.
 ```
 
-and the rerun only switches. A `keel-node` bump through `flake.lock` follows
-the same rule for the restart; when busy, restart `paseo.service` yourself
-once the agents are done.
+and the rerun only switches. A `keel-node` bump through `flake.lock` and a
+lockfile refresh without a version change follow the same rule for the
+restart; when busy, restart `paseo.service` yourself once the agents are done.
 
 #### Upgrading Paseo
 

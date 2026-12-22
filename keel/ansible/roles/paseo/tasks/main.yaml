@@ -235,8 +235,10 @@
           when: ansible_check_mode
 
         # Running agents call paseo through the launcher, and a restart kills
-        # their sessions, so a new version only goes live on an idle node
-        # (D-106). In a real run this reports changed while a switch is
+        # their sessions, so new code only goes live on an idle node (D-106).
+        # That covers a launcher switch, a keel-node change, and a same-version
+        # lockfile refresh, which reinstalls in place without touching the
+        # launcher text. In a real run this reports changed while a switch is
         # pending; in --check it is the report.
         - name: Check whether the paseo launcher would change
           ansible.builtin.template:
@@ -252,7 +254,9 @@
         - name: Check whether Paseo is idle
           when:
             - not ansible_check_mode
-            - keel_paseo_launcher_preview is changed or keel_paseo_node_build is changed
+            - keel_paseo_launcher_preview is changed
+              or keel_paseo_node_build is changed
+              or keel_paseo_install is changed
           become: true
           become_user: "{{ keel_exec_user }}"
           environment: "{{ keel_paseo_systemd_env }}"
@@ -382,6 +386,23 @@
             - keel_paseo_launcher_preview is not changed
             - not keel_paseo_idle | default(true) | bool
 
+        # A same-version lockfile refresh replaces versions/<ver> in place, so
+        # the daemon runs the old dependency code until its restart. The
+        # launcher still points there, so unlike a switch there is nothing to
+        # rerun; the operator restarts the service.
+        - name: Report that Paseo needs a restart for its refreshed lockfile
+          ansible.builtin.debug:
+            msg: >-
+              Paseo's pinned lockfile changed, but paseo.service was not restarted:
+              {{ keel_paseo_busy_reason }}.
+              Restart paseo.service when no agents are running.
+          when:
+            - not ansible_check_mode
+            - keel_paseo_install is changed
+            - keel_paseo_node_build is not changed
+            - keel_paseo_launcher_preview is not changed
+            - not keel_paseo_idle | default(true) | bool
+
         - name: Manage the Paseo user service
           become: true
           become_user: "{{ keel_exec_user }}"
@@ -393,9 +414,11 @@
           vars:
             keel_paseo_switched: "{{ keel_paseo_launcher_switch is changed }}"
             keel_paseo_node_restart: "{{ keel_paseo_node_build is changed and keel_paseo_idle | default(false) | bool }}"
+            keel_paseo_install_restart: "{{ keel_paseo_install is changed and keel_paseo_idle | default(false) | bool }}"
             keel_paseo_needs_restart: >-
               {{ keel_paseo_unit is changed or keel_paseo_config is changed
-                 or keel_paseo_switched | bool or keel_paseo_node_restart | bool }}
+                 or keel_paseo_switched | bool or keel_paseo_node_restart | bool
+                 or keel_paseo_install_restart | bool }}
           block:
             - name: Enable paseo.service
               ansible.builtin.systemd_service:

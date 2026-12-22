@@ -313,6 +313,18 @@ def write_pin(directory, version):
     return directory
 
 
+def write_refreshed_pin(directory):
+    """A copy of the committed pin whose lockfile bytes differ, like a
+    lockfile refresh without a version change. The stubbed npm never reads
+    it; only its SHA-256 matters."""
+    directory.mkdir(parents=True)
+    for name in ("package.json", "package-lock.json"):
+        (directory / name).write_text((PIN_DIR / name).read_text())
+    lockfile = json.loads((PIN_DIR / "package-lock.json").read_text())
+    (directory / "package-lock.json").write_text(json.dumps(lockfile, indent=4) + "\n")
+    return directory
+
+
 def lockfile_sha256(pin_dir):
     return hashlib.sha256((pin_dir / "package-lock.json").read_bytes()).hexdigest()
 
@@ -372,6 +384,7 @@ class PaseoRoleTest(unittest.TestCase):
         self.helper.parent.mkdir()
         self.install_helper = scratch / "libexec/keel-paseo-install"
         self.new_pin = write_pin(scratch / "new-pin", NEW_VERSION)
+        self.refreshed_pin = write_refreshed_pin(scratch / "refreshed-pin")
         self.launcher = self.home / ".local/bin/paseo"
         self.versions = self.home / ".local/share/paseo/versions"
         self.unit = self.home / ".config/systemd/user/paseo.service"
@@ -448,6 +461,9 @@ class PaseoRoleTest(unittest.TestCase):
 
     def run_new_pin(self):
         return self.run_role_ok(keel_paseo_pin_source=str(self.new_pin))
+
+    def run_refreshed_pin(self):
+        return self.run_role_ok(keel_paseo_pin_source=str(self.refreshed_pin))
 
     def test_fresh_check_reports_the_listen_address_without_a_user_bus(self):
         result = self.run_role_ok(check_mode=True)
@@ -528,6 +544,13 @@ class PaseoRoleTest(unittest.TestCase):
         self.assertEqual((self.home / ".paseo").stat().st_mode & 0o777, 0o700)
         self.assertTrue((self.home / "service-enabled").exists())
         self.assertTrue((self.home / "service-active").exists())
+        # A fresh install changes the unit, the launcher, and the install
+        # itself; all three reasons must still bring the service up once.
+        # systemd_service maps a restart of an inactive service to a start.
+        service_starts = [call for call in self.systemctl_calls()
+                          if call in ("--user start paseo.service",
+                                      "--user restart paseo.service")]
+        self.assertEqual(service_starts, ["--user start paseo.service"])
 
         settings = self.unit.read_text().splitlines()
         for setting in (
@@ -720,6 +743,41 @@ class PaseoRoleTest(unittest.TestCase):
         self.assertIn(
             "Node.js for Paseo changed, but paseo.service was not restarted: "
             "1 agent is running on localhost. "
+            "Restart paseo.service when no agents are running.",
+            result.stdout,
+        )
+
+    def test_lockfile_refresh_on_an_idle_node_reinstalls_and_restarts(self):
+        self.install_pinned_and_start()
+
+        result = self.run_refreshed_pin()
+
+        changed = changed_tasks(result)
+        self.assertIn("Install Paseo with npm", changed)
+        self.assertNotIn("Install the paseo launcher", changed)
+        self.assertEqual(self.npm_calls(), ["npm ci --ignore-scripts", "npm audit signatures"])
+        self.assertIn("paseo ls -a -g --json", self.log_lines("paseo.log"))
+        self.assertEqual(self.systemctl_calls().count("--user restart paseo.service"), 1)
+        self.assertEqual((self.versions / PINNED_VERSION / MARKER).read_text(),
+                         f"{lockfile_sha256(self.refreshed_pin)}\n")
+        self.assert_launcher_runs(PINNED_VERSION)
+        self.assertNotIn("Paseo's pinned lockfile changed", result.stdout)
+
+    def test_lockfile_refresh_while_agents_run_defers_the_restart(self):
+        self.install_pinned_and_start()
+        self.set_agents("running", "idle", "running")
+
+        result = self.run_refreshed_pin()
+
+        self.assertIn("Install Paseo with npm", changed_tasks(result))
+        self.assertEqual((self.versions / PINNED_VERSION / MARKER).read_text(),
+                         f"{lockfile_sha256(self.refreshed_pin)}\n")
+        self.assertIn("paseo ls -a -g --json", self.log_lines("paseo.log"))
+        self.assertNotIn("--user restart paseo.service", self.systemctl_calls())
+        self.assert_launcher_runs(PINNED_VERSION)
+        self.assertIn(
+            "Paseo's pinned lockfile changed, but paseo.service was not restarted: "
+            "2 agents are running on localhost. "
             "Restart paseo.service when no agents are running.",
             result.stdout,
         )
