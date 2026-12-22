@@ -1,5 +1,5 @@
 ---
-# Paseo from the synced flake, run as a user service listening on the node's
+# Paseo installed with npm from the committed pin, run as a user service listening on the node's
 # Tailscale address. Keel owns daemon.listen, daemon.relay.enabled, and
 # agents.providers; the daemon password stays a manual step (D-076–D-078).
 
@@ -36,47 +36,31 @@
     - name: Build, configure, and run Paseo
       when: keel_paseo_tailscale_ipv4 != '' or ansible_check_mode
       block:
-        - name: Check for the paseo out-link
-          ansible.builtin.stat:
-            path: "{{ keel_paseo_out_link }}"
-          register: keel_paseo_out_link_stat
-
         # The command module skips itself in --check, where nothing may be built.
-        - name: Build paseo
+        - name: Build Node.js for Paseo
           ansible.builtin.command:
             argv:
               - "{{ keel_nix_build_link }}"
               - "{{ keel_nix_flake_dir }}"
-              - keel-paseo
-              - "{{ keel_paseo_out_link }}"
+              - keel-node
+              - "{{ keel_node_out_link }}"
           become: true
           become_user: "{{ keel_exec_user }}"
-          register: keel_paseo_build
-          changed_when: keel_paseo_build.stdout == "CHANGED"
-
-        - name: Ensure ~/.local/bin exists
-          ansible.builtin.file:
-            path: "{{ keel_exec_home }}/.local/bin"
-            state: directory
-            owner: "{{ keel_exec_user }}"
-            group: "{{ keel_exec_user }}"
-            mode: "0755"
-
-        # A fresh node's --check run has no out-link to point at yet.
-        - name: Link ~/.local/bin/paseo
-          ansible.builtin.file:
-            src: "{{ keel_paseo_out_link }}/bin/paseo"
-            dest: "{{ keel_exec_home }}/.local/bin/paseo"
-            state: link
-            owner: "{{ keel_exec_user }}"
-            group: "{{ keel_exec_user }}"
-            follow: false
-          when: keel_paseo_out_link_stat.stat.exists or not ansible_check_mode
+          register: keel_paseo_node_build
+          changed_when: keel_paseo_node_build.stdout == "CHANGED"
 
         - name: Ensure /usr/local/libexec exists
           ansible.builtin.file:
             path: /usr/local/libexec
             state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the keel-paseo-install helper
+          ansible.builtin.copy:
+            src: keel-paseo-install
+            dest: "{{ keel_paseo_install_helper }}"
             owner: root
             group: root
             mode: "0755"
@@ -89,6 +73,77 @@
             group: root
             mode: "0755"
           register: keel_paseo_helper
+
+        # The marker is written last by keel-paseo-install, so a matching one
+        # means this exact lockfile finished installing.
+        - name: Read the pinned Paseo version's install marker
+          ansible.builtin.slurp:
+            src: "{{ keel_paseo_marker }}"
+          register: keel_paseo_marker_file
+          failed_when: false
+
+        - name: Note whether the pinned Paseo version is installed
+          ansible.builtin.set_fact:
+            keel_paseo_installed: "{{ (keel_paseo_marker_file.content | default('') | b64decode | trim) == keel_paseo_lockfile_sha256 }}"
+
+        - name: Report that a real run would install Paseo
+          ansible.builtin.debug:
+            msg: "A real run would install Paseo {{ keel_paseo_version }} with npm."
+          changed_when: true
+          when:
+            - ansible_check_mode
+            - not keel_paseo_installed
+
+        - name: Install the pinned Paseo version
+          when:
+            - not ansible_check_mode
+            - not keel_paseo_installed
+          block:
+            - name: Create the Paseo pin directory
+              ansible.builtin.file:
+                path: "{{ keel_paseo_pin_dir }}"
+                state: directory
+                owner: "{{ keel_exec_user }}"
+                group: "{{ keel_exec_user }}"
+                mode: "0755"
+
+            - name: Copy the Paseo pin to the node
+              ansible.builtin.copy:
+                src: "{{ keel_paseo_pin_source }}/{{ item }}"
+                dest: "{{ keel_paseo_pin_dir }}/{{ item }}"
+                owner: "{{ keel_exec_user }}"
+                group: "{{ keel_exec_user }}"
+                mode: "0644"
+              loop:
+                - package.json
+                - package-lock.json
+
+            - name: Install Paseo with npm
+              ansible.builtin.command:
+                argv:
+                  - "{{ keel_paseo_install_helper }}"
+                  - --pin-dir
+                  - "{{ keel_paseo_pin_dir }}"
+                  - --versions-dir
+                  - "{{ keel_paseo_versions_dir }}"
+                  - --node-bin
+                  - "{{ keel_node_out_link }}/bin"
+                  - --version
+                  - "{{ keel_paseo_version }}"
+                  - --lockfile-sha256
+                  - "{{ keel_paseo_lockfile_sha256 }}"
+              become: true
+              become_user: "{{ keel_exec_user }}"
+              register: keel_paseo_install
+              changed_when: keel_paseo_install.stdout == "CHANGED"
+
+        - name: Ensure ~/.local/bin exists
+          ansible.builtin.file:
+            path: "{{ keel_exec_home }}/.local/bin"
+            state: directory
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0755"
 
         - name: Create ~/.paseo
           ansible.builtin.file:
@@ -179,6 +234,154 @@
           register: keel_paseo_user_bus
           when: ansible_check_mode
 
+        # Running agents call paseo through the launcher, and a restart kills
+        # their sessions, so a new version only goes live on an idle node
+        # (D-106). In a real run this reports changed while a switch is
+        # pending; in --check it is the report.
+        - name: Check whether the paseo launcher would change
+          ansible.builtin.template:
+            src: paseo-launcher.j2
+            dest: "{{ keel_paseo_launcher }}"
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0755"
+            follow: false
+          check_mode: true
+          register: keel_paseo_launcher_preview
+
+        - name: Check whether Paseo is idle
+          when:
+            - not ansible_check_mode
+            - keel_paseo_launcher_preview is changed or keel_paseo_node_build is changed
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          environment: "{{ keel_paseo_systemd_env }}"
+          block:
+            - name: Read paseo.service's state
+              ansible.builtin.systemd_service:
+                name: paseo.service
+                scope: user
+              register: keel_paseo_service_state
+
+            - name: List Paseo's agents
+              ansible.builtin.command:
+                argv: ["{{ keel_paseo_launcher }}", ls, -a, -g, --json]
+              changed_when: false
+              failed_when: false
+              register: keel_paseo_agents
+              when: keel_paseo_service_state.status.ActiveState == "active"
+
+            # Counted on the node because Jinja's from_json can't fail softly:
+            # output that isn't a JSON list exits non-zero instead.
+            - name: Count Paseo's running agents
+              ansible.builtin.command:
+                argv:
+                  - python3
+                  - -I
+                  - -c
+                  - |
+                    import json, sys
+                    agents = json.load(sys.stdin)
+                    if not isinstance(agents, list):
+                        sys.exit("not a list of agents")
+                    print(sum(1 for agent in agents
+                              if isinstance(agent, dict) and agent.get("status") == "running"))
+                stdin: "{{ keel_paseo_agents.stdout }}"
+              changed_when: false
+              failed_when: false
+              register: keel_paseo_running_count
+              when:
+                - keel_paseo_agents is not skipped
+                - keel_paseo_agents.rc == 0
+
+            # A listing that fails or can't be read on an active service
+            # counts as busy.
+            - name: Decide whether Paseo is idle
+              vars:
+                service_active: "{{ keel_paseo_service_state.status.ActiveState == 'active' }}"
+                listed: "{{ service_active | bool and keel_paseo_agents.rc == 0 }}"
+                counted: "{{ listed | bool and keel_paseo_running_count.rc == 0 }}"
+                running: "{{ keel_paseo_running_count.stdout | int if counted | bool else 0 }}"
+                running_text: "{{ running }} {{ 'agent is' if running | int == 1 else 'agents are' }} running"
+                listing_error: "{{ keel_paseo_agents.stderr | default('') | trim }}"
+              ansible.builtin.set_fact:
+                keel_paseo_idle: "{{ not service_active | bool or (counted | bool and running | int == 0) }}"
+                keel_paseo_busy_reason: >-
+                  {% if counted | bool %}{{ running_text }}{% elif listed | bool %}could not parse `paseo ls` output{% else %}`paseo ls` failed ({{ listing_error }}){% endif %}
+                  on {{ inventory_hostname }}
+
+        - name: Switch the paseo launcher
+          when:
+            - not ansible_check_mode
+            - keel_paseo_launcher_preview is changed
+            - keel_paseo_idle | default(false) | bool
+          block:
+            # Read before the switch so pruning keeps the version it replaces.
+            - name: Read the current paseo launcher
+              ansible.builtin.slurp:
+                src: "{{ keel_paseo_launcher }}"
+              register: keel_paseo_old_launcher
+              failed_when: false
+
+            - name: Install the paseo launcher
+              ansible.builtin.template:
+                src: paseo-launcher.j2
+                dest: "{{ keel_paseo_launcher }}"
+                owner: "{{ keel_exec_user }}"
+                group: "{{ keel_exec_user }}"
+                mode: "0755"
+                # A leftover symlink is replaced, not written through.
+                follow: false
+              register: keel_paseo_launcher_switch
+
+            - name: Find installed Paseo versions
+              ansible.builtin.find:
+                paths: "{{ keel_paseo_versions_dir }}"
+                patterns: .keel-installed
+                hidden: true
+                recurse: true
+                depth: 2
+              register: keel_paseo_installed_markers
+
+            # Keeps the new version and the one the running daemon may still
+            # use until its restart. Directories without Keel's marker aren't
+            # Keel's, so they stay.
+            - name: Remove older Paseo versions
+              vars:
+                previous_version: >-
+                  {{ keel_paseo_old_launcher.content | default('') | b64decode
+                     | regex_findall('/versions/([^/]+)/node_modules/') | first | default('') }}
+                kept_dirs:
+                  - "{{ keel_paseo_versions_dir }}/{{ keel_paseo_version }}"
+                  - "{{ keel_paseo_versions_dir }}/{{ previous_version }}"
+              ansible.builtin.file:
+                path: "{{ item }}"
+                state: absent
+              loop: "{{ keel_paseo_installed_markers.files | map(attribute='path') | map('dirname') | reject('in', kept_dirs) | list }}"
+
+        - name: Report that Paseo is installed but not switched
+          ansible.builtin.debug:
+            msg: >-
+              Paseo {{ keel_paseo_version }} is installed but not switched:
+              {{ keel_paseo_busy_reason }}.
+              Rerun `keel configure` when no agents are running to switch.
+          when:
+            - not ansible_check_mode
+            - keel_paseo_launcher_preview is changed
+            - not keel_paseo_idle | default(true) | bool
+
+        - name: Report that Paseo needs a restart for its new Node.js
+          ansible.builtin.debug:
+            msg: >-
+              Node.js for Paseo changed, but paseo.service was not restarted:
+              {{ keel_paseo_busy_reason }}.
+              Restart paseo.service when no agents are running.
+          when:
+            - not ansible_check_mode
+            - keel_paseo_node_build is changed
+            - keel_paseo_launcher_preview is not changed
+            - not keel_paseo_idle | default(true) | bool
+
         - name: Manage the Paseo user service
           become: true
           become_user: "{{ keel_exec_user }}"
@@ -188,7 +391,11 @@
                  and (keel_paseo_unit is changed
                       or not keel_paseo_user_bus.stat.exists))
           vars:
-            keel_paseo_needs_restart: "{{ keel_paseo_unit is changed or keel_paseo_config is changed }}"
+            keel_paseo_switched: "{{ keel_paseo_launcher_switch is changed }}"
+            keel_paseo_node_restart: "{{ keel_paseo_node_build is changed and keel_paseo_idle | default(false) | bool }}"
+            keel_paseo_needs_restart: >-
+              {{ keel_paseo_unit is changed or keel_paseo_config is changed
+                 or keel_paseo_switched | bool or keel_paseo_node_restart | bool }}
           block:
             - name: Enable paseo.service
               ansible.builtin.systemd_service:

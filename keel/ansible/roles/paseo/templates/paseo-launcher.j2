@@ -1,0 +1,9 @@
+#!/bin/bash
+# Managed by keel: runs the Paseo version `keel configure` last switched to,
+# under Keel's Node.js. The daemon inherits this PATH, so whatever it starts
+# with `node` gets the same Node.
+set -euo pipefail
+export PATH="{{ keel_node_out_link }}/bin:${PATH}"
+# Upstream's bin/paseo sets the same flag in its shebang.
+exec "{{ keel_node_out_link }}/bin/node" --disable-warning=DEP0040 \
+	"{{ keel_paseo_versions_dir }}/{{ keel_paseo_version }}/node_modules/@getpaseo/cli/bin/paseo" "$@"
