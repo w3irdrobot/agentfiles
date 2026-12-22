@@ -43,6 +43,7 @@ module "node_1" {
   security_group_id    = module.network.security_group_id
   instance_type        = var.instance_type
   kache_bucket_arn     = module.kache_bucket.bucket_arn
+  enable_kache_profile = true
   root_ssh_public_keys = local.root_ssh_public_keys
   exec_ssh_public_keys = local.exec_ssh_public_keys
 }

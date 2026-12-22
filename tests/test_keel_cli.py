@@ -1835,12 +1835,15 @@ class FleetTemplateTests(unittest.TestCase):
         )
         self.assertEqual(main.count("?ref=@KEEL_REF@"), 3)
 
-    def test_node_1_receives_the_kache_bucket_arn(self):
+    def test_node_1_gets_the_bucket_and_a_plan_time_profile_switch(self):
         main = (TEMPLATE_FLEET / "main.tf").read_text()
 
         self.assertRegex(
             main, r"(?m)^\s*kache_bucket_arn\s+= module\.kache_bucket\.bucket_arn$"
         )
+        # The bucket ARN is unknown on a fresh fleet's first plan, so the
+        # profile count needs a value known at plan time.
+        self.assertRegex(main, r"(?m)^\s*enable_kache_profile\s+= true$")
 
     def test_kache_bucket_output_exports_coordinates(self):
         outputs = (TEMPLATE_FLEET / "outputs.tf").read_text()

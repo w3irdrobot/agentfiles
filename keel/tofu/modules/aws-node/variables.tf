@@ -103,3 +103,9 @@ variable "kache_bucket_arn" {
   type        = string
   default     = null
 }
+
+variable "enable_kache_profile" {
+  description = "Plan-time switch for the Kache IAM role, policy, and instance profile. When non-null it decides whether they exist; when null they follow kache_bucket_arn. Set true so a fleet whose bucket ARN is unknown on the first plan still gets its profile."
+  type        = bool
+  default     = null
+}

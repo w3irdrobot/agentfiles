@@ -1,8 +1,8 @@
 """Check Keel's AWS module contracts.
 
 The HCL contract tests run offline without OpenTofu. The OpenTofu test
-suites under aws-node/tests/ and aws-kache-bucket/tests/ run when
-KEEL_TOOLS provides tofu.
+suites under aws-node/tests/ and aws-kache-bucket/tests/, plus an offline
+plan of the aws-fleet template, run when KEEL_TOOLS provides tofu.
 """
 
 import json
@@ -18,6 +18,8 @@ import yaml
 
 
 MODULES = Path(__file__).resolve().parents[1] / "keel/tofu/modules"
+TEMPLATE_FLEET = Path(__file__).resolve().parents[1] / "keel/templates/aws-fleet"
+FIXTURES = Path(__file__).resolve().parent / "fixtures"
 NETWORK = MODULES / "aws-network"
 NODE = MODULES / "aws-node"
 KACHE_BUCKET = MODULES / "aws-kache-bucket"
@@ -92,12 +94,28 @@ class AwsTofuTests(unittest.TestCase):
         self.assertRegex(data, r"\bencrypted\s*= true")
         self.assertRegex(data, r'\btype\s*= "gp3"')
 
-    def test_kache_identity_is_disabled_by_default(self):
+    def test_kache_profile_count_is_known_at_plan_time(self):
         bucket = self.block(NODE, "variables.tf", 'variable "kache_bucket_arn"')
         self.assertRegex(bucket, r"(?m)^\s*default\s*= null$")
 
+        switch = self.block(NODE, "variables.tf", 'variable "enable_kache_profile"')
+        self.assertRegex(switch, r"(?m)^\s*type\s*= bool$")
+        self.assertRegex(switch, r"(?m)^\s*default\s*= null$")
+
+        # A set switch must decide the count on its own, so an unknown bucket
+        # ARN on a fresh fleet's first plan cannot make the count unknown.
         locals_block = self.block(NODE, "main.tf", "locals")
-        self.assertRegex(locals_block, r"manage_kache_profile\s*= var.kache_bucket_arn != null")
+        self.assertIn(
+            "manage_kache_profile = var.enable_kache_profile != null"
+            " ? var.enable_kache_profile : var.kache_bucket_arn != null",
+            locals_block,
+        )
+
+        role = self.block(NODE, "main.tf", 'resource "aws_iam_role" "kache"')
+        precondition = role.split("precondition {\n", 1)[1].split("\n    }", 1)[0]
+        self.assertRegex(
+            precondition, r"(?m)^\s*condition\s*= var\.kache_bucket_arn != null$"
+        )
 
     def test_kache_identity_resources_follow_the_bucket(self):
         for resource_type in ("aws_iam_role", "aws_iam_role_policy", "aws_iam_instance_profile"):
@@ -368,9 +386,26 @@ class AwsTofuTests(unittest.TestCase):
 
 @unittest.skipUnless(KEEL_TOFU, "tofu not available in KEEL_TOOLS")
 class AwsTofuTestSuites(unittest.TestCase):
-    """Run each module's .tftest.hcl suite in a temporary copy of the module."""
+    """Run the .tftest.hcl suites offline against tofu from KEEL_TOOLS."""
 
-    def run_tofu_suite(self, module):
+    def run_tofu(self, directory):
+        init = subprocess.run(
+            [str(KEEL_TOFU), "init", "-backend=false", "-input=false", "-no-color"],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(init.returncode, 0, msg=init.stdout + init.stderr)
+
+        test = subprocess.run(
+            [str(KEEL_TOFU), "test", "-no-color"],
+            cwd=directory,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(test.returncode, 0, msg=test.stdout + test.stderr)
+
+    def run_module_suite(self, module):
         with tempfile.TemporaryDirectory() as tmp:
             module_copy = Path(tmp) / module.name
             shutil.copytree(
@@ -378,25 +413,62 @@ class AwsTofuTestSuites(unittest.TestCase):
                 module_copy,
                 ignore=shutil.ignore_patterns(".terraform", ".terraform.lock.hcl"),
             )
-
-            init = subprocess.run(
-                [str(KEEL_TOFU), "init", "-backend=false", "-input=false", "-no-color"],
-                cwd=module_copy,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(init.returncode, 0, msg=init.stdout + init.stderr)
-
-            test = subprocess.run(
-                [str(KEEL_TOFU), "test", "-no-color"],
-                cwd=module_copy,
-                capture_output=True,
-                text=True,
-            )
-            self.assertEqual(test.returncode, 0, msg=test.stdout + test.stderr)
+            self.run_tofu(module_copy)
 
     def test_aws_node_tofu_tests_pass(self):
-        self.run_tofu_suite(NODE)
+        self.run_module_suite(NODE)
 
     def test_aws_kache_bucket_tofu_tests_pass(self):
-        self.run_tofu_suite(KACHE_BUCKET)
+        self.run_module_suite(KACHE_BUCKET)
+
+    def test_fleet_template_plans_with_an_unknown_bucket_arn(self):
+        """A fleet scaffolded today plans in one pass: the bucket ARN is
+        unknown on the first plan, and the profile count must not be."""
+        with tempfile.TemporaryDirectory() as tmp:
+            fleet = self.offline_fleet(Path(tmp) / "fleet")
+            self.run_tofu(fleet)
+
+    def offline_fleet(self, target):
+        """Copy the fleet template rewired for an offline plan: module
+        sources point at this checkout, and the aws provider gets mock
+        credentials with skip_* flags so planning touches no AWS API."""
+        target.mkdir()
+        for name in ("main.tf", "variables.tf", "versions.tf", "outputs.tf"):
+            shutil.copy(TEMPLATE_FLEET / name, target / name)
+
+        main = (target / "main.tf").read_text()
+        for module in ("aws-network", "aws-kache-bucket", "aws-node"):
+            git_source = (
+                'source = "git::https://github.com/w3irdrobot/agentfiles.git'
+                f'//keel/tofu/modules/{module}?ref=@KEEL_REF@"'
+            )
+            self.assertIn(git_source, main)
+            main = main.replace(git_source, f'source = "{MODULES / module}"')
+        provider = 'provider "aws" {\n'
+        self.assertIn(provider, main)
+        main = main.replace(
+            provider,
+            provider
+            + '  access_key                  = "mock"\n'
+            '  secret_key                  = "mock"\n'
+            '  skip_credentials_validation = true\n'
+            '  skip_requesting_account_id  = true\n'
+            '  skip_metadata_api_check     = true\n',
+            1,
+        )
+        (target / "main.tf").write_text(main)
+
+        # The template reads its SSH keys from keys/<user>/*.pub.
+        for user in ("root", "agent"):
+            keys = target / "keys" / user
+            keys.mkdir(parents=True)
+            (keys / "alex.pub").write_text(
+                "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEviS/fXQC+TwTTpTsj6Zc4e"
+                "/CRAz5WlDCD/V9Dsn6Vm test@example\n"
+            )
+
+        tests = target / "tests"
+        tests.mkdir()
+        fixture = FIXTURES / "aws_fleet_plan.tftest.hcl"
+        shutil.copy(fixture, tests / fixture.name)
+        return target
