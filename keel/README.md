@@ -200,10 +200,8 @@ checkout.
   `/etc/nix/nix.conf` (flakes, sandbox, untrusted execution user, build/GC
   limits), adds `~/.local/bin` and `NIX_REMOTE=daemon` via
   `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs the flake
-  (`flake.nix`, `flake.lock`, and the tracked files of the
-  `nix/keel-paseo/` package it builds, removing anything else in the synced
-  package directory) into `~/.local/state/keel/flake/`, and installs
-  `/usr/local/libexec/keel-nix-build-link`.
+  (`flake.nix` and `flake.lock`) into `~/.local/state/keel/flake/`, and
+  installs `/usr/local/libexec/keel-nix-build-link`.
 - **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
   `jq`, and `minisign`) into `~/.local/state/keel/node-tools` and links all
   but `minisign` into `~/.local/bin` (the `maple` role calls `minisign` from

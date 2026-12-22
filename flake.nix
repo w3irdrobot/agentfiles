@@ -132,7 +132,6 @@
         keel-kache = pkgs.kache;
         keel-claude-code = pkgs.claude-code;
         keel-codex = pkgs.codex;
-        keel-paseo = pkgs.callPackage ./nix/keel-paseo { };
         # Node.js and npm for the Paseo install the paseo role runs with npm.
         keel-node = pkgs.nodejs_22;
         default = capstanTools pkgs;
