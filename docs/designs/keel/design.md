@@ -222,7 +222,7 @@ Steps 2 and 3 shared a post-merge trial under D-034.
    sync from `keys/`, a prompted `keel.yaml`, and `.yaml` file names
    (D-064–D-071). Live trial passed 2026-12-16.
    **Step 5b — `keel-daemons` (built, pending its post-merge live trial):**
-   `paseo` (via the pinned `@getpaseo/cli` npm release, D-085), `maple-agent`,
+   `paseo` (via the pinned `@getpaseo/cli` npm release, D-104), `maple-agent`,
    opt-in Anytype, and `capstan_backends` in `keel.yaml` writing Capstan's
    `backends.yaml` (D-053, D-072–D-081).
    **`keel-extras` (next):** opt-in Virtual Desktop/CUA; pre-cloning
@@ -443,9 +443,7 @@ the core coding node using defaults and per-node overrides from optional
 - **`nix`:** Installs Fedora's `nix` and `nix-daemon`, renders `/etc/nix/nix.conf`
   (flakes, sandbox, `exec_user` allowed but untrusted, job/core/GC limits),
   installs `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs
-  `flake.nix` + `flake.lock` and the tracked files of the `nix/keel-paseo/`
-  package the flake builds (nothing else, so a local `pnpm install` never
-  ships) to `~/.local/state/keel/flake/`, and installs
+  `flake.nix` + `flake.lock` to `~/.local/state/keel/flake/`, and installs
   `/usr/local/libexec/keel-nix-build-link` for idempotent per-role out-links.
 - **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
   `jq`) into `~/.local/state/keel/node-tools` and links them into `~/.local/bin`;

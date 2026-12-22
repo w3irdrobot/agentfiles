@@ -62,6 +62,9 @@ the `~/.local/bin/agy` launcher. Keep `AGY_CLI_DISABLE_AUTO_UPDATE=true`.
 npm package `@getpaseo/cli`, with no self-update command. Upstream docs only
 show `npm install -g`, which replaces the install in place, so don't use that.
 
+Keel nodes get Paseo through `keel configure`: bump the pin in agentfiles
+(`keel/README.md`, "Upgrading Paseo") instead of the manual steps below.
+
 - Latest: `curl -fsS https://registry.npmjs.org/@getpaseo/cli/latest | jq -r .version`.
 - Install with the host's bundled Node/npm into a new prefix
   `~/.local/share/paseo/versions/<ver>`, using `--ignore-scripts`. Then run

@@ -215,10 +215,8 @@ checkout.
   `/etc/nix/nix.conf` (flakes, sandbox, untrusted execution user, build/GC
   limits), adds `~/.local/bin` and `NIX_REMOTE=daemon` via
   `/etc/profile.d/keel-env.sh` and `~/.bashrc.d/keel-env.sh`, syncs the flake
-  (`flake.nix`, `flake.lock`, and the tracked files of the
-  `nix/keel-paseo/` package it builds, removing anything else in the synced
-  package directory) into `~/.local/state/keel/flake/`, and installs
-  `/usr/local/libexec/keel-nix-build-link`.
+  (`flake.nix` and `flake.lock`) into `~/.local/state/keel/flake/`, and
+  installs `/usr/local/libexec/keel-nix-build-link`.
 - **`runtime`:** Builds `keel-node-tools` (`rg`, `just`, `shellcheck`, `shfmt`,
   `jq`, and `minisign`) into `~/.local/state/keel/node-tools` and links all
   but `minisign` into `~/.local/bin` (the `maple` role calls `minisign` from
@@ -254,12 +252,23 @@ checkout.
   node, run `maple-agent login`, then `maple-agent remote enable` and pair.
   If the host exited before pairing, start it with
   `systemctl --user start maple-agent.service` after pairing.
-- **`paseo`:** Installs `keel-paseo`, the pinned `@getpaseo/cli` npm release
-  (currently 0.21.5) with its dependencies locked by `pnpm` in
-  `nix/keel-paseo/`, into `~/.local/state/keel/paseo`, and links
-  `~/.local/bin/paseo` (D-085). The npm package is prebuilt, so no Paseo
-  TypeScript is compiled on the node: the Nix build installs dependencies with
-  `--ignore-scripts` and `node-pty` loads the prebuilt binary it ships.
+- **`paseo`:** Builds `keel-node` (Node.js 22 with npm) into
+  `~/.local/state/keel/node` and installs the `@getpaseo/cli` version pinned in
+  `roles/paseo/files/paseo/` (currently 0.22.2) into
+  `~/.local/share/paseo/versions/<version>` (D-104).
+  `/usr/local/libexec/keel-paseo-install` runs `npm ci --ignore-scripts` from
+  the committed `package-lock.json` in a staging directory, checks
+  `npm audit signatures` and that `node-pty` and esbuild load, then moves the
+  install into place and writes a `.keel-installed` marker holding the
+  lockfile's SHA-256. No dependency install script runs on the node (D-105).
+  A rerun whose marker matches skips the install; `--check` reports "would
+  install Paseo <version>" instead. `~/.local/bin/paseo` is a launcher that
+  runs that version under `keel-node`. A new version, or a new `keel-node`,
+  goes live only when no agent is running (D-106): if `paseo.service` is
+  active and `paseo ls -a -g --json` shows a `running` agent or fails, the
+  role leaves the launcher and daemon on the old version and prints how many
+  are running. Otherwise it switches the launcher, restarts the service, and
+  removes older marked versions except the one it replaced.
   `paseo.service` runs the daemon for the execution user with the auto-updater
   off (D-075). `/usr/local/libexec/keel-paseo-config` edits
   `~/.paseo/config.json` in place (mode `0600`), setting `daemon.listen` to
@@ -490,28 +499,40 @@ bumping the npm pin (below), agy and Anytype by
 bumping their pinned versions and digests in the role defaults. After a pin
 bump, run `keel configure` for every node, one node, or several with
 `-- --limit`, and the roles rebuild and relink (D-081). A Paseo pin bump
-rebuilds and relinks the binary, but the running daemon keeps the old version
-until `paseo.service` restarts (a reboot, or `systemctl --user restart
-paseo.service`).
+installs the new version and switches to it with a restart once no agent is
+running. On a busy node it prints
+
+```
+Paseo 0.22.3 is installed but not switched: 2 agents are running on personal-1. Rerun `keel configure` when no agents are running to switch.
+```
+
+and the rerun only switches. A `keel-node` bump through `flake.lock` and a
+lockfile refresh without a version change follow the same rule for the
+restart; when busy, restart `paseo.service` yourself once the agents are done.
 
 #### Upgrading Paseo
 
-Paseo is pinned in `nix/keel-paseo/`, not in `flake.lock`. To bump it:
+Paseo is pinned in `keel/ansible/roles/paseo/files/paseo/`, not in
+`flake.lock`. To bump it, with the flake's npm (`nix shell .#keel-node`):
 
-1. Set the new version in `nix/keel-paseo/package.json` (`@getpaseo/cli`),
-   set the same version in `nix/keel-paseo/default.nix` (`version`), and
-   regenerate the lockfile with `pnpm install --lockfile-only` in that
-   directory. pnpm 11+ reads the dependency install-script allowlist
-   (`allowBuilds`) from `pnpm-workspace.yaml`.
-2. Verify the new release before bumping: `npm audit signatures` against a
-   scratch install of the new `@getpaseo/cli`
-   (`npm install --ignore-scripts @getpaseo/cli@<version>`), and check that
-   the `@getpaseo/*` packages carry SLSA provenance
-   (`npm view @getpaseo/cli@<version> dist.attestations`). Record the command
-   and result in the change that bumps the pin.
-3. Rebuild `nix build .#keel-paseo`; because the `pnpmDeps.hash` in
-   `nix/keel-paseo/default.nix` no longer matches, set `hash = ""` and take
-   the `got: sha256-...` from the error.
+1. Set the exact new version of `@getpaseo/cli` in `package.json` there and
+   regenerate the lockfile in that directory:
+
+   ```bash
+   cd keel/ansible/roles/paseo/files/paseo
+   npm install --package-lock-only --ignore-scripts
+   ```
+
+2. Verify the release: run `npm ci --ignore-scripts` from the new lockfile in
+   a scratch directory outside the repository, then `npm audit signatures`
+   there, and check the CLI's SLSA provenance from `getpaseo/paseo` with
+   `npm view @getpaseo/cli@<version> dist.attestations`. Record both commands
+   and their output in the commit that bumps the pin.
+3. Run `python3 -m unittest tests.test_keel_role_paseo`. Its reviewed list of
+   packages with install scripts (`esbuild`, `node-pty`, `msgpackr-extract`)
+   fails when the new lockfile adds one. Check that the newcomer works
+   without its script, then add it with a comment saying why; one that truly
+   needs its script means revisiting D-105.
 4. Update the version mentioned in this README and run `keel configure` for
    the nodes.
 
