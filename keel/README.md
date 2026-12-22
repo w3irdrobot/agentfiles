@@ -5,9 +5,10 @@ Keel creates and reaches agent nodes with one `keel` CLI over OpenTofu:
 - `keel` (`bin/keel`) wraps OpenTofu and Ansible and handles fleet onboarding,
   configuration, verification, SSH, and watching a node's desktop.
 - OpenTofu modules under `tofu/modules/`: `aws-network` (VPC, public subnet,
-  security group with port 22 closed by default) and `aws-node` (Fedora Cloud
-  EC2 instance with a separate data volume, key-only `root`, and a non-sudo
-  `agent` execution user).
+  security group with port 22 closed by default), `aws-kache-bucket` (a
+  private S3 bucket for the fleet's Rust build cache), and `aws-node`
+  (Fedora Cloud EC2 instance with a separate data volume, key-only `root`,
+  and a non-sudo `agent` execution user).
 - `ansible/`, the `site.yaml` playbook and core coding-node roles (`base`,
   `tailscale`, `nix`, `runtime`, `git`, `claude`, `codex`, `agy`, `maple`, `paseo`,
   `anytype`, `gui`, `playwright`, `agentfiles`)
@@ -79,13 +80,16 @@ keel verify                        # verify provisioned state + manual login che
   Without a terminal, supply `--root-key <file>` and `--agent-key <file>` and
   override the other defaults as needed with `--name`, `--region`,
   `--instance-type`, or `--key-name`. On a terminal, `init` scaffolds the
-  fleet, runs `tofu init`, and onboards this workstation (one token prompt,
-  one YubiKey touch). Without a terminal, `init` never onboards: a new fleet
-  ends with `keel: run keel onboard before keel plan`, and an existing fleet
-  with state fails until you run `keel onboard`. If onboarding itself fails,
-  the fleet stays initialized; run `keel onboard` to finish. With existing
-  `.tf` files, `init` skips scaffolding, onboards first on a terminal, and
-  then runs `tofu init` with encrypted state. Once `terraform.tfstate` exists,
+  fleet with `aws-network`, `aws-kache-bucket`, and `aws-node`, runs
+  `tofu init`, and onboards this workstation (one token prompt, one YubiKey
+  touch). The fleet name must start with a lowercase letter, contain only
+  lowercase letters, digits, and hyphens, be at most 30 characters, and
+  end with a letter or digit. Without a terminal, `init` never onboards: a new
+  fleet ends with `keel: run keel onboard before keel plan`, and an existing
+  fleet with state fails until you run `keel onboard`. If onboarding itself
+  fails, the fleet stays initialized. Run `keel onboard` to finish. With
+  existing `.tf` files, `init` skips scaffolding, onboards first on a terminal,
+  and then runs `tofu init` with encrypted state. Once `terraform.tfstate` exists,
   `init` requires onboarding and encrypted state.
 - `keel onboard` runs the token onboarding that `keel init` runs for you.
   Reach for it directly to replace a saved token (`--force`), to read the
@@ -130,6 +134,8 @@ defaults:
   git_signing: true
   podman: true
   kache: true
+  kache_remote: true
+  kache_remote_prefix: "artifacts"
   claude: true
   codex: true
   agy: true
@@ -149,13 +155,14 @@ defaults:
 nodes:
   personal-1:
     agy: false
+    kache_remote: false
 ```
 
 Supported keys (all optional): `nix_max_jobs` (`2`), `nix_cores` (`4`),
 `nix_min_free` (`"10737418240"`), `nix_max_free` (`"21474836480"`) (plain byte
 counts, an integer or a digit string; Nix rejects size suffixes such as
 `"10GiB"`), `podman` (`true`), `kache` (`true`), `kache_max_size` (`"50GiB"`),
-`cargo_jobs` (`4`),
+`kache_remote` (`true`), `kache_remote_prefix` (`"artifacts"`), `cargo_jobs` (`4`),
 `git_name` (`""`), `git_email` (`""`), `git_signing` (`false`), `claude`
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
 `paseo_relay` (`false`), `anytype` (`false`), `gui` (`false`),
@@ -170,11 +177,19 @@ and a node-level value replaces the default whole (D-080). Both
 `keel/lib/fleet_config.py`, which rejects unknown keys, wrong types, and
 unknown node names.
 
+With `kache: true`, Kache uses the fleet's S3 bucket by default when the
+`kache_bucket` OpenTofu output provides a name and region. Set
+`kache_remote: false` under `defaults` or for one node to use its local cache
+only. `kache_remote_prefix` sets the S3 object prefix. Use slash-separated
+segments made up of letters, digits, `.`, `_`, or `-`, with no empty segments.
+Run `keel configure` after changing either setting.
+
 ### Configure the node
 
 `keel configure [--fleet <dir>] [--bootstrap] [--upgrade maple] [node] [-- <ansible-playbook args>]`
-configures every node in `tofu output -json nodes`, or just the named node. It
-unlocks the fleet's state once, unsets `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`,
+configures every node in the `nodes` output, or just the named node. It
+unlocks the fleet's state once, reads `nodes` and the optional `kache_bucket`
+from `tofu output -json`, unsets `TF_ENCRYPTION` and `BWS_ACCESS_TOKEN`,
 merges optional `keel.yaml` hostvars, validates the fleet's `keys/` (both
 folders must hold a valid public key, or the run stops before Ansible), writes
 `inventory.json` in a private temporary directory (removed on exit), and runs
@@ -211,7 +226,12 @@ checkout.
   installs rootless `podman` + `podman-compose` with subuid/subgid ranges when
   `podman: true`; builds `keel-kache` into `~/.local/state/keel/kache` and
   writes `~/.config/kache/config.toml` and `~/.cargo/config.toml` when
-  `kache: true` (always writing Cargo `jobs`).
+  `kache: true` (always writing Cargo `jobs`). With remote caching active,
+  it sets `local_only = false` and writes `[cache.remote]` with `type = "s3"`,
+  the bucket name and region from `kache_bucket`, and `kache_remote_prefix`.
+  Otherwise it writes `local_only = true` and omits `[cache.remote]`. When
+  the binary or Kache config changes, the role runs `kache daemon stop` as
+  the execution user. The daemon starts on demand on the next build.
 - **`git`:** Installs `git` and `gh`, sets global `user.name`/`user.email` when
   set in `keel.yaml`, includes the `gh` HTTPS credential helper without logging
   in, and when `git_signing: true` generates a node-local
@@ -375,6 +395,14 @@ for execution-user checks) for every enabled component (D-058):
   `~/.config/capstan/backends.yaml` listing the same repositories as
   `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
   links, `node.md`, and `keel-agentfiles-sync.timer`.
+
+For nodes using the S3 cache, `keel verify` checks `[cache.remote]` and runs
+`kache doctor --json` as the execution user. It requires `Remote` to match
+`s3://<bucket>/<prefix>` and `Remote access` to pass. Kache gets short-lived
+credentials from the EC2 instance profile over IMDSv2. The probe checks S3
+reachability with a read. If the fleet has no `kache_bucket` output (or its
+value is null), or the node sets `kache_remote: false`, verify checks for
+`local_only = true` with no `[cache.remote]` and skips `kache doctor`.
 
 `keel verify` exits `0` when all provisioned checks pass and non-zero if any
 provisioned check or SSH connection fails. It ends each node with a manual
@@ -621,6 +649,50 @@ onboarding is interrupted, re-run `keel init`. A fleet with plaintext
 `terraform.tfstate` is refused before the token prompt; Keel never migrates
 plaintext state.
 
+### Add a Kache bucket to an existing AWS fleet
+
+In `main.tf`, add the bucket module and replace `<commit>` with a pushed
+agentfiles commit that includes `aws-kache-bucket`:
+
+```hcl
+module "kache_bucket" {
+  source = "git::https://github.com/w3irdrobot/agentfiles.git//keel/tofu/modules/aws-kache-bucket?ref=<commit>"
+
+  name = var.fleet_name
+}
+```
+
+Update the `?ref=` on each existing `aws-node` module block in `main.tf` to
+a pushed commit that includes `enable_kache_profile`, then add these arguments:
+
+```hcl
+kache_bucket_arn     = module.kache_bucket.bucket_arn
+enable_kache_profile = true
+```
+
+The explicit `true` lets OpenTofu plan the instance profile while the bucket
+ARN is still unknown. The ARN becomes available once the bucket exists.
+
+Add this block to `outputs.tf` so `keel configure` and `keel verify` can find
+the bucket:
+
+```hcl
+output "kache_bucket" {
+  description = "Fleet Kache S3 bucket coordinates read by keel configure and keel verify."
+  value = {
+    name   = module.kache_bucket.bucket_name
+    arn    = module.kache_bucket.bucket_arn
+    region = module.kache_bucket.bucket_region
+  }
+}
+```
+
+Run `keel init` to install the modules, then `keel plan`. AWS attaches
+`iam_instance_profile` in place without replacing the EC2 instance. Confirm
+the plan shows an in-place update for each existing node before running
+`keel apply`, `keel configure`, and `keel verify`.
+See the [AWS guide to attaching an instance profile](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/attach-iam-role.html).
+
 ## Fleet files, keys, and state
 
 - **Keys (`keys/root/` and `keys/agent/`):** Each folder holds `<name>.pub`
@@ -636,7 +708,16 @@ plaintext state.
   defaulting to your `agentfiles` checkout's `HEAD`; `keel init --ref <ref>`
   pins a different commit. That commit must already be on a
   remote-tracking branch so OpenTofu can fetch it. Each module line carries its
-  own `?ref=`, so `aws-network` and `aws-node` can move independently.
+  own `?ref=`, so `aws-network`, `aws-kache-bucket`, and `aws-node` can move
+  independently. The fleet's `kache_bucket` output holds the generated bucket
+  `name`, `arn`, and `region`.
+- **`aws-node` Kache access (`kache_bucket_arn` and `enable_kache_profile`):**
+  `kache_bucket_arn` scopes the node's IAM permissions to the cache bucket.
+  `enable_kache_profile` controls whether `aws-node` creates the IAM role,
+  policy, and instance profile. It defaults to `null`, which creates them
+  when `kache_bucket_arn` is set. New fleet templates set
+  `enable_kache_profile = true` and pass the bucket ARN. Setting the flag to
+  `true` requires a non-null ARN.
 - **`aws-node` image selection (`fedora_release` and `ami_id`):** `aws-node`
   accepts `fedora_release` (number, default `45`) and matches only stable
   `Fedora-Cloud-Base-AmazonEC2.<arch>-<release>-<date>.<n>` images, failing the
@@ -705,3 +786,25 @@ to the roles.
    OpenTofu.
 9. Run `keel destroy --yes` and remove the node from the Tailscale admin
    console.
+
+### Fleet Kache S3 trial (`keel-kache-s3`)
+
+1. Use the merged agentfiles checkout to [create a disposable AWS fleet](#stand-up-a-node)
+   or [upgrade an existing trial fleet](#add-a-kache-bucket-to-an-existing-aws-fleet).
+   Use two nodes with matching Rust toolchains, architecture, and cache prefix.
+   To add a second node to a new fleet, copy `module "node_1"` in `main.tf`
+   as `module "node_2"` with `name = "${var.fleet_name}-2"`, and add its
+   entry to `nodes` in `outputs.tf` before planning the nodes.
+2. Keep `kache` and `kache_remote` enabled on both nodes. Run `keel configure`
+   and `keel verify`. Leave static AWS credentials unset on the nodes so the
+   `kache doctor --json` probe exercises IMDSv2. Confirm verify exits `0` and
+   the Kache check shows the expected `s3://<bucket>/<prefix>` on both nodes.
+   Record the `name` from `keel output -- -json kache_bucket`.
+3. Run `cargo build` on the first node and confirm the bucket contains cache
+   objects under the prefix. Build the same revision with the same flags and
+   checkout path on the second node, starting with an empty target directory
+   and a cold local Kache cache. Run `kache stats --last-build --root "$PWD"`
+   there and confirm the build recorded remote hits.
+4. With artifacts still in the bucket, run `keel destroy --yes` and confirm
+   the bucket has been removed in the AWS console. The bucket module defaults
+   `force_destroy` to `true`, so OpenTofu removes the objects during teardown.

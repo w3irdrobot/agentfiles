@@ -19,7 +19,9 @@ are in the [decision log](decisions.md).
 D-030–D-041 live in the `keel-secrets` and `keel-secrets-ux` Anytype features;
 D-042–D-052 live in `keel-base`; D-053–D-060 live in `keel-tooling`;
 D-064–D-071 live in `keel-polish`; D-072–D-081 live in the `keel-daemons`
-Anytype feature.
+Anytype feature. `keel-kache-s3` adds shared Rust build caching for AWS fleets
+and is pending its post-merge live trial. Its decisions (D-104–D-110) live in
+the `keel-kache-s3` Anytype feature.
 
 ## The problem
 
@@ -54,9 +56,9 @@ one OpenTofu root directory per fleet
 ```text
 fleets/
   personal/
-    main.tf            # Keel's aws-network and aws-node modules, pinned to an agentfiles commit
+    main.tf            # aws-network, aws-kache-bucket, and aws-node, pinned to an agentfiles commit
     variables.tf
-    outputs.tf         # the nodes map `keel ssh` and `keel configure` read
+    outputs.tf         # nodes map and kache_bucket coordinates
     versions.tf
     terraform.tfvars   # fleet_name, aws_region, instance_type
     keel.yaml          # optional non-secret Ansible defaults and per-node overrides (D-055)
@@ -225,6 +227,10 @@ Steps 2 and 3 shared a post-merge trial under D-034.
    `backends.yaml` (D-053, D-072–D-081).
    **`keel-extras` (next):** opt-in Virtual Desktop/CUA; pre-cloning
    repositories onto a node is later work too (D-072).
+   **`keel-kache-s3` (pending its post-merge live trial):** A shared S3 cache
+   for EC2 nodes, backed by their IAM instance profiles over IMDSv2. New AWS
+   fleets include the bucket by default. `keel configure` sets up the remote,
+   and `keel verify` checks live S3 access (D-104–D-110 in Anytype).
 6. **Proxmox, adopt, and cleanup:** Add the Proxmox module and adopt flow, then
    delete the nine old prose node skills, node contract, and `SETUP.md` (D-059).
 
@@ -363,14 +369,19 @@ sorted order.
 
 ### Creating an AWS node
 
-Two small OpenTofu modules live under `keel/tofu/modules/`:
+The AWS OpenTofu modules live under `keel/tofu/modules/`:
 
 - **`aws-network`**: Creates a VPC, one public subnet, an internet gateway and
-  route table, a free S3 gateway VPC endpoint (so future Kache traffic stays off
+  route table, a free S3 gateway VPC endpoint (so Kache traffic stays off
   the public internet), and a security group. The security group allows
   intra-VPC traffic and all outbound traffic, and adds an inbound TCP/22 rule
   only when `var.bootstrap_ssh_cidr` is non-null (default `null`). Its resources
   are named after the fleet.
+- **`aws-kache-bucket`**: Creates a private, encrypted, TLS-only S3 bucket for
+  the fleet's compiler artifacts. The defaults expire objects after 30 days,
+  abort incomplete multipart uploads after 7 days, and allow OpenTofu to
+  destroy the bucket while it still contains objects. The module exports
+  `bucket_name`, `bucket_arn`, and `bucket_region` (D-104).
 - **`aws-node`**: Creates one Fedora EC2 instance in the supplied subnet and
   security group:
   - Looks up the latest official Fedora Cloud AMI for the requested architecture
@@ -382,8 +393,10 @@ Two small OpenTofu modules live under `keel/tofu/modules/`:
   - Attaches an EBS-encrypted `gp3` root volume and a separate EBS-encrypted
     `gp3` data volume (default sizes configurable). No LUKS inside the guest
     ([D-007](decisions.md#d-007--no-luks-in-the-guest)).
-  - Optionally creates an IAM role and instance profile granting S3 access when
-    `kache_bucket_arn` is provided (default `null`).
+  - `enable_kache_profile` controls creation of the IAM role, policy, and
+    instance profile for S3 access. It defaults to `null`, which creates
+    them when `kache_bucket_arn` is set. Setting it to `true` requires a
+    non-null `kache_bucket_arn` (D-110).
   - Supplies a minimal cloud-init `user_data` template that contains no secrets,
     disables SSH password authentication, installs `var.root_ssh_public_keys`
     for `root`, and creates the dedicated unprivileged execution user
@@ -403,8 +416,13 @@ Two small OpenTofu modules live under `keel/tofu/modules/`:
     root can expose a single `nodes` map consumed by `keel ssh` and
     `keel configure`'s Ansible inventory.
 
-The fleet template composes the two with one `fleet_name` variable. The
-provider's `default_tags` put `keel:fleet = <fleet_name>` and
+The fleet template composes the three modules with one `fleet_name` variable.
+It passes the bucket ARN to each node with `enable_kache_profile = true` so
+OpenTofu can plan the IAM resources before the bucket ARN is known (D-110).
+It exposes `kache_bucket` with `name`, `arn`, and `region` for `keel configure`
+and `keel verify`. Older fleets can add the bucket and attach the instance
+profiles in place. Without bucket coordinates, Kache stays local-only (D-106).
+The provider's `default_tags` put `keel:fleet = <fleet_name>` and
 `keel:managed-by = keel` on everything. The first node is `<fleet_name>-1`, which
 is also its key in the `nodes` output, so `keel ssh personal-1` matches what the
 AWS console shows. A second node is a copy of the node module block with
@@ -510,9 +528,10 @@ None block the next feature. These remain:
 - **Offline test style (`keel-aws`):** `tests/test_keel_aws_tofu.py` and the
   fleet contract test match HCL with regular expressions. Harmless refactors can break them.
   Revisit if they start getting in the way.
-- **Virtual Desktop/CUA and Kache S3 details:** User service setup and
-  instance-profile support. Blocks `keel-extras` (D-053) and the Kache S3
-  work.
+- **Virtual Desktop/CUA:** User service setup for `keel-extras` (D-053).
+- **Kache S3 credentials for adopted nodes:** `keel-kache-s3` resolves AWS
+  access with bucket-scoped EC2 instance profiles over IMDSv2. IAM credentials
+  for non-AWS nodes remain deferred to the adopt flow in step 6 (D-105).
 - **Proxmox provider & macOS adopt:** Provider choice and non-Fedora adoption.
   Blocks the Proxmox/adopt feature.
 
