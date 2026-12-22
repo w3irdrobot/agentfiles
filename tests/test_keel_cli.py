@@ -637,6 +637,7 @@ class InitScaffoldTests(KeelTestCase):
         main = (self.scratch / "main.tf").read_text()
         self.assertIn(f"aws-network?ref={self.ref}", main)
         self.assertIn(f"aws-node?ref={self.ref}", main)
+        self.assertIn(f"aws-kache-bucket?ref={self.ref}", main)
         self.assertNotIn("@KEEL_REF@", main)
         for name in ("variables.tf", "outputs.tf", "versions.tf"):
             self.assertEqual(
@@ -833,7 +834,7 @@ class InitScaffoldTests(KeelTestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         main = (self.scratch / "main.tf").read_text()
-        self.assertEqual(main.count(f"?ref={self.ref}"), 2)
+        self.assertEqual(main.count(f"?ref={self.ref}"), 3)
 
     def test_ref_branch_pins_the_branch_tip_commit(self):
         result = self.keel(*self.init_with_keys(
@@ -842,7 +843,7 @@ class InitScaffoldTests(KeelTestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         main = (self.scratch / "main.tf").read_text()
-        self.assertEqual(main.count(f"?ref={self.ref}"), 2)
+        self.assertEqual(main.count(f"?ref={self.ref}"), 3)
 
     def test_an_unresolvable_ref_fails_naming_the_flag(self):
         result = self.keel(*self.init_with_keys(
@@ -902,7 +903,10 @@ class InitScaffoldTests(KeelTestCase):
         self.assertEqual(gitignore.read_text(), "tfplan\n.terraform/\nterraform.tfstate.backup\n")
 
     def test_bad_fleet_names_are_rejected(self):
-        for name in ("Personal", "1abc"):
+        # The last two match aws-kache-bucket's rule: a longer name would
+        # push "<name>-kache-" past AWS's 37-character bucket_prefix limit,
+        # and a trailing hyphen would double up before the "-kache-" suffix.
+        for name in ("Personal", "1abc", "a234567890123456789012345678901", "personal-"):
             with self.subTest(name=name):
                 result = self.keel(
                     "init", "--name", name,
@@ -1826,7 +1830,34 @@ class FleetTemplateTests(unittest.TestCase):
             "//keel/tofu/modules/aws-network?ref=@KEEL_REF@", main
         )
         self.assertIn("//keel/tofu/modules/aws-node?ref=@KEEL_REF@", main)
-        self.assertEqual(main.count("?ref=@KEEL_REF@"), 2)
+        self.assertIn(
+            "//keel/tofu/modules/aws-kache-bucket?ref=@KEEL_REF@", main
+        )
+        self.assertEqual(main.count("?ref=@KEEL_REF@"), 3)
+
+    def test_node_1_gets_the_bucket_and_a_plan_time_profile_switch(self):
+        main = (TEMPLATE_FLEET / "main.tf").read_text()
+
+        self.assertRegex(
+            main, r"(?m)^\s*kache_bucket_arn\s+= module\.kache_bucket\.bucket_arn$"
+        )
+        # The bucket ARN is unknown on a fresh fleet's first plan, so the
+        # profile count needs a value known at plan time.
+        self.assertRegex(main, r"(?m)^\s*enable_kache_profile\s+= true$")
+
+    def test_kache_bucket_output_exports_coordinates(self):
+        outputs = (TEMPLATE_FLEET / "outputs.tf").read_text()
+        start = 'output "kache_bucket" {\n'
+        self.assertIn(start, outputs)
+        block = outputs.split(start, 1)[1].split("\n}\n", 1)[0]
+
+        exported = dict(
+            re.findall(r"(?m)^\s+(\w+)\s+= module\.kache_bucket\.(\w+)$", block)
+        )
+        self.assertEqual(
+            exported,
+            {"name": "bucket_name", "arn": "bucket_arn", "region": "bucket_region"},
+        )
 
 
 if __name__ == "__main__":

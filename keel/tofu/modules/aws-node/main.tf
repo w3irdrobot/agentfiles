@@ -1,6 +1,9 @@
 locals {
   fedora_ami_name_regex = "^Fedora-Cloud-Base-AmazonEC2\\.[a-z0-9_]+-${var.fedora_release}-[0-9]{8}\\.[0-9]+$"
-  manage_kache_profile  = var.kache_bucket_arn != null
+  # enable_kache_profile, when set, decides the count at plan time so a fleet
+  # whose bucket ARN is still unknown (bucket created in the same apply)
+  # can plan in one pass. Null keeps the ARN-derived rule for existing fleets.
+  manage_kache_profile = var.enable_kache_profile != null ? var.enable_kache_profile : var.kache_bucket_arn != null
   node_tags = merge(
     {
       "keel:node" = var.name
@@ -101,6 +104,13 @@ resource "aws_iam_role" "kache" {
   })
 
   tags = merge(local.node_tags, { Name = "${var.name}-kache" })
+
+  lifecycle {
+    precondition {
+      condition     = var.kache_bucket_arn != null
+      error_message = "enable_kache_profile = true requires kache_bucket_arn; pass the fleet's Kache bucket ARN or leave enable_kache_profile null."
+    }
+  }
 }
 
 resource "aws_iam_role_policy" "kache" {

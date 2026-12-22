@@ -18,6 +18,8 @@ verify_node_failed=false
 verify_probe_had_result=false
 verify_root_keys=""
 verify_agent_keys=""
+verify_kache_bucket=""
+verify_kache_region=""
 # The playwright role's package list, read once per run in verify_fleet.
 verify_playwright_packages=""
 # The Maple feed URL matches roles/maple/defaults/main.yaml. The probe's
@@ -49,6 +51,55 @@ verify_hostvar() {
 	"$JQ" -r --arg node "$node_name" --arg key "$key" \
 		'if .[$node][$key] == null then "" else (.[$node][$key] | tostring) end' \
 		<<<"$hostvars_json"
+}
+
+verify_extract_nodes() {
+	local outputs_json="$1" nodes_json
+	if ! nodes_json="$("$JQ" -ce '
+		if type == "object" and (.nodes | type) == "object" and (.nodes.value | type) == "object" then
+			.nodes.value
+		else
+			error("missing nodes")
+		end
+	' <<<"$outputs_json" 2>/dev/null)"; then
+		die "couldn't read the nodes output from $fleet"
+	fi
+	printf '%s' "$nodes_json"
+}
+
+verify_read_kache_bucket() {
+	local outputs_json="$1" bucket_json
+	verify_kache_bucket=""
+	verify_kache_region=""
+
+	if ! bucket_json="$("$JQ" -c '
+		if has("kache_bucket") then
+			if (.kache_bucket | type) == "object" and (.kache_bucket | has("value")) then
+				.kache_bucket.value
+			else
+				error("malformed kache_bucket")
+			end
+		else
+			null
+		end
+	' <<<"$outputs_json" 2>/dev/null)"; then
+		die "kache_bucket output from $fleet must be null or an object with non-empty string name and region"
+	fi
+
+	if [[ "$bucket_json" == "null" ]]; then
+		return
+	fi
+
+	if ! "$JQ" -e '
+		type == "object"
+		and (.name | type == "string" and length > 0)
+		and (.region | type == "string" and length > 0)
+	' <<<"$bucket_json" >/dev/null 2>&1; then
+		die "kache_bucket output from $fleet must be null or an object with non-empty string name and region"
+	fi
+
+	verify_kache_bucket="$("$JQ" -r '.name' <<<"$bucket_json")"
+	verify_kache_region="$("$JQ" -r '.region' <<<"$bucket_json")"
 }
 
 verify_validate_nodes() {
@@ -434,6 +485,8 @@ verify_run_exec_probe() {
 	local enable_paseo="${13}" enable_anytype="${14}"
 	local capstan_backends="${15}" node_name="${16}" enable_gui="${17}"
 	local enable_playwright="${18}" playwright_packages="${19}"
+	local enable_kache_remote="${20}" kache_remote_prefix="${21}"
+	local kache_bucket="${22}" kache_region="${23}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -456,6 +509,10 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$enable_gui")"
 	remote_cmd+=" $(verify_shell_quote "$enable_playwright")"
 	remote_cmd+=" $(verify_shell_quote "$playwright_packages")"
+	remote_cmd+=" $(verify_shell_quote "$enable_kache_remote")"
+	remote_cmd+=" $(verify_shell_quote "$kache_remote_prefix")"
+	remote_cmd+=" $(verify_shell_quote "$kache_bucket")"
+	remote_cmd+=" $(verify_shell_quote "$kache_region")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -481,6 +538,10 @@ node_name="${15}"
 enable_gui="${16}"
 enable_playwright="${17}"
 playwright_packages="${18}"
+enable_kache_remote="${19}"
+kache_remote_prefix="${20}"
+kache_bucket="${21}"
+kache_region="${22}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -569,20 +630,166 @@ fi
 # 3. Kache and Cargo config (when enabled)
 if [[ "$enable_kache" == "true" ]]; then
 	kache_errors=()
+	append_kache_errors() {
+		local lines="$1" fallback="$2" line
+		if [[ -n "$lines" ]]; then
+			while IFS= read -r line; do
+				[[ -n "$line" ]] && kache_errors+=("$line")
+			done <<<"$lines"
+		else
+			kache_errors+=("$fallback")
+		fi
+	}
+
+	kache_remote_active=false
+	kache_remote_url=""
+	if [[ "$enable_kache_remote" == "true" && -n "$kache_bucket" && -n "$kache_region" ]]; then
+		kache_remote_active=true
+		kache_remote_url="s3://$kache_bucket/$kache_remote_prefix"
+	fi
+
 	kache_ver="$(kache --version </dev/null 2>/dev/null | head -n 1 || true)"
 	if [[ -z "$kache_ver" ]]; then
 		kache_errors+=("kache --version failed")
 	fi
+
 	kache_cfg="$HOME/.config/kache/config.toml"
-	if ! toml_setting_has "$kache_cfg" local_store "$HOME/.cache/kache"; then
-		kache_errors+=("~/.config/kache/config.toml missing or missing local_store")
+	kache_cfg_rc=0
+	kache_cfg_errors="$(python3 -c '
+import sys, tomllib
+
+cfg_path, expected_store, remote_flag, bucket, region, prefix = sys.argv[1:7]
+remote_active = remote_flag == "true"
+
+try:
+    with open(cfg_path, "rb") as handle:
+        data = tomllib.load(handle)
+except OSError:
+    print("~/.config/kache/config.toml missing or unreadable")
+    sys.exit(1)
+except tomllib.TOMLDecodeError:
+    print("~/.config/kache/config.toml is not valid TOML")
+    sys.exit(1)
+
+cache = data.get("cache")
+if not isinstance(cache, dict):
+    print("~/.config/kache/config.toml missing [cache] table")
+    sys.exit(1)
+
+errors = []
+if cache.get("local_store") != expected_store:
+    errors.append("~/.config/kache/config.toml missing local_store")
+
+if remote_active:
+    if cache.get("local_only") is not False:
+        errors.append("~/.config/kache/config.toml local_only must be false")
+    remote = cache.get("remote")
+    if not isinstance(remote, dict):
+        errors.append("~/.config/kache/config.toml missing [cache.remote]")
+    else:
+        if remote.get("type") != "s3":
+            errors.append("~/.config/kache/config.toml [cache.remote].type must be s3")
+        if remote.get("bucket") != bucket:
+            errors.append(f"~/.config/kache/config.toml [cache.remote].bucket mismatch (expected {bucket})")
+        if remote.get("region") != region:
+            errors.append(f"~/.config/kache/config.toml [cache.remote].region mismatch (expected {region})")
+        if remote.get("prefix") != prefix:
+            errors.append(f"~/.config/kache/config.toml [cache.remote].prefix mismatch (expected {prefix})")
+else:
+    if cache.get("local_only") is not True:
+        errors.append("~/.config/kache/config.toml local_only must be true")
+    if "remote" in cache:
+        errors.append("~/.config/kache/config.toml must not define [cache.remote] in local-only mode")
+
+if errors:
+    for err in errors:
+        print(err)
+    sys.exit(1)
+' "$kache_cfg" "$HOME/.cache/kache" "$kache_remote_active" \
+		"$kache_bucket" "$kache_region" "$kache_remote_prefix" </dev/null 2>/dev/null)" || kache_cfg_rc=$?
+	if ((kache_cfg_rc != 0)); then
+		append_kache_errors "$kache_cfg_errors" "~/.config/kache/config.toml check failed"
 	fi
+
+	if [[ "$kache_remote_active" == "true" ]]; then
+		kache_doctor_rc=0
+		kache_doctor_json="$(timeout 15 kache doctor --json </dev/null 2>/dev/null)" || kache_doctor_rc=$?
+		# timeout(1) exits 124 when the command hits its deadline.
+		if ((kache_doctor_rc == 124)); then
+			kache_errors+=("kache doctor --json timed out")
+		elif ((kache_doctor_rc != 0)); then
+			kache_errors+=("kache doctor --json failed (exit $kache_doctor_rc)")
+		else
+			kache_doctor_parse_rc=0
+			kache_doctor_errors="$(python3 -c '
+import json, sys
+
+expected_remote = sys.argv[1]
+try:
+    data = json.load(sys.stdin)
+except Exception:
+    print("kache doctor --json returned invalid JSON")
+    sys.exit(1)
+
+checks = data.get("checks") if isinstance(data, dict) else None
+if not isinstance(checks, list):
+    print("kache doctor --json missing checks list")
+    sys.exit(1)
+
+def find_check(label):
+    for entry in checks:
+        if isinstance(entry, dict) and entry.get("label") == label:
+            return entry
+    return None
+
+def clean(value):
+    if value is None:
+        return ""
+    return " ".join(str(value).split())
+
+def format_failure(prefix, detail):
+    cleaned = clean(detail)
+    if cleaned:
+        return f"{prefix}: {cleaned}"
+    return prefix
+
+errors = []
+remote = find_check("Remote")
+if remote is None:
+    errors.append("kache doctor missing Remote check")
+elif remote.get("pass") is not True:
+    errors.append(format_failure("kache doctor Remote failed", remote.get("detail")))
+elif remote.get("detail") != expected_remote:
+    actual = clean(remote.get("detail"))
+    errors.append(f"kache doctor Remote is {actual}, expected {expected_remote}")
+
+access = find_check("Remote access")
+if access is None:
+    errors.append("kache doctor missing Remote access check")
+elif access.get("pass") is not True:
+    errors.append(format_failure("kache doctor Remote access failed", access.get("detail")))
+
+if errors:
+    for err in errors:
+        print(err)
+    sys.exit(1)
+' "$kache_remote_url" <<<"$kache_doctor_json" 2>/dev/null)" || kache_doctor_parse_rc=$?
+			if ((kache_doctor_parse_rc != 0)); then
+				append_kache_errors "$kache_doctor_errors" "kache doctor --json check failed"
+			fi
+		fi
+	fi
+
 	cargo_cfg="$HOME/.cargo/config.toml"
 	if ! toml_setting_has "$cargo_cfg" rustc-wrapper "$HOME/.local/bin/kache"; then
 		kache_errors+=("~/.cargo/config.toml missing or missing rustc-wrapper")
 	fi
 	if ((${#kache_errors[@]} == 0)); then
-		emit OK "kache configured ($kache_ver, ~/.cache/kache, ~/.cargo/config.toml)"
+		if [[ "$kache_remote_active" == "true" ]]; then
+			emit OK "kache configured ($kache_ver, ~/.cache/kache, $kache_remote_url, ~/.cargo/config.toml)"
+		else
+			emit OK "kache configured ($kache_ver, ~/.cache/kache, ~/.cargo/config.toml)"
+		fi
 	else
 		emit FAIL "kache: $(join_by '; ' "${kache_errors[@]}")"
 	fi
@@ -1245,13 +1452,16 @@ verify_print_checklist() {
 
 verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
-	local exec_user enable_podman enable_kache git_name git_email
+	local exec_user enable_podman enable_kache enable_kache_remote kache_remote_prefix
+	local git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
 	local enable_paseo enable_anytype capstan_backends enable_gui enable_playwright
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
 	enable_kache="$(verify_hostvar "$hostvars_json" "$target" keel_enable_kache)"
+	enable_kache_remote="$(verify_hostvar "$hostvars_json" "$target" keel_enable_kache_remote)"
+	kache_remote_prefix="$(verify_hostvar "$hostvars_json" "$target" keel_kache_remote_prefix)"
 	git_name="$(verify_hostvar "$hostvars_json" "$target" keel_git_name)"
 	git_email="$(verify_hostvar "$hostvars_json" "$target" keel_git_email)"
 	enable_git_signing="$(verify_hostvar "$hostvars_json" "$target" keel_enable_git_signing)"
@@ -1279,7 +1489,9 @@ verify_one_node() {
 		"$enable_git_signing" "$enable_claude" "$enable_codex" \
 		"$enable_agy" "$enable_pull_timer" "$enable_maple" "$enable_paseo" \
 		"$enable_anytype" "$capstan_backends" "$target" "$enable_gui" \
-		"$enable_playwright" "$verify_playwright_packages"
+		"$enable_playwright" "$verify_playwright_packages" \
+		"$enable_kache_remote" "$kache_remote_prefix" \
+		"$verify_kache_bucket" "$verify_kache_region"
 	verify_print_checklist "$target"
 }
 
@@ -1290,17 +1502,19 @@ verify_fleet() {
 		usage_error "keel verify takes no arguments after --"
 	fi
 
-	local fleet_name nodes fleet_hostvars
+	local fleet_name outputs nodes fleet_hostvars
 	fleet_name="$(resolve_fleet_name "$fleet")"
 	load_tf_encryption "$fleet" "$fleet_name"
-	if ! nodes="$("$TOFU" "-chdir=$fleet" output -json nodes)"; then
-		die "couldn't read the nodes output from $fleet"
+	if ! outputs="$("$TOFU" "-chdir=$fleet" output -json)"; then
+		die "couldn't read the tofu outputs from $fleet"
 	fi
 	# Nothing after the state read needs the encryption config, and Python and
 	# SSH probes must never see it.
 	unset TF_ENCRYPTION BWS_ACCESS_TOKEN
 
+	nodes="$(verify_extract_nodes "$outputs")"
 	verify_validate_nodes "$nodes"
+	verify_read_kache_bucket "$outputs"
 	if ! fleet_hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
 		--fleet "$fleet" <<<"$nodes")"; then
 		die "couldn't build the fleet configuration from $fleet/keel.yaml"

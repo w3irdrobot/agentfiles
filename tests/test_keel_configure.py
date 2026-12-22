@@ -101,11 +101,21 @@ STUBS = {
     "tofu": RECORD_CALL + textwrap.dedent("""\
         if sys.argv[1:] == ["version"]:
             print("OpenTofu v0.0.0-stub")
-        if sys.argv[2:] == ["output", "-json", "nodes"]:
-            nodes = scratch / "nodes.json"
-            if not nodes.exists():
-                sys.exit("No outputs found")
-            sys.stdout.write(nodes.read_text())
+        elif sys.argv[2:] == ["output", "-json"]:
+            raw_outputs = scratch / "tofu-outputs.json"
+            if raw_outputs.exists():
+                sys.stdout.write(raw_outputs.read_text())
+            else:
+                nodes = scratch / "nodes.json"
+                if not nodes.exists():
+                    sys.exit("No outputs found")
+                outputs = {"nodes": {"value": json.loads(nodes.read_text())}}
+                bucket = scratch / "kache_bucket.json"
+                if bucket.exists():
+                    outputs["kache_bucket"] = {
+                        "value": json.loads(bucket.read_text())
+                    }
+                sys.stdout.write(json.dumps(outputs))
         """),
     "age": RECORD_CALL + textwrap.dedent("""\
         if sys.argv[1:] == ["--version"]:
@@ -231,6 +241,12 @@ class ConfigureTestCase(unittest.TestCase):
 
     def write_nodes(self, nodes):
         (self.scratch / "nodes.json").write_text(json.dumps(nodes))
+
+    def write_kache_bucket(self, bucket):
+        (self.scratch / "kache_bucket.json").write_text(json.dumps(bucket))
+
+    def write_tofu_outputs(self, outputs):
+        (self.scratch / "tofu-outputs.json").write_text(json.dumps(outputs))
 
     def write_key(self, relative_path, line=FLEET_KEY):
         path = self.scratch / relative_path
@@ -368,6 +384,12 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(first["keel_nix_min_free"], "10737418240")
         self.assertEqual(first["keel_nix_max_free"], "21474836480")
         self.assertEqual(first["keel_kache_max_size"], "50GiB")
+        self.assertTrue(first["keel_enable_kache_remote"])
+        self.assertEqual(first["keel_kache_remote_prefix"], "artifacts")
+        self.assertEqual(first["keel_kache_bucket"], "")
+        self.assertEqual(first["keel_kache_region"], "")
+        self.assertEqual(second["keel_kache_bucket"], "")
+        self.assertEqual(second["keel_kache_region"], "")
         self.assertEqual(first["keel_cargo_jobs"], 4)
         self.assertEqual(first["keel_git_name"], "")
         self.assertEqual(first["keel_git_email"], "")
@@ -456,6 +478,67 @@ class InventoryTests(ConfigureTestCase):
         result = self.keel("configure")
 
         self.assert_fails(result, "no nodes in the tofu output")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+
+    def test_kache_bucket_output_populates_every_host_in_inventory(self):
+        self.write_kache_bucket({
+            "name": "personal-kache-20261221",
+            "arn": "arn:aws:s3:::personal-kache-20261221",
+            "region": "us-east-2",
+        })
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.only_call("tofu")["args"],
+            ["-chdir=.", "output", "-json"],
+        )
+        for name in ("builder-1", "builder-2"):
+            host = self.host(name)
+            self.assertEqual(
+                host["keel_kache_bucket"], "personal-kache-20261221"
+            )
+            self.assertEqual(host["keel_kache_region"], "us-east-2")
+
+    def test_null_kache_bucket_output_falls_back_to_empty_strings(self):
+        self.write_kache_bucket(None)
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for name in ("builder-1", "builder-2"):
+            host = self.host(name)
+            self.assertEqual(host["keel_kache_bucket"], "")
+            self.assertEqual(host["keel_kache_region"], "")
+
+    def test_malformed_kache_bucket_output_fails_before_ansible(self):
+        cases = (
+            ("non_object", "personal-kache"),
+            ("missing_region", {"name": "personal-kache"}),
+            ("missing_name", {"region": "us-east-2"}),
+            ("empty_name", {"name": "", "region": "us-east-2"}),
+            ("empty_region", {"name": "personal-kache", "region": ""}),
+            ("non_string_region", {"name": "personal-kache", "region": 42}),
+        )
+        for label, bad_bucket in cases:
+            with self.subTest(case=label):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                (self.scratch / "inventory.json").unlink(missing_ok=True)
+                self.write_kache_bucket(bad_bucket)
+
+                result = self.keel("configure", "--", "--check")
+
+                self.assert_fails(result, "kache_bucket output")
+                self.assertEqual(self.calls("ansible-playbook"), [])
+                self.assertFalse((self.scratch / "inventory.json").exists())
+
+    def test_missing_nodes_output_fails_before_ansible(self):
+        self.write_tofu_outputs({})
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "couldn't read the nodes output")
         self.assertEqual(self.calls("ansible-playbook"), [])
 
     def test_extra_positional_node_is_rejected(self):
@@ -604,10 +687,18 @@ class SecretIsolationTests(ConfigureTestCase):
         self.write_remote_states({"100.64.0.10": "Running"})
 
     def test_ansible_and_ssh_never_see_encryption_or_bws_token(self):
+        self.write_kache_bucket({
+            "name": "personal-kache-20261221",
+            "arn": "arn:aws:s3:::personal-kache-20261221",
+            "region": "us-east-2",
+        })
+
         result = self.keel("configure", "builder-1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(self.only_call("tofu")["has_encryption"])
+        tofu_call = self.only_call("tofu")
+        self.assertEqual(tofu_call["args"], ["-chdir=.", "output", "-json"])
+        self.assertTrue(tofu_call["has_encryption"])
         self.assertFalse(self.ansible_call()["has_encryption"])
         self.assertFalse(self.ansible_call()["has_bws_token"])
         python_calls = self.calls("python3")
@@ -1273,6 +1364,17 @@ class FleetConfigPromptTests(ConfigureTestCase):
         self.assertNotEqual(returncode, 0)
         self.assertIn("no fleet directory at", output)
         self.assertNotIn("Git name", output)
+
+    def test_malformed_kache_bucket_dies_before_prompting(self):
+        self.write_kache_bucket({"name": "personal-kache"})
+
+        returncode, output = self.run_pty("configure")
+
+        self.assertNotEqual(returncode, 0)
+        self.assertIn("kache_bucket output", output)
+        self.assertNotIn("Git name", output)
+        self.assertFalse((self.scratch / "keel.yaml").exists())
+        self.assertEqual(self.calls("ansible-playbook"), [])
 
     def test_a_terminal_prompts_writes_keel_yaml_and_uses_it(self):
         returncode, output = self.run_pty(

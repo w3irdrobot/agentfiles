@@ -430,8 +430,11 @@ export_bootstrap_cidr() {
 	fi
 }
 
+# Matches aws-kache-bucket's name rule so keel init refuses names the
+# module would reject at plan time: "<name>-kache-" must stay within
+# AWS's 37-character bucket_prefix limit without a doubled hyphen.
 valid_fleet_name() {
-	[[ "$1" =~ ^[a-z][a-z0-9-]*$ ]]
+	[[ "$1" =~ ^[a-z][a-z0-9-]{0,29}$ && "$1" != *- ]]
 }
 
 valid_key_name() {
@@ -617,7 +620,7 @@ read_public_key() {
 
 validate_init_values() {
 	if ! valid_fleet_name "$init_name"; then
-		die "invalid fleet name '$init_name'; use lowercase letters, digits, and '-', starting with a letter"
+		die "invalid fleet name '$init_name'; use lowercase letters, digits, and '-', starting with a letter, at most 30 characters, without a trailing hyphen"
 	fi
 	if ! valid_key_name "$init_key_name"; then
 		die "invalid key name '$init_key_name'; use lowercase letters, digits, and '-'"

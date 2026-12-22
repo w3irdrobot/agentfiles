@@ -135,11 +135,21 @@ STUBS = {
     "tofu": RECORD_CALL + textwrap.dedent("""\
         if sys.argv[1:] == ["version"]:
             print("OpenTofu v0.0.0-stub")
-        elif sys.argv[2:] == ["output", "-json", "nodes"]:
-            nodes = scratch / "nodes.json"
-            if not nodes.exists():
-                sys.exit("No outputs found")
-            sys.stdout.write(nodes.read_text())
+        elif sys.argv[2:] == ["output", "-json"]:
+            raw_outputs = scratch / "tofu-outputs.json"
+            if raw_outputs.exists():
+                sys.stdout.write(raw_outputs.read_text())
+            else:
+                nodes = scratch / "nodes.json"
+                if not nodes.exists():
+                    sys.exit("No outputs found")
+                outputs = {"nodes": {"value": json.loads(nodes.read_text())}}
+                bucket = scratch / "kache_bucket.json"
+                if bucket.exists():
+                    outputs["kache_bucket"] = {
+                        "value": json.loads(bucket.read_text())
+                    }
+                sys.stdout.write(json.dumps(outputs))
         """),
     "age": RECORD_CALL + textwrap.dedent("""\
         if sys.argv[1:] == ["--version"]:
@@ -313,6 +323,12 @@ class VerifyTestCase(unittest.TestCase):
     def write_nodes(self, nodes):
         (self.scratch / "nodes.json").write_text(json.dumps(nodes))
 
+    def write_kache_bucket(self, bucket):
+        (self.scratch / "kache_bucket.json").write_text(json.dumps(bucket))
+
+    def write_tofu_outputs(self, outputs):
+        (self.scratch / "tofu-outputs.json").write_text(json.dumps(outputs))
+
     def write_key(self, relative_path, line=FLEET_KEY_A + "\n"):
         path = self.scratch / relative_path
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -379,11 +395,24 @@ class VerifyTestCase(unittest.TestCase):
             f"#!/bin/bash\necho '{home}/.local/share/containers/storage'\n",
         )
         write_exec(bin_dir / "podman-compose", "#!/bin/bash\necho '1.0.0'\n")
-        write_exec(local_bin / "kache", "#!/bin/bash\necho 'kache 2.4.0'\n")
+        write_exec(local_bin / "kache", textwrap.dedent("""\
+            #!/bin/bash
+            case "$*" in
+              --version) echo 'kache 2.4.0' ;;
+              'doctor --json')
+                touch "$HOME/kache-doctor-called"
+                if [[ -f "$HOME/kache-doctor-exit.txt" ]]; then
+                  exit "$(cat "$HOME/kache-doctor-exit.txt")"
+                fi
+                cat "$HOME/kache-doctor.json"
+                ;;
+              *) exit 1 ;;
+            esac
+            """))
 
         (home / ".config/kache").mkdir(parents=True, exist_ok=True)
         (home / ".config/kache/config.toml").write_text(
-            f'[cache]\nlocal_store = "{home}/.cache/kache"\n'
+            f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = true\n'
         )
         (home / ".cargo").mkdir(parents=True, exist_ok=True)
         (home / ".cargo/config.toml").write_text(
@@ -668,7 +697,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_kache_settings_with_suffixed_paths_fail(self):
         home = self.node_home
         (home / ".config/kache/config.toml").write_text(
-            f'[cache]\nlocal_store = "{home}/.cache/kache-old"\n'
+            f'[cache]\nlocal_store = "{home}/.cache/kache-old"\nlocal_only = true\n'
         )
         (home / ".cargo/config.toml").write_text(
             f'[build]\njobs = 4\nrustc-wrapper = "{home}/.local/bin/kache-old"\n'
@@ -679,6 +708,324 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[fail] kache:", result.stdout)
         self.assertIn("missing local_store", result.stdout)
         self.assertIn("missing rustc-wrapper", result.stdout)
+
+    def write_kache_remote_fixture(
+        self,
+        bucket="personal-kache-20261221",
+        region="us-east-2",
+        prefix="artifacts",
+        home=None,
+        doctor_checks=None,
+    ):
+        target_home = home or self.node_home
+        self.write_kache_bucket({
+            "name": bucket,
+            "arn": f"arn:aws:s3:::{bucket}",
+            "region": region,
+        })
+        (target_home / ".config/kache/config.toml").write_text(textwrap.dedent(f"""\
+            [cache]
+            local_store = "{target_home}/.cache/kache"
+            local_only = false
+
+            [cache.remote]
+            type = "s3"
+            bucket = "{bucket}"
+            region = "{region}"
+            prefix = "{prefix}"
+            """))
+        if doctor_checks is None:
+            doctor_checks = [
+                {
+                    "label": "Link layout",
+                    "pass": False,
+                    "optional": False,
+                    "detail": "unrelated local check",
+                },
+                {
+                    "label": "Remote",
+                    "pass": True,
+                    "optional": False,
+                    "detail": f"s3://{bucket}/{prefix}",
+                },
+                {
+                    "label": "Remote access",
+                    "pass": True,
+                    "optional": False,
+                    "detail": "ok",
+                },
+            ]
+        (target_home / "kache-doctor.json").write_text(
+            json.dumps({"schema_version": 1, "command": "doctor", "checks": doctor_checks})
+        )
+
+    def test_kache_remote_passes_with_matching_config_and_doctor(self):
+        self.write_kache_remote_fixture()
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[ok] kache configured (kache 2.4.0, ~/.cache/kache, "
+            "s3://personal-kache-20261221/artifacts, ~/.cargo/config.toml)",
+            result.stdout,
+        )
+        self.assertTrue((self.node_home / "kache-doctor-called").exists())
+        tofu_calls = self.calls("tofu")
+        self.assertEqual(len(tofu_calls), 1)
+        self.assertEqual(tofu_calls[0]["args"], ["-chdir=.", "output", "-json"])
+
+    def test_kache_remote_custom_prefix_matches_config_and_doctor(self):
+        (self.scratch / "keel.yaml").write_text(
+            'defaults:\n  kache_remote_prefix: "team/rust"\n'
+        )
+        self.write_kache_remote_fixture(prefix="team/rust")
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[ok] kache configured (kache 2.4.0, ~/.cache/kache, "
+            "s3://personal-kache-20261221/team/rust, ~/.cargo/config.toml)",
+            result.stdout,
+        )
+
+    def test_kache_remote_doctor_access_failure_fails_verify(self):
+        self.write_kache_remote_fixture(doctor_checks=[
+            {"label": "Remote", "pass": True, "detail": "s3://personal-kache-20261221/artifacts"},
+            {"label": "Remote access", "pass": False, "detail": "NoSuchBucket: bucket missing"},
+        ])
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("[fail] kache:", result.stdout)
+        self.assertIn("NoSuchBucket: bucket missing", result.stdout)
+
+    def test_kache_remote_doctor_remote_mismatch_fails_verify(self):
+        cases = (
+            (
+                "wrong_url",
+                {"label": "Remote", "pass": True, "detail": "s3://other-bucket/artifacts"},
+                "s3://other-bucket/artifacts",
+            ),
+            (
+                "remote_failed",
+                {"label": "Remote", "pass": False, "detail": "invalid remote config"},
+                "kache doctor Remote failed: invalid remote config",
+            ),
+        )
+        for label, remote_check, expected in cases:
+            with self.subTest(case=label):
+                self.write_kache_remote_fixture(doctor_checks=[
+                    remote_check,
+                    {"label": "Remote access", "pass": True, "detail": "ok"},
+                ])
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("[fail] kache:", result.stdout)
+                self.assertIn(expected, result.stdout)
+
+    def test_kache_remote_doctor_exit_and_parse_errors_fail_verify(self):
+        cases = (
+            ("nonzero_exit", "1", None, "failed (exit 1)"),
+            ("timeout", "124", None, "timed out"),
+            ("bad_json", None, "not json", "invalid JSON"),
+            ("missing_checks", None, json.dumps({"schema_version": 1}), "missing checks"),
+            (
+                "missing_access_check",
+                None,
+                json.dumps({"checks": [
+                    {"label": "Remote", "pass": True, "detail": "s3://personal-kache-20261221/artifacts"},
+                ]}),
+                "missing Remote access check",
+            ),
+        )
+        for label, exit_code, payload, expected in cases:
+            with self.subTest(case=label):
+                self.write_kache_remote_fixture()
+                exit_file = self.node_home / "kache-doctor-exit.txt"
+                if exit_code is not None:
+                    exit_file.write_text(exit_code + "\n")
+                else:
+                    exit_file.unlink(missing_ok=True)
+                if payload is not None:
+                    (self.node_home / "kache-doctor.json").write_text(payload)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("[fail] kache:", result.stdout)
+                self.assertIn(expected, result.stdout)
+
+    def test_kache_remote_config_drift_fails_verify(self):
+        home = self.node_home
+        cases = (
+            (
+                "local_only_true",
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = true\n'
+                '[cache.remote]\ntype = "s3"\nbucket = "personal-kache-20261221"\n'
+                'region = "us-east-2"\nprefix = "artifacts"\n',
+                "local_only must be false",
+            ),
+            (
+                "missing_remote_table",
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = false\n',
+                "missing [cache.remote]",
+            ),
+            (
+                "wrong_bucket",
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = false\n'
+                '[cache.remote]\ntype = "s3"\nbucket = "wrong-bucket"\n'
+                'region = "us-east-2"\nprefix = "artifacts"\n',
+                "[cache.remote].bucket mismatch",
+            ),
+            (
+                "wrong_region",
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = false\n'
+                '[cache.remote]\ntype = "s3"\nbucket = "personal-kache-20261221"\n'
+                'region = "us-west-2"\nprefix = "artifacts"\n',
+                "[cache.remote].region mismatch",
+            ),
+            (
+                "wrong_prefix",
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = false\n'
+                '[cache.remote]\ntype = "s3"\nbucket = "personal-kache-20261221"\n'
+                'region = "us-east-2"\nprefix = "other"\n',
+                "[cache.remote].prefix mismatch",
+            ),
+            (
+                "wrong_type",
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = false\n'
+                '[cache.remote]\ntype = "gcs"\nbucket = "personal-kache-20261221"\n'
+                'region = "us-east-2"\nprefix = "artifacts"\n',
+                "[cache.remote].type must be s3",
+            ),
+            (
+                "invalid_toml",
+                "[cache\nnot valid toml",
+                "not valid TOML",
+            ),
+        )
+        for label, config_text, expected in cases:
+            with self.subTest(case=label):
+                self.write_kache_remote_fixture()
+                (home / ".config/kache/config.toml").write_text(config_text)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("[fail] kache:", result.stdout)
+                self.assertIn(expected, result.stdout)
+
+    def test_kache_local_only_skips_doctor_when_bucket_absent_or_null(self):
+        for label, write_null in (("absent", False), ("null", True)):
+            with self.subTest(case=label):
+                (self.node_home / "kache-doctor-called").unlink(missing_ok=True)
+                bucket_file = self.scratch / "kache_bucket.json"
+                if write_null:
+                    self.write_kache_bucket(None)
+                else:
+                    bucket_file.unlink(missing_ok=True)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn(
+                    "[ok] kache configured (kache 2.4.0, ~/.cache/kache, ~/.cargo/config.toml)",
+                    result.stdout,
+                )
+                self.assertFalse((self.node_home / "kache-doctor-called").exists())
+
+    def test_kache_remote_false_per_node_runs_local_only_without_doctor(self):
+        self.write_kache_bucket({
+            "name": "personal-kache-20261221",
+            "arn": "arn:aws:s3:::personal-kache-20261221",
+            "region": "us-east-2",
+        })
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            nodes:
+              builder-1:
+                kache_remote: false
+            """))
+
+        result = self.keel("verify", "builder-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[ok] kache configured (kache 2.4.0, ~/.cache/kache, ~/.cargo/config.toml)",
+            result.stdout,
+        )
+        self.assertFalse((self.node_home / "kache-doctor-called").exists())
+
+    def test_kache_local_only_with_stale_remote_config_fails_verify(self):
+        home = self.node_home
+        cases = (
+            (
+                "local_only_false_no_bucket",
+                False,
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = false\n',
+                "local_only must be true",
+            ),
+            (
+                "stale_remote_table_no_bucket",
+                False,
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = true\n'
+                '[cache.remote]\ntype = "s3"\nbucket = "stale"\nregion = "us-east-2"\nprefix = "artifacts"\n',
+                "must not define [cache.remote]",
+            ),
+            (
+                "stale_remote_table_with_kache_remote_false",
+                True,
+                f'[cache]\nlocal_store = "{home}/.cache/kache"\nlocal_only = false\n'
+                '[cache.remote]\ntype = "s3"\nbucket = "personal-kache-20261221"\n'
+                'region = "us-east-2"\nprefix = "artifacts"\n',
+                "must not define [cache.remote]",
+            ),
+        )
+        for label, with_bucket, config_text, expected in cases:
+            with self.subTest(case=label):
+                (self.node_home / "kache-doctor-called").unlink(missing_ok=True)
+                bucket_file = self.scratch / "kache_bucket.json"
+                keel_yaml = self.scratch / "keel.yaml"
+                if with_bucket:
+                    self.write_kache_bucket({
+                        "name": "personal-kache-20261221",
+                        "arn": "arn:aws:s3:::personal-kache-20261221",
+                        "region": "us-east-2",
+                    })
+                    keel_yaml.write_text("defaults:\n  kache_remote: false\n")
+                else:
+                    bucket_file.unlink(missing_ok=True)
+                    keel_yaml.unlink(missing_ok=True)
+                (home / ".config/kache/config.toml").write_text(config_text)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("[fail] kache:", result.stdout)
+                self.assertIn(expected, result.stdout)
+                self.assertFalse((self.node_home / "kache-doctor-called").exists())
+
+    def test_malformed_kache_bucket_output_fails_verify_before_ssh(self):
+        cases = (
+            ("non_object", "personal-kache"),
+            ("missing_region", {"name": "personal-kache"}),
+            ("empty_name", {"name": "", "region": "us-east-2"}),
+        )
+        for label, bad_bucket in cases:
+            with self.subTest(case=label):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                self.write_kache_bucket(bad_bucket)
+
+                result = self.keel("verify", "builder-1")
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("kache_bucket output", result.stderr)
+                self.assertEqual(self.calls("python3"), [])
+                self.assertEqual(self.calls("ssh"), [])
 
     def test_ssh_connection_failure_exits_nonzero(self):
         self.ssh_config["fail_addresses"] = ["100.64.0.10"]

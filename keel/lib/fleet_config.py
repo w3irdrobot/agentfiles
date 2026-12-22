@@ -12,6 +12,7 @@ import argparse
 from dataclasses import dataclass
 import json
 from pathlib import Path
+import re
 import sys
 
 try:
@@ -45,6 +46,13 @@ SETTINGS = (
     Setting("podman", "bool", True, "keel_enable_podman"),
     Setting("kache", "bool", True, "keel_enable_kache"),
     Setting("kache_max_size", "string", "50GiB", "keel_kache_max_size"),
+    Setting("kache_remote", "bool", True, "keel_enable_kache_remote"),
+    Setting(
+        "kache_remote_prefix",
+        "prefix",
+        "artifacts",
+        "keel_kache_remote_prefix",
+    ),
     Setting("cargo_jobs", "positive_int", 4, "keel_cargo_jobs"),
     Setting("git_name", "string", "", "keel_git_name"),
     Setting("git_email", "string", "", "keel_git_email"),
@@ -71,6 +79,7 @@ SETTINGS = (
 )
 SETTING_BY_KEY = {setting.key: setting for setting in SETTINGS}
 TOP_LEVEL_KEYS = frozenset(("defaults", "nodes"))
+PREFIX_RE = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 
 
 def parse_args(argv):
@@ -197,6 +206,16 @@ def validate_value(setting, value, where):
     elif setting.kind == "string":
         if not isinstance(value, str):
             raise ConfigError(f"{where} must be a string")
+    elif setting.kind == "prefix":
+        is_valid_prefix = (
+            isinstance(value, str) and PREFIX_RE.fullmatch(value) is not None
+        )
+        if not is_valid_prefix:
+            raise ConfigError(
+                f"{where} must be a non-empty slash-separated path prefix "
+                "(letters, digits, '.', '_', '-', no leading/trailing slashes "
+                "or empty segments)"
+            )
     elif setting.kind == "mapping":
         validate_mapping(value, where)
 

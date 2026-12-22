@@ -397,13 +397,18 @@ class NodeGuidanceTest(unittest.TestCase):
         "keel_agentfiles_dest", "keel_agentfiles_branch", "keel_agentfiles_tools",
         "keel_enable_agentfiles_pull_timer", "keel_enable_capstan",
         "keel_nix_max_jobs", "keel_nix_cores", "keel_cargo_jobs",
-        "keel_enable_kache", "keel_kache_max_size", "keel_enable_podman",
-        "keel_enable_git_signing",
+        "keel_enable_kache", "keel_kache_max_size", "keel_enable_kache_remote",
+        "keel_kache_remote_prefix", "keel_kache_bucket", "keel_kache_region",
+        "keel_enable_podman", "keel_enable_git_signing",
     }
 
-    def render_node_md(self, keel_yaml=None):
+    def render_node_md(self, keel_yaml=None, extra_vars=None, omit_vars=()):
         with tempfile.TemporaryDirectory() as tmp:
             extra = fleet_hostvars(keel_yaml)
+            if extra_vars:
+                extra.update(extra_vars)
+            for name in omit_vars:
+                extra.pop(name, None)
             template = {
                 "name": "Render node.md",
                 "ansible.builtin.template": {
@@ -436,6 +441,54 @@ class NodeGuidanceTest(unittest.TestCase):
         self.assertIn("No Rust compiler cache is configured.", text)
         self.assertNotIn("Podman", text)
         self.assertIn("Nothing updates that checkout automatically.", text)
+
+    def test_describes_shared_s3_kache_remote_when_active(self):
+        text = self.render_node_md(
+            "defaults:\n  kache_remote_prefix: 'team/artifacts'\n",
+            extra_vars={
+                "keel_kache_bucket": "personal-kache-12345",
+                "keel_kache_region": "us-east-2",
+            },
+        )
+        self.assertIn("Its local store is ~/.cache/kache", text)
+        self.assertIn("50GiB budget", text)
+        self.assertIn("s3://personal-kache-12345/team/artifacts", text)
+        self.assertIn("in us-east-2", text)
+        # Whitespace-normalized so the assertion survives line re-wrapping.
+        self.assertIn(
+            "authenticated via the node's EC2 instance profile",
+            " ".join(text.split()),
+        )
+        self.assertNotIn("local-only", text)
+
+    def test_keeps_local_only_kache_text_when_remote_disabled_or_unset(self):
+        disabled = self.render_node_md(
+            "defaults:\n  kache_remote: false\n",
+            extra_vars={
+                "keel_kache_bucket": "personal-kache-12345",
+                "keel_kache_region": "us-east-2",
+            },
+        )
+        self.assertIn("Its local-only store is ~/.cache/kache", disabled)
+        self.assertNotIn("s3://", disabled)
+
+        missing_region = self.render_node_md(
+            extra_vars={"keel_kache_bucket": "personal-kache-12345"},
+        )
+        self.assertIn("Its local-only store is ~/.cache/kache", missing_region)
+        self.assertNotIn("s3://", missing_region)
+
+        # Standalone rendering without any of the new kache remote variables.
+        standalone = self.render_node_md(
+            omit_vars=(
+                "keel_enable_kache_remote",
+                "keel_kache_remote_prefix",
+                "keel_kache_bucket",
+                "keel_kache_region",
+            ),
+        )
+        self.assertIn("Its local-only store is ~/.cache/kache", standalone)
+        self.assertNotIn("s3://", standalone)
 
     def test_has_no_workstation_paths(self):
         text = self.render_node_md()

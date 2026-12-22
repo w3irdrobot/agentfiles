@@ -69,6 +69,27 @@
         owner: "{{ keel_exec_user }}"
         group: "{{ keel_exec_user }}"
         mode: "0600"
+      register: keel_kache_config
+
+    # Kache's daemon starts on demand and exits after idle timeout (D-107).
+    # Stop any running daemon after a binary or config change so the next build
+    # picks up the new version or remote settings; `daemon stop` exits 0 when
+    # no daemon is running.
+    - name: Stop running Kache daemon after config or binary change
+      ansible.builtin.command:
+        argv:
+          - "/home/{{ keel_exec_user }}/.local/bin/kache"
+          - daemon
+          - stop
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment:
+        HOME: "/home/{{ keel_exec_user }}"
+        KACHE_CONFIG: "/home/{{ keel_exec_user }}/.config/kache/config.toml"
+      changed_when: false
+      when: >-
+        not ansible_check_mode
+        and ((keel_kache_build is changed) or (keel_kache_config is changed))
 
 - name: Ensure ~/.cargo exists
   ansible.builtin.file:
