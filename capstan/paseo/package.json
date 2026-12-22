@@ -3,10 +3,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "node --test src/connection.test.ts"
   },
   "dependencies": {
-    "@getpaseo/client": "0.19.1"
+    "@getpaseo/client": "0.22.3"
   },
   "devDependencies": {
     "@types/node": "22.20.7",

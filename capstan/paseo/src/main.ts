@@ -12,17 +12,16 @@
 // Node runs this file directly with type stripping, so it uses only erasable
 // TypeScript syntax and needs no build step.
 
-import { readFileSync } from "node:fs";
-import { homedir } from "node:os";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
 import { parseArgs } from "node:util";
-import { createPaseoClient } from "@getpaseo/client";
+import { createPaseoApi } from "@getpaseo/client";
 import type {
   PaseoApi,
   PaseoClient,
-  PaseoClientConfig,
   PaseoWorkspaceHandle,
 } from "@getpaseo/client";
+import { createHostClient } from "@getpaseo/client/node";
+import { formatConnectError, paseoHome, resolveLocalConnection } from "./connection.ts";
 
 const USAGE = `usage: capstan-paseo <command> [options]
 
@@ -75,36 +74,40 @@ type Options = {
   options?: string;
 };
 
-// The CLI authenticates to its own daemon with the local credential file rather
-// than the daemon password. createPaseoClient forwards this option to the
-// underlying DaemonClient, but PaseoClientConfig doesn't declare it in 0.19.1.
-type LocalClientConfig = PaseoClientConfig & { localCredential: () => string };
-
-function paseoHome(): string {
-  return process.env.PASEO_HOME ?? join(homedir(), ".paseo");
-}
-
-// The daemon's own config says where it listens; the CLI reads the same file.
-function daemonUrl(): string {
-  const configPath = join(paseoHome(), "config.json");
-  const config = JSON.parse(readFileSync(configPath, "utf8"));
-  const listen: unknown = config?.daemon?.listen;
-  const isHostAndPort = typeof listen === "string" && /^[^/]+:\d+$/.test(listen);
-  if (!isHostAndPort) {
-    throw new Error(`unsupported daemon.listen in ${configPath}: ${String(listen)}`);
-  }
-  return `ws://${listen}/ws`;
-}
-
-function localCredential(): string {
-  return readFileSync(join(paseoHome(), "local-credential"), "utf8").trim();
-}
-
 async function connect(): Promise<PaseoClient> {
-  const config: LocalClientConfig = { url: daemonUrl(), localCredential };
-  const client = createPaseoClient(config);
-  await client.connect();
-  return client;
+  const home = paseoHome();
+  const target = await resolveLocalConnection(home);
+  const daemonClient = createHostClient(target.endpoint, {
+    clientId: `capstan-paseo-${randomUUID()}`,
+    clientType: "cli",
+    capabilities: { projectless_workspaces: true },
+    ...(target.password ? { password: target.password } : {}),
+    ...(target.legacyLocalCredential
+      ? { legacyLocalCredential: target.legacyLocalCredential }
+      : {}),
+    reconnect: { enabled: false },
+  });
+  const api = createPaseoApi(daemonClient);
+  const close = async () => {
+    try {
+      await api.dispose();
+    } finally {
+      await daemonClient.close();
+    }
+  };
+  try {
+    await daemonClient.connect();
+  } catch (error) {
+    await close().catch(() => undefined);
+    throw formatConnectError(error, target, home);
+  }
+  return {
+    ...api,
+    connect: () => daemonClient.connect(),
+    close,
+    ensureConnected: () => daemonClient.ensureConnected(),
+    getConnectionState: () => daemonClient.getConnectionState(),
+  };
 }
 
 // Runs `action` against this daemon or a connected host, releasing the host scope after.
