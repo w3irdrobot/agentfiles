@@ -1452,12 +1452,14 @@ verify_print_checklist() {
 
 verify_one_node() {
 	local target="$1" address="$2" nodes_json="$3" hostvars_json="$4"
-	local exec_user enable_podman enable_kache enable_kache_remote kache_remote_prefix
+	local exec_user node_role
+	local enable_podman enable_kache enable_kache_remote kache_remote_prefix
 	local git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
 	local enable_paseo enable_anytype capstan_backends enable_gui enable_playwright
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
+	node_role="$(verify_hostvar "$hostvars_json" "$target" keel_node_role)"
 	enable_podman="$(verify_hostvar "$hostvars_json" "$target" keel_enable_podman)"
 	enable_kache="$(verify_hostvar "$hostvars_json" "$target" keel_enable_kache)"
 	enable_kache_remote="$(verify_hostvar "$hostvars_json" "$target" keel_enable_kache_remote)"
@@ -1480,7 +1482,7 @@ verify_one_node() {
 	verify_checklist_lines=()
 	verify_checklist_count=0
 
-	printf 'keel verify: %s (%s)\n' "$target" "$address"
+	printf 'keel verify: %s [%s] (%s)\n' "$target" "$node_role" "$address"
 	verify_run_root_probe "$address" "$exec_user"
 	verify_run_keys_probe "$address" "$exec_user" \
 		"$verify_root_keys" "$verify_agent_keys"
@@ -1516,7 +1518,7 @@ verify_fleet() {
 	verify_validate_nodes "$nodes"
 	verify_read_kache_bucket "$outputs"
 	if ! fleet_hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
-		--fleet "$fleet" <<<"$nodes")"; then
+		--fleet "$fleet" --fleet-name "$fleet_name" <<<"$nodes")"; then
 		die "couldn't build the fleet configuration from $fleet/keel.yaml"
 	fi
 	if ! verify_playwright_packages="$(verify_playwright_package_list)"; then

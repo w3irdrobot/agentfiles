@@ -1101,10 +1101,11 @@ view_node() {
 	fi
 
 	load_fleet_node
-	local nodes="$fleet_nodes" hostvars gui_enabled user
+	local nodes="$fleet_nodes" hostvars gui_enabled user fleet_name
+	fleet_name="$(resolve_fleet_name "$fleet")"
 
 	if ! hostvars="$("$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
-		--fleet "$fleet" <<<"$nodes")"; then
+		--fleet "$fleet" --fleet-name "$fleet_name" <<<"$nodes")"; then
 		die "couldn't build the fleet configuration from $fleet/keel.yaml"
 	fi
 	# shellcheck disable=SC2016

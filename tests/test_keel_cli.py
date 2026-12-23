@@ -1390,7 +1390,7 @@ VNCVIEWER = RECORD_CALL + textwrap.dedent("""\
         time.sleep(60)
     """)
 
-GUI_KEEL_YAML = "nodes:\n  builder-1:\n    gui: true\n"
+GUI_KEEL_YAML = "nodes:\n  personal-1:\n    gui: true\n"
 
 
 @unittest.skipUnless(REAL_JQ, "keel view reads the nodes output with jq; none on PATH")
@@ -1399,7 +1399,7 @@ class ViewTests(KeelTestCase):
         super().setUp()
         self.use_real_jq()
         (self.scratch / "nodes.json").write_text(json.dumps(
-            {"builder-1": NODES["builder-1"], "builder-2": NODES["builder-1"]}
+            {"personal-1": NODES["builder-1"], "personal-2": NODES["builder-1"]}
         ))
         (self.scratch / "keel.yaml").write_text(GUI_KEEL_YAML)
         for name, stub in (("ssh", VIEW_SSH), ("vncviewer", VNCVIEWER)):
@@ -1441,7 +1441,7 @@ class ViewTests(KeelTestCase):
         key.parent.mkdir(parents=True)
         key.write_text("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAItest test@example\n")
 
-        result = self.view("builder-1")
+        result = self.view("personal-1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         ssh_args = self.only_call("ssh")["args"]
@@ -1453,7 +1453,7 @@ class ViewTests(KeelTestCase):
         self.assertTrue((self.scratch / "viewer-connected").exists())
 
     def test_view_closes_the_tunnel_when_the_viewer_exits(self):
-        result = self.view("builder-1")
+        result = self.view("personal-1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse(self.tunnel_is_running())
@@ -1461,7 +1461,7 @@ class ViewTests(KeelTestCase):
     def test_view_closes_the_tunnel_on_ctrl_c(self):
         (self.scratch / "viewer-stays-open").touch()
         keel = subprocess.Popen(
-            [str(self.keel_bin), "view", "builder-1"],
+            [str(self.keel_bin), "view", "personal-1"],
             env=self.environment, cwd=self.scratch, stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True,
         )
@@ -1480,18 +1480,38 @@ class ViewTests(KeelTestCase):
         self.assertEqual(returncode, 130)
         self.assertFalse(self.tunnel_is_running())
 
+    def test_view_resolves_roles_with_the_fleet_name_not_the_directory(self):
+        # terraform.tfvars names the fleet "viewfleet"; the scratch directory
+        # is named "personal". Without --fleet-name, fleet_config.py would
+        # look for personal-1 and view would exit before opening the tunnel.
+        (self.scratch / "terraform.tfvars").write_text(
+            'fleet_name = "viewfleet"\n'
+        )
+        (self.scratch / "nodes.json").write_text(json.dumps(
+            {"viewfleet-1": NODES["builder-1"], "viewfleet-2": NODES["builder-1"]}
+        ))
+        (self.scratch / "keel.yaml").write_text(
+            "nodes:\n  viewfleet-1:\n    gui: true\n"
+        )
+        self.onboard_stub_fleet("viewfleet")
+
+        result = self.view("viewfleet-1")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.scratch / "viewer-connected").exists())
+
     def test_view_stops_without_a_viewer_when_the_tunnel_fails(self):
         (self.scratch / "tunnel-fails").touch()
 
-        result = self.view("builder-1")
+        result = self.view("personal-1")
 
-        self.assert_fails(result, "the SSH tunnel to builder-1 exited")
+        self.assert_fails(result, "the SSH tunnel to personal-1 exited")
         self.assertEqual(self.calls("vncviewer"), [])
 
     def test_view_refuses_a_node_without_gui(self):
-        result = self.view("builder-2")
+        result = self.view("personal-2")
 
-        self.assert_fails(result, "node builder-2 has no desktop; set gui: true")
+        self.assert_fails(result, "node personal-2 has no desktop; set gui: true")
         self.assertEqual(self.calls("ssh"), [])
 
     def write_uname_stub(self, system_name):
@@ -1503,7 +1523,7 @@ class ViewTests(KeelTestCase):
         self.write_uname_stub("Linux")
         (self.bin_dir / "vncviewer").unlink()
 
-        result = self.view("builder-1")
+        result = self.view("personal-1")
 
         self.assert_fails(result, f"vncviewer missing at {self.tools}; rebuild keel-tools with:")
         self.assertIn(
@@ -1517,7 +1537,7 @@ class ViewTests(KeelTestCase):
         self.write_uname_stub("Darwin")
         (self.bin_dir / "vncviewer").unlink()
 
-        result = self.view("builder-1")
+        result = self.view("personal-1")
 
         self.assert_fails(
             result,

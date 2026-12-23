@@ -151,9 +151,14 @@ defaults:
       backend: anytype
       space: Personal
   agentfiles_pull_timer: true
+  hindsight: false
+  hindsight_maple_proxy: true
+  hindsight_llm_provider: "openai"
+  hindsight_llm_model: "deepseek-v4-1-flash-1214"
 
 nodes:
   personal-1:
+    role: primary   # optional: <fleet>-1 (or the sole node) defaults to primary
     agy: false
     kache_remote: false
 ```
@@ -167,7 +172,15 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
 `paseo_relay` (`false`), `anytype` (`false`), `gui` (`false`),
 `playwright` (`false`), `capstan` (`true`), and `agentfiles_pull_timer`
-(`true`). `capstan_backends` is absent by default:
+(`true`). The Hindsight keys configure the fleet's shared Hindsight memory
+(D-114): `hindsight` (`false`), `hindsight_maple_proxy` (`true`),
+`hindsight_llm_provider` (`"openai"`), `hindsight_llm_model`
+(`"deepseek-v4-1-flash-1214"`, used through Maple Proxy), and
+`hindsight_llm_base_url` (`""`, for your own OpenAI-compatible endpoint with
+`hindsight_maple_proxy: false`). A worker with `hindsight: true` also requires
+it on the primary, a `hindsight: true` primary requires `podman: true`, and
+on a `hindsight: true` primary `hindsight_maple_proxy: true` together with a
+non-empty `hindsight_llm_base_url` is rejected. `capstan_backends` is absent by default:
 a mapping in the shape of `~/.config/capstan/backends.yaml`'s `repos:` stanza
 (each key a repository path, each value a mapping with a non-empty string
 `backend` and only string values). When set, `keel configure` writes it to
@@ -176,6 +189,16 @@ and a node-level value replaces the default whole (D-080). Both
 `keel configure` and `keel verify` parse `keel.yaml` through
 `keel/lib/fleet_config.py`, which rejects unknown keys, wrong types, and
 unknown node names.
+
+`role` is a per-node key (`primary` or `worker`) and is rejected under
+`defaults`. Every fleet resolves exactly one primary (D-113): an explicit
+`role: primary` wins, and without one the sole node of a single-node fleet
+and `<fleet>-1` of a multi-node fleet default to primary unless they say
+`role: worker`. Zero or multiple primaries fail validation, so a multi-node
+fleet whose names don't include `<fleet>-1` sets `role: primary` explicitly.
+`fleet_config.py` emits `keel_node_role` and `keel_primary_node` for every
+node, `keel verify` prints the role in each node's header, and `node.md`
+records it.
 
 With `kache: true`, Kache uses the fleet's S3 bucket by default when the
 `kache_bucket` OpenTofu output provides a name and region. Set

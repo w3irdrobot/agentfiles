@@ -400,6 +400,7 @@ class NodeGuidanceTest(unittest.TestCase):
         "keel_enable_kache", "keel_kache_max_size", "keel_enable_kache_remote",
         "keel_kache_remote_prefix", "keel_kache_bucket", "keel_kache_region",
         "keel_enable_podman", "keel_enable_git_signing",
+        "keel_node_role",
     }
 
     def render_node_md(self, keel_yaml=None, extra_vars=None, omit_vars=()):
@@ -434,6 +435,18 @@ class NodeGuidanceTest(unittest.TestCase):
 
     def test_knowledge_base_is_disabled(self):
         self.assertRegex(self.render_node_md(), r"## Knowledge base\n\nDisabled\.")
+
+    def test_records_the_nodes_fleet_role(self):
+        primary = self.render_node_md()
+        self.assertIn("Fleet role: primary.", " ".join(primary.split()))
+
+        worker = self.render_node_md(extra_vars={"keel_node_role": "worker"})
+        self.assertIn("Fleet role: worker.", " ".join(worker.split()))
+
+    def test_fleet_role_defaults_to_primary_without_the_hostvar(self):
+        # Standalone rendering, without fleet_config.py's hostvars.
+        standalone = self.render_node_md(omit_vars=("keel_node_role",))
+        self.assertIn("Fleet role: primary.", " ".join(standalone.split()))
 
     def test_follows_disabled_toggles(self):
         text = self.render_node_md("defaults:\n  kache: false\n  podman: false\n"

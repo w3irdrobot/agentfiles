@@ -21,6 +21,9 @@ file alone, so edit it here when the node changes.
 {% else %}
 - Nothing updates that checkout automatically.
 {% endif %}
+- Fleet role: {{ keel_node_role | default('primary') }}. The primary hosts
+  fleet-wide services (Hindsight memory when enabled); workers connect to the
+  primary over Tailscale.
 
 ## Storage and runtime
 

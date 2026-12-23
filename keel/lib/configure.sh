@@ -70,9 +70,9 @@ configure_ansible_ssh_common_args() {
 # The nodes JSON is non-secret and the caller has already unset TF_ENCRYPTION
 # and BWS_ACCESS_TOKEN, so the helper cannot pass them to Python or Ansible.
 configure_fleet_hostvars() {
-	local nodes_json="$1"
+	local nodes_json="$1" fleet_name="$2"
 	"$PYTHON" "$(agentfiles_root)/keel/lib/fleet_config.py" \
-		--fleet "$fleet" <<<"$nodes_json"
+		--fleet "$fleet" --fleet-name "$fleet_name" <<<"$nodes_json"
 }
 
 # The fleet's login keys, read and validated once per run: the inventory
@@ -248,7 +248,7 @@ configure_build_inventory() {
 	local -a host_entries=()
 	local index
 
-	if ! fleet_hostvars="$(configure_fleet_hostvars "$nodes_json")"; then
+	if ! fleet_hostvars="$(configure_fleet_hostvars "$nodes_json" "$fleet_name")"; then
 		die "couldn't build the fleet configuration from $fleet/keel.yaml"
 	fi
 	checkout="$(agentfiles_root)"
