@@ -50,7 +50,8 @@ from pathlib import Path
 scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
 call = {"command": Path(sys.argv[0]).name, "args": sys.argv[1:],
         "bootstrap_ssh_cidr": os.environ.get("TF_VAR_bootstrap_ssh_cidr"),
-        "has_encryption": "TF_ENCRYPTION" in os.environ}
+        "has_encryption": "TF_ENCRYPTION" in os.environ,
+        "term": os.environ.get("TERM")}
 with open(scratch / "calls.jsonl", "a") as log:
     log.write(json.dumps(call) + "\\n")
 """
@@ -1323,6 +1324,44 @@ class SshTests(KeelTestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(self.only_call("ssh")["args"], ["w3irdrobot@198.51.100.10", "-h"])
+
+    def test_ssh_rewrites_ghostty_term_in_environment_without_setenv_flag(self):
+        self.environment["TERM"] = "xterm-ghostty"
+
+        for with_keys in (False, True):
+            with self.subTest(with_keys=with_keys):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                if with_keys:
+                    self.write_key("keys/agent/alex.pub")
+                    expected_args = [
+                        "-o", "IdentitiesOnly=yes",
+                        "-i", "./keys/agent/alex.pub",
+                        "w3irdrobot@198.51.100.10",
+                    ]
+                else:
+                    expected_args = ["w3irdrobot@198.51.100.10"]
+
+                result = self.keel("ssh", "builder-1")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                ssh_call = self.only_call("ssh")
+                self.assertEqual(ssh_call["term"], "xterm-256color")
+                self.assertEqual(ssh_call["args"], expected_args)
+                self.assertEqual(self.only_call("tofu")["term"], "xterm-ghostty")
+
+    def test_ssh_preserves_other_term_values_and_unset_term(self):
+        for term in ("tmux-256color", "xterm-256color", "dumb", None):
+            with self.subTest(term=term):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                if term is None:
+                    self.environment.pop("TERM", None)
+                else:
+                    self.environment["TERM"] = term
+
+                result = self.keel("ssh", "builder-1")
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self.only_call("ssh")["term"], term)
 
     def test_an_unknown_node_fails(self):
         result = self.keel("ssh", "builder-9")
