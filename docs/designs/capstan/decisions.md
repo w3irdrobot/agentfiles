@@ -719,6 +719,12 @@ reached 22,000 lines without anyone being asked.
 **Tradeoff:** Line counts are a crude measure and the estimate is a guess, so
 a good feature will sometimes trip it. It costs one question when that happens.
 
+Amended (2026-12-23): exclude design docs (the feature's design directory,
+decisions, tickets, and any other design docs on the branch) from both the
+plan's expected size and Hamster's `git diff --shortstat` check via
+`':(exclude)...'` pathspecs. Design prose and ticket plans aren't code changes
+and shouldn't inflate how big a PR looks.
+
 ## D-037 — A feature can stack on another feature's branch
 
 Accepted: 2026-12-17

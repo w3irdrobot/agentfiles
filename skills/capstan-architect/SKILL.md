@@ -123,11 +123,12 @@ to start with the ID.
   decision, in `blockers`, so Hamster never starts that ticket blind.
 
 Give the plan an expected size: a rough count of changed lines for the whole
-feature, tests included. For `repo-files` it goes on the `Expected size` line
-of `tickets/README.md`; for an external backend, put it in the design body.
-Hamster measures the branch against it after every merge and asks the user
-when it passes twice that, so estimate honestly instead of low, and tell the
-user the number when you show them the plan.
+feature, tests included, excluding design docs. For `repo-files` it goes on
+the `Expected size` line of `tickets/README.md`; for an external backend, put
+it in the design body. Hamster measures the branch against it after every
+merge (excluding design docs) and asks the user when it passes twice that, so
+estimate honestly instead of low, and tell the user the number when you show
+them the plan.
 
 Run `capstan-plan <ticket directory>` for `repo-files`, or
 `capstan-plan --feature <feature> --repo <checkout>` for a configured backend,

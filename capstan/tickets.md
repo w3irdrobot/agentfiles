@@ -62,8 +62,9 @@ or `--clear-blockers` when none remain — or the working copy on `repo-files`
 ([D-034](../docs/designs/capstan/decisions.md#d-034--plans-reach-the-real-thing-before-they-widen)).
 
 On `repo-files`, the ticket directory's `README.md` carries the plan's
-`Expected size` in changed lines; an external backend puts it in the design
-body. Hamster measures the feature branch against it after every merge
+`Expected size` in changed lines, excluding design docs; an external backend
+puts it in the design body. Hamster measures the feature branch against it
+after every merge, excluding design docs from the diff
 ([D-036](../docs/designs/capstan/decisions.md#d-036--plans-carry-a-size-estimate-and-hamster-watches-it)).
 
 Hamster also dispatches feature checks under reserved IDs: `qa-linux` and

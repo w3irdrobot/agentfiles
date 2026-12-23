@@ -151,13 +151,18 @@ Archive with `capstan-paseo archive-agent --agent <id>`, adding
 reaches this one. Leave the workspace; `capstan-cleanup` removes it
 after the PR merges.
 
-After each merge, record the branch's size next to the plan's estimate:
-`git diff --shortstat origin/<base>...origin/feat/<feature>`, counting
-insertions plus deletions. Nobody else in the pipeline watches the total, and
-every QA round and fix ticket only adds to it. When it passes twice the
-expected size, let running workers finish but dispatch nothing new, and ask
-the user: show the estimate, the total, and the tickets that ran largest, and
-recommend carrying on, trimming the remaining tickets, or stopping.
+After each merge, record the branch's size next to the plan's estimate,
+excluding any design docs (such as the feature's design directory, its
+decisions and tickets, and any other design docs on the branch):
+`git diff --shortstat origin/<base>...origin/feat/<feature> -- . ':(exclude)<design-doc path>'`,
+repeating `':(exclude)...'` for each design-doc directory or file (for
+example `docs/designs/<feature>`), or omitting the pathspecs when the branch
+touches no design docs. Count insertions plus deletions. Nobody else in the
+pipeline watches the total, and every QA round and fix ticket only adds to it.
+When it passes twice the expected size, let running workers finish but dispatch
+nothing new, and ask the user: show the estimate, the total, and the tickets
+that ran largest, and recommend carrying on, trimming the remaining tickets, or
+stopping.
 
 ### Tickets waiting on a trial
 
