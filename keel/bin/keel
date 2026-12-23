@@ -1038,6 +1038,15 @@ ssh_to_node() {
 		count=$((count + 1))
 	done < <(ssh_key_options "$user")
 
+	# Ghostty sets TERM=xterm-ghostty and relies on an interactive shell wrapper
+	# around ssh to rewrite it; keel execs ssh directly, and Fedora nodes don't
+	# ship the xterm-ghostty terminfo entry. Update TERM in ssh's environment
+	# instead of passing -o SetEnv=TERM=... so ~/.ssh/config SetEnv rules stay
+	# intact.
+	if [[ "${TERM:-}" == "xterm-ghostty" ]]; then
+		export TERM="xterm-256color"
+	fi
+
 	if ((count == 0)); then
 		exec ssh "$user@$resolved_node_address" "$@"
 	fi
