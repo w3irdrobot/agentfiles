@@ -115,11 +115,12 @@ def status(argv):
     # Only hosts whose agents were listed own them; a stale duplicate registration
     # of the same machine shares its server ID but contributed no agents.
     labels_by_server = {host.server_id: host.label for host in fleet_hosts if host.agents_known}
-    print(f"{'HOST':<16} {'OS':<8} {'ONLINE':<7} {'HEAVY':<9} RESERVED FOR")
+    print(f"{'HOST':<16} {'OS':<8} {'ONLINE':<7} {'HEAVY':<9} RESERVED SLOT")
     for host in fleet_hosts:
         online = "yes" if host.online else "no"
+        reserved = f"1 for {host.reserve_for}" if host.reserve_for else "-"
         print(f"{host.label:<16} {host.os or '-':<8} {online:<7} "
-              f"{describe_slots(host, counts):<9} {host.reserve_for or '-'}")
+              f"{describe_slots(host, counts):<9} {reserved}")
 
     if not agents:
         print("\nNo Capstan agents.")
@@ -807,8 +808,6 @@ def place_ticket(repo, key, feature, ticket, role, pick):
     the job. Returns the host, placement, and the model picked there.
     """
     _, fleet_hosts, counts = fleet_state()
-    has_hook = workspaces.node_hook(key) is not None
-    fleet_hosts = dispatch.hosts_for_repo(fleet_hosts, ticket.os, has_hook)
     picks, refused = {}, []
     for host in fleet_hosts:
         if host.online and ticket.os in (hosts.ANY_OS, host.os):

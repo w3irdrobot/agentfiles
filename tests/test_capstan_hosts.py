@@ -54,10 +54,19 @@ class HeavySlotCountingTests(unittest.TestCase):
 
 
 class HostPreferenceTests(unittest.TestCase):
-    def test_any_os_job_prefers_linux_over_a_roomier_unreserved_mac(self):
+    def test_any_os_job_picks_host_with_more_usable_slots_regardless_of_os(self):
         open_mac = tagged_host("srv_open_mac", "open-mac", {"os": "macos", "max_heavy": "4"})
 
-        choice = hosts.choose_host([open_mac, LINUX], {}, "any")
+        choice = hosts.choose_host([LINUX, open_mac], {}, "any")
+
+        self.assertEqual(choice.host, open_mac)
+
+    def test_any_os_job_prefers_unreserved_host_over_reserved_host(self):
+        roomy_reserved_mac = tagged_host(
+            "srv_mac", "mac-mini",
+            {"os": "macos", "max_heavy": "4", "reserve_for": "macos"})
+
+        choice = hosts.choose_host([roomy_reserved_mac, LINUX], {}, "any")
 
         self.assertEqual(choice.host, LINUX)
 
@@ -69,6 +78,17 @@ class ReservedSlotTests(unittest.TestCase):
         choice = hosts.choose_host(FLEET, counts, "any")
 
         self.assertIsNone(choice.host)
+
+    def test_any_os_job_takes_unreserved_slot_on_multi_slot_reserved_mac(self):
+        two_slot_mac = tagged_host(
+            "srv_mac", "mac-mini",
+            {"os": "macos", "max_heavy": "2", "reserve_for": "macos"})
+        counts = {"srv_linux": 2}
+
+        choice = hosts.choose_host([LINUX, two_slot_mac], counts, "any")
+
+        self.assertEqual(choice.host, two_slot_mac)
+        self.assertIn("1 usable heavy slot(s)", choice.reason)
 
     def test_macos_job_takes_the_reserved_mac_slot(self):
         counts = {"srv_linux": 2}

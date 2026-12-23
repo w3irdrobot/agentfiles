@@ -233,6 +233,5 @@ folder, the worktree, and the local branch if it's still at `--commit`. It
 exits non-zero to keep the workspace, and must succeed when an earlier run
 already removed everything.
 
-A hook only runs on this node. A listed repo's jobs stay here whenever this
-node's OS suits them; a job that needs another OS gets a plain worktree on a
-host that has it.
+A hook only runs on this node. When a job lands here, it uses the hook; when
+it lands on another host, it gets a plain worktree there.

@@ -6,7 +6,6 @@ Pure, so they test without Paseo or PyYAML; cli.py does the I/O.
 from collections import Counter
 import json
 
-import hosts
 import tickets
 
 # Roles that build or test, and so use a build slot when the ticket is heavy.
@@ -93,20 +92,6 @@ def check_role_problem(ticket_id, role, state):
     if role != first and not started:
         return f"{ticket_id} has no {first} run yet for {role} to work in"
     return None
-
-
-def hosts_for_repo(fleet_hosts, job_os, has_hook):
-    """The hosts a job may be placed on, given whether its repo has a workspace hook.
-
-    A hook only runs on this node, so a job this node's OS suits stays here to
-    get the hook's workspace. One that needs another OS goes to a host that has
-    it and gets a plain worktree there.
-    """
-    here = next(host for host in fleet_hosts if host.is_self)
-    suits_this_node = job_os in (hosts.ANY_OS, here.os)
-    if has_hook and suits_this_node:
-        return [here]
-    return fleet_hosts
 
 
 def offered_families(pool, role, offered):

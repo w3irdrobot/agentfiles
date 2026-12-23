@@ -114,6 +114,14 @@ on a `repo-files` plan; an external backend omits it.
    role for the ticket runs in the same one. It prints JSON with the agent ID,
    host, and server ID. "No free heavy slot" means try again on the next
    heartbeat, not a blocker.
+   A host's `OS` tag names the OS-specific tooling it has (`macos` for Xcode or
+   macOS UI work, `linux` for Linux-only builds); it does not limit the host to
+   that OS. Tickets with `os: any` can run on any online host, Linux or macOS,
+   and `capstan-dispatch` picks whichever matching host has the most free heavy
+   slots without preferring Linux. If `capstan-status` shows `1 for <os>` under
+   `RESERVED SLOT`, only one slot is held back for `<os>` jobs — the rest still
+   take `os: any` jobs. Don't hold back `os: any` tickets because Linux is full;
+   let `capstan-dispatch` place them.
 2. When the Implementer reports `done`, use
    `capstan-gate <feature> <id> deslop --commit <its Commit:> --skip-small`
    to skip Deslop if the whole ticket changes fewer than 35 lines, adds no

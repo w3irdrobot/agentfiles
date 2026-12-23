@@ -192,6 +192,8 @@ it one across Hamsters.
 **Tradeoff:** Agents not tagged `workload=heavy` don't count, and dispatch from
 anywhere other than the PM node can't take the lock.
 
+Amended by: [D-038](#d-038--any-os-jobs-run-anywhere-without-linux-preference-or-hook-pinning)
+
 ## D-012 — Model pool per role
 
 Accepted: by 2026-12-03
@@ -616,6 +618,8 @@ commit it leaves and that the folder is gone afterward, not what else it does.
 Removing the local branch is the tear-down command's job. Whatever this node
 can do for a listed repo is pinned to it until hooks can run on other hosts.
 
+Amended by: [D-038](#d-038--any-os-jobs-run-anywhere-without-linux-preference-or-hook-pinning)
+
 ## D-032 — Tickets are retired before the pull request
 
 Accepted: _date not yet confirmed._
@@ -748,3 +752,29 @@ count against the child's estimate and trip the size check at once.
 **Tradeoff:** The base lives only in the state on the node that ran
 handoff, like the rest of Hamster's records. A stacked feature costs one
 history rewrite, and one question to me, when its parent merges.
+
+## D-038 — Any-OS jobs run anywhere without Linux preference or hook pinning
+
+Accepted: 2026-12-23, by me.
+
+Amends: [D-011](#d-011--live-fleet-wide-slot-counting-with-a-scarce-os-reserve)
+and [D-031](#d-031--per-repo-workspace-hooks-in-node-config)
+
+**Choice:** `capstan-match` no longer prefers Linux over macOS when `job_os` is
+`any`: among matching hosts, unreserved hosts win over reserved ones, then the
+host with the most free usable slots wins, regardless of OS. A repo listed in
+`~/.config/capstan/workspaces.yaml` is no longer pinned to `agent-node`: jobs
+that land on `agent-node` use its workspace hook, and jobs that land on another
+host get a plain worktree there. `reserve_for` remains supported as an optional
+host tag holding back one slot, and `capstan-status` labels the column
+`RESERVED SLOT` (`1 for <os>` or `-`) so it isn't misread as a single-OS host.
+
+**Why:** Most projects use Nix and don't need OS-specific tooling for general
+backend or library tickets; `os: macos` is for jobs that actually need macOS
+tooling such as Xcode or macOS UI builds. Pinning hooked repos to `agent-node`
+and preferring Linux left the Mac mini idle while `agent-node` stayed full, and
+`agent-node` may stop taking worker builds altogether.
+
+**Tradeoff:** Until hooks also run on remote hosts, a hooked repo's `os: any`
+job that lands on another host gets a plain worktree without `agent-node`'s
+local hook setup.

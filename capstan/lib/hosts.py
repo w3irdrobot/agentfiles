@@ -12,8 +12,7 @@ FEATURE_LABEL = "capstan.feature"
 # Idle agents keep their context between QA rounds but aren't building anything.
 BUSY_STATUSES = {"initializing", "running"}
 ANY_OS = "any"
-LINUX = "linux"
-KNOWN_OSES = (LINUX, "macos")
+KNOWN_OSES = ("linux", "macos")
 
 
 @dataclass(frozen=True)
@@ -105,9 +104,9 @@ def usable_slots(host, used, job_os):
 def choose_host(hosts, counts, job_os):
     """Pick the host for one heavy job that needs `job_os` (or "any").
 
-    General Linux hosts win, then other unreserved hosts, then reserved ones;
-    within those, the host with the most usable slots, then the label so the
-    choice is stable.
+    Unreserved hosts win over reserved ones; within those, the host with the
+    most usable slots wins, then the label so the choice is stable. No OS is
+    preferred when `job_os` is "any".
     """
     candidates = []
     skipped = []
@@ -150,8 +149,7 @@ def no_slot_reason(host, used):
 def preference(candidate):
     host, slots = candidate
     is_reserved = host.reserve_for is not None
-    is_linux = host.os == LINUX
-    return (is_reserved, not is_linux, -slots, host.label)
+    return (is_reserved, -slots, host.label)
 
 
 def tag_problems(tags):

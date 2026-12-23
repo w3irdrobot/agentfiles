@@ -1,5 +1,5 @@
 """Which model families a dispatched worker must avoid, feature checks, and
-where a repo with a workspace hook may be placed."""
+host placement during dispatch."""
 
 from contextlib import redirect_stderr, redirect_stdout
 import io
@@ -128,27 +128,32 @@ class PushNeedTests(unittest.TestCase):
         self.assertEqual(dispatch.push_need("final-reviewer"), "none")
 
 
-def host(label, os, is_self=False):
+def host(label, os, is_self=False, max_heavy=2):
     return hosts.Host(server_id=label, label=label, online=True, agents_known=True, os=os,
-                      max_heavy=2, reserve_for=None, is_self=is_self)
+                      max_heavy=max_heavy, reserve_for=None, is_self=is_self,
+                      tags={"os": os, "max_heavy": str(max_heavy)})
 
 
-class HookPlacementTests(unittest.TestCase):
-    HERE = host("pm-node", "linux", is_self=True)
-    FLEET = [HERE, host("worker", "linux"), host("mac", "macos")]
+class PlaceTicketTests(unittest.TestCase):
+    def test_any_os_job_can_land_on_remote_mac_even_when_this_node_has_a_hook(self):
+        here = host("agent-node", "linux", is_self=True, max_heavy=2)
+        mac = host("mac-mini", "macos", is_self=False, max_heavy=4)
+        ticket = dispatch.tickets.Ticket(
+            id="001", file=None, title="Build", status="planned",
+            depends_on=[], blockers=[], os="any", workload="heavy")
+        workspace = cli.workspaces.Workspace("wks_1", "/work/f-001", "/work/f-001", "abc123")
+        pick = mock.Mock(return_value={"provider": "codex/sol", "family": "openai"})
 
-    def test_a_repo_with_a_hook_stays_on_this_node(self):
-        for job_os in ("any", "linux"):
-            with self.subTest(job_os=job_os):
-                placed = dispatch.hosts_for_repo(self.FLEET, job_os, has_hook=True)
+        with (mock.patch.object(cli, "fleet_state", return_value=({}, [here, mac], {})),
+              mock.patch.object(cli.workspaces, "node_hook", return_value=object()),
+              mock.patch.object(cli.workspaces, "can_push", return_value=True),
+              mock.patch.object(cli.gitops, "feature_base", return_value="feat/f"),
+              mock.patch.object(cli.workspaces, "set_up", return_value=workspace)):
+            chosen, placement, _ = cli.place_ticket(
+                Path("/repo"), "example.invalid/org/repo", "f", ticket, "implementer", pick)
 
-                self.assertEqual(placed, [self.HERE])
-
-    def test_a_job_needing_another_os_leaves_for_a_plain_worktree(self):
-        self.assertEqual(dispatch.hosts_for_repo(self.FLEET, "macos", has_hook=True), self.FLEET)
-
-    def test_a_repo_without_a_hook_goes_anywhere(self):
-        self.assertEqual(dispatch.hosts_for_repo(self.FLEET, "any", has_hook=False), self.FLEET)
+        self.assertEqual(chosen, mac)
+        self.assertEqual(placement["host"], "mac-mini")
 
 
 class WorkerPromptTests(unittest.TestCase):

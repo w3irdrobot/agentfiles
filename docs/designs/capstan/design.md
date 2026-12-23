@@ -109,8 +109,9 @@ metadata, so its tags live in `~/.config/capstan/self.yaml`
 
 `capstan-match` asks Paseo for live hosts and agents and counts every active
 agent tagged `workload=heavy` on each host, across all features and all Hamsters,
-against that host's `max_heavy`. It prefers general Linux nodes and keeps one slot
-on scarce hosts (the Mac) for jobs that actually need that OS. Two Hamsters can
+against that host's `max_heavy`. It picks the matching host with the most free
+usable slots regardless of OS (with an optional `reserve_for` tag to hold one
+slot back for a specific OS). Two Hamsters can
 dispatch at once, so matching and launching happen under a file lock at
 `~/.local/state/capstan/dispatch.lock` on the PM node.
 
@@ -260,9 +261,9 @@ contract, and
 [`examples/capstan-workspace-hook.sh`](../../../examples/capstan-workspace-hook.sh)
 is a starting point.
 
-Hooks run only on the node running Capstan, which is `agent-node`. A listed
-repo's jobs stay there whenever its OS suits them. A job that needs another OS,
-such as macOS QA, goes to a host that has it and gets a plain worktree.
+Hooks run only on the node running Capstan, which is `agent-node`. Jobs that
+land here use the hook; jobs that land on another host get a plain worktree
+there.
 
 ### Installing it
 
