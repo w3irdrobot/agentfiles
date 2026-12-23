@@ -108,8 +108,19 @@ class ExecutablePreviewTests(unittest.TestCase):
         path = self.executable()
         process = subprocess.Popen([str(path), "30"])
         try:
-            (self.proc/str(process.pid)).symlink_to(Path("/proc")/str(process.pid))
+            proc_entry = Path("/proc") / str(process.pid)
+            target = path.resolve()
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                try:
+                    if (proc_entry / "exe").resolve() == target and (proc_entry / "maps").read_text():
+                        break
+                except OSError:
+                    pass
+                time.sleep(0.01)
+            (self.proc/str(process.pid)).symlink_to(proc_entry)
             report = self.preview()
+            self.assertTrue(report["checks_complete"], report["blocked_reasons"])
             self.assertFalse(report["candidates"])
             self.assertEqual(report["kept"][0]["reason"], "running_mapped_or_open")
         finally:
