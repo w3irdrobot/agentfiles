@@ -2184,7 +2184,7 @@ class VerifyTestCase(unittest.TestCase):
         )
         return requests
 
-    def install_hindsight_node(self):
+    def install_hindsight_node(self, *, custom_mcp_name=False):
         (self.scratch / "keel.yaml").write_text("defaults:\n  hindsight: true\n")
         home = self.node_home
         version = self.hindsight_version()
@@ -2198,22 +2198,21 @@ class VerifyTestCase(unittest.TestCase):
             home / ".local/bin/hindsight-coding-agents",
             f"#!/bin/sh\nexec node {home}/.local/share/hindsight/versions/{version}/x.js\n",
         )
-        self.write_coding_agent_config({
-            "serverMode": "self-hosted",
-            "apiUrl": self.HINDSIGHT_URL,
+        # Captured from the pinned installer by fixtures/generate_hindsight_wiring.py.
+        wiring = json.loads((ROOT / "tests/fixtures/hindsight_wiring.json").read_text())
+        files = wiring["default"]
+        if custom_mcp_name:
+            files.update(wiring["custom"])
+        config = json.loads(files.pop(".hindsight/coding-agent.json"))
+        config.update({
             "apiToken": self.HINDSIGHT_TOKEN,
             "autoUpdate": False,
             "optInOnly": True,
         })
-        for relative, text in (
-            (".claude/settings.json", '{"hooks": "node ~/.hindsight/hook.js"}'),
-            (".codex/hooks.json", '{"hooks": "hindsight"}'),
-            (".codex/config.toml", '[mcp_servers.hindsight]\ncommand = "node"\n'),
-            (".gemini/config/hooks.json", '{"hooks": "hindsight"}'),
-            (".gemini/config/mcp_config.json", '{"mcpServers": {"hindsight": {}}}'),
-        ):
+        self.write_coding_agent_config(config)
+        for relative, content in files.items():
             (home / relative).parent.mkdir(parents=True, exist_ok=True)
-            (home / relative).write_text(text)
+            (home / relative).write_text(content.replace("FIXTURE_HOME", str(home)))
         (home / ".claude/skills/hindsight-coding-agent").mkdir(parents=True)
         state = home / ".local/state/keel/hindsight"
         state.mkdir(parents=True)
@@ -2317,6 +2316,25 @@ class VerifyTestCase(unittest.TestCase):
         ):
             self.assertIn(line, result.stdout)
         self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_claude_hooks_and_skill_without_mcp_fail_verify(self):
+        self.install_hindsight_node()
+        self.start_hindsight_server()
+        (self.node_home / ".claude.json").unlink()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] hindsight client: harnesses not wired: claude-code", result.stdout)
+
+    def test_hindsight_codex_custom_mcp_name_passes_verify(self):
+        self.install_hindsight_node(custom_mcp_name=True)
+        self.start_hindsight_server()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] hindsight client: harnesses wired: claude-code, codex", result.stdout)
 
     def test_hindsight_client_config_drift_fails_without_a_request(self):
         self.install_hindsight_node()

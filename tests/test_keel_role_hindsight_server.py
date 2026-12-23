@@ -37,6 +37,12 @@ SYSTEMCTL = textwrap.dedent("""\
     case "$2" in
         daemon-reload) ;;
         show)
+            if [ "${4:-}" = --timestamp=us+utc ]; then
+                if [ -f "$HOME/$3.active" ]; then
+                    date -u -r "$HOME/$3.active" '+%a %F %T.%6N UTC'
+                fi
+                exit 0
+            fi
             state=inactive
             if [ -f "$HOME/$3.active" ]; then state=active; fi
             printf 'LoadState=loaded\\nActiveState=%s\\n' "$state"
@@ -69,6 +75,7 @@ PODMAN = textwrap.dedent("""\
     set -eu
     case "$*" in
         'network ls --filter name=^keel-hindsight$ --format json')
+            [ ! -f "$HOME/fail-network-list" ] || exit 1
             if [ -f "$HOME/legacy-network" ]; then
                 echo '[{"name":"keel-hindsight","internal":false}]'
             elif [ -f "$HOME/keel-hindsight-db.service.active" ]; then
@@ -241,7 +248,7 @@ class HindsightServerRoleTest(unittest.TestCase):
             path.write_text(script)
             path.chmod(0o755)
 
-    def run_role(self, *, check=False, key=FAKE_LLM_KEY, **overrides):
+    def run_role(self, *, check=False, key=FAKE_LLM_KEY, expected_rc=0, **overrides):
         play = role_play("hindsight_server", drop_tasks=("Ensure /usr/local/libexec exists",))
         redirect_helper_copy(play["tasks"])
         variables = {
@@ -268,7 +275,7 @@ class HindsightServerRoleTest(unittest.TestCase):
         if token.exists():
             self.assertFalse(token.read_text().strip() in result.stdout + result.stderr,
                              "Hindsight API token leaked")
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
         return result
 
     def prepare_node(self):
@@ -398,6 +405,24 @@ class HindsightServerRoleTest(unittest.TestCase):
         self.clear_service_log()
         self.assertEqual(changed_tasks(self.run_role(key=new_key)), [])
         self.assertEqual(self.service_actions(), [])
+
+    def test_retry_restarts_api_when_previous_run_stopped_after_writing_env(self):
+        self.prepare_node()
+        self.run_role()
+        self.clear_service_log()
+        failure = self.home / "fail-network-list"
+        failure.touch()
+        new_key = "fixture-replacement-llm-key"
+
+        self.run_role(key=new_key, expected_rc=2)
+        self.assertTrue(
+            read_env(self.state / "server.env")["HINDSIGHT_API_LLM_API_KEY"] == new_key
+        )
+        self.assertEqual(self.service_actions(), [])
+        failure.unlink()
+
+        self.run_role(key=new_key)
+        self.assertEqual(self.service_actions(), ["--user restart keel-hindsight.service"])
 
     def test_disabling_proxy_stops_and_removes_it_and_updates_api(self):
         self.prepare_node()

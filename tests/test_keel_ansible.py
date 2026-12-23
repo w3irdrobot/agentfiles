@@ -92,7 +92,6 @@ class SitePlaybookTest(unittest.TestCase):
         ])
         self.assertEqual(plays[1]["roles"], [{
             "role": "hindsight_client",
-            "when": "keel_enable_hindsight | default(false) | bool",
             "tags": ["hindsight", "hindsight_client"],
         }])
 

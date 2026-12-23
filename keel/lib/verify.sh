@@ -1623,10 +1623,17 @@ python3 -I -c "$hindsight_py" client "$HOME/.hindsight/coding-agent.json" "$api_
 file_mentions_hindsight() {
 	grep -qs hindsight "$1"
 }
+mcp_name="$(jq -r '.mcpServerName | strings | select(test("^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"))' \
+	"$HOME/.hindsight/coding-agent.json" 2>/dev/null || true)"
+mcp_name="${mcp_name:-hindsight}"
 wired=() unwired=()
 if [[ "$enable_claude" == "true" ]]; then
 	if file_mentions_hindsight "$HOME/.claude/settings.json" &&
-		[[ -d "$HOME/.claude/skills/hindsight-coding-agent" ]]; then
+		[[ -d "$HOME/.claude/skills/hindsight-coding-agent" ]] &&
+		jq -e --arg name "$mcp_name" '
+			.mcpServers[$name].args[0] | strings |
+			test("(^|/)(coding-agents|hindsight-coding-agents)/dist/mcp-server\\.js$")
+		' "$HOME/.claude.json" >/dev/null 2>&1; then
 		wired+=(claude-code)
 	else
 		unwired+=(claude-code)
@@ -1634,7 +1641,13 @@ if [[ "$enable_claude" == "true" ]]; then
 fi
 if [[ "$enable_codex" == "true" ]]; then
 	if file_mentions_hindsight "$HOME/.codex/hooks.json" &&
-		grep -qsx '\[mcp_servers\.hindsight\]' "$HOME/.codex/config.toml"; then
+		python3 -I -c '
+import sys, tomllib
+with open(sys.argv[1], "rb") as handle:
+    servers = tomllib.load(handle).get("mcp_servers")
+registered = isinstance(servers, dict) and isinstance(servers.get(sys.argv[2]), dict)
+sys.exit(0 if registered else 1)
+' "$HOME/.codex/config.toml" "$mcp_name" </dev/null 2>/dev/null; then
 		wired+=(codex)
 	else
 		unwired+=(codex)

@@ -170,11 +170,15 @@ def with_helpers_copied_to(tasks, destinations):
     return rewritten
 
 
-def run_inventory_playbook(play, inventory, extra_vars, check_mode=False, env_overrides=None):
+def run_inventory_playbook(play, inventory, extra_vars, check_mode=False,
+                           env_overrides=None, tags=None):
     with tempfile.TemporaryDirectory() as tmp:
         tmp_path = Path(tmp)
-        playbook = tmp_path / "play.yaml"
-        playbook.write_text(yaml.safe_dump(play))
+        if isinstance(play, Path):
+            playbook = play
+        else:
+            playbook = tmp_path / "play.yaml"
+            playbook.write_text(yaml.safe_dump(play))
         inv_file = tmp_path / "inventory.json"
         inv_file.write_text(json.dumps(inventory))
         vars_file = tmp_path / "vars.json"
@@ -186,6 +190,8 @@ def run_inventory_playbook(play, inventory, extra_vars, check_mode=False, env_ov
         ]
         if check_mode:
             command.append("--check")
+        if tags:
+            command.extend(["--tags", tags])
         command.append(str(playbook))
         env = dict(
             os.environ,
@@ -942,15 +948,34 @@ class HindsightClientRoleTest(unittest.TestCase):
         self.assertFalse((self.worker_home / ".hindsight").exists())
         self.assertFalse((self.worker_home / ".local/bin").exists())
 
-    def test_mixed_enabled_and_disabled_hosts_still_configure_enabled_host(self):
-        result = self.run_role_ok(
-            targets=("primary", "worker"),
-            host_overrides={"primary": {"keel_enable_hindsight": False}},
+    def test_site_looks_up_primary_once_when_first_target_is_disabled(self):
+        inventory = self.build_inventory(targets=("disabled", "primary", "worker"))
+        hosts = inventory["all"]["hosts"]
+        inventory["all"]["hosts"] = {
+            "disabled": {"ansible_connection": "local", "keel_enable_hindsight": False},
+            **hosts,
+        }
+        hosts["primary"]["keel_node_role"] = "primary"
+        result = run_inventory_playbook(
+            ANSIBLE_DIR / "site.yaml",
+            inventory,
+            {
+                "ansible_become": False,
+                "keel_exec_home": str(self.primary_home.parent / "{{ inventory_hostname }}-home"),
+                "keel_hindsight_config_helper": str(self.helper),
+                "keel_hindsight_install_helper": str(self.install_helper),
+            },
+            check_mode=True,
+            env_overrides=self.env,
+            tags="hindsight_client",
         )
 
-        self.assertFalse((self.primary_home / ".hindsight").exists())
-        worker_config = self.worker_home / ".hindsight/coding-agent.json"
-        self.assertEqual(json.loads(worker_config.read_text())["apiToken"], TOKEN_SENTINEL)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(self.calls(), ["tailscale ip -4"])
+        preview = "Report what a real run would set in ~/.hindsight/coding-agent.json"
+        for host in ("primary", "worker"):
+            self.assertIn(f"hindsight_client : {preview}", host_changed_tasks(result, host))
+        self.assertEqual(host_changed_tasks(result, "disabled"), [])
 
     def test_partial_and_empty_harness_selection(self):
         self.run_role_ok(

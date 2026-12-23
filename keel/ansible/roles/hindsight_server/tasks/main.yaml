@@ -184,7 +184,9 @@
               {{ keel_hindsight_old_network or 'keel-hindsight.network' in keel_hindsight_changed_quadlets }}
             keel_hindsight_egress_network_changed: "{{ 'keel-hindsight-egress.network' in keel_hindsight_changed_quadlets }}"
             keel_hindsight_env_status: "{{ (keel_hindsight_env_preview if ansible_check_mode else keel_hindsight_env_write).stdout }}"
-            keel_hindsight_changed_envs: "{{ (keel_hindsight_env_status.partition(':')[2] | trim).split(',') }}"
+            keel_hindsight_changed_envs: >-
+              {{ (keel_hindsight_env_status.partition(':')[2] | trim).split(',')
+                 + keel_hindsight_stale_envs.stdout_lines }}
           when: >-
             not (ansible_check_mode
                  and (keel_hindsight_units_changed | bool
@@ -221,6 +223,43 @@
                 - name: Remove the old Hindsight bridge
                   ansible.builtin.command:
                     argv: [podman, network, rm, keel-hindsight]
+
+            # An earlier run may have written the env files and stopped before
+            # restarting. Compare against process start, before Podman reads them.
+            - name: Find Hindsight services started before their environment files were written
+              ansible.builtin.command:
+                argv:
+                  - python3
+                  - -I
+                  - -c
+                  - |
+                    from datetime import datetime, timezone
+                    import os
+                    from pathlib import Path
+                    import subprocess
+                    import sys
+
+                    state_dir = Path(sys.argv[1])
+                    services = {"db": "keel-hindsight-db.service", "server": "keel-hindsight.service"}
+                    for name, service in services.items():
+                        env_file = state_dir / f"{name}.env"
+                        if not env_file.exists():
+                            continue
+                        started = subprocess.check_output(
+                            ["systemctl", "--user", "show", service, "--timestamp=us+utc",
+                             "--property=ExecMainStartTimestamp", "--value"],
+                            env=dict(os.environ, LC_ALL="C"), text=True,
+                        ).strip()
+                        if started:
+                            # systemd prints the weekday and UTC around the ISO timestamp.
+                            timestamp = started.split(" ", 1)[1].removesuffix(" UTC")
+                            start_time = datetime.fromisoformat(timestamp).replace(tzinfo=timezone.utc)
+                            if env_file.stat().st_mtime > start_time.timestamp():
+                                print(name)
+                  - "{{ keel_hindsight_state_dir }}"
+              register: keel_hindsight_stale_envs
+              check_mode: false
+              changed_when: false
 
             - name: Apply the Hindsight database service
               ansible.builtin.systemd_service:

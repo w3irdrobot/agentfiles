@@ -54,6 +54,6 @@
   hosts: "{{ 'keel_targets' if 'keel_targets' in groups else 'all' }}"
   become: true
   roles:
+    # The role gates client setup per host after its shared primary lookup.
     - role: hindsight_client
-      when: keel_enable_hindsight | default(false) | bool
       tags: [hindsight, hindsight_client]
