@@ -18,16 +18,16 @@ keel_agy_arch: "{{ ansible_facts['architecture'] }}"
 #                  a rerun confirm the installed binary without downloading.
 # To upgrade, take url and sha512 from the manifests, download the archive,
 # check its size and SHA-256 against the GitHub asset, and hash the extracted
-# executable. Pinned 2026-12-14; the manifests and GitHub agreed for 1.5.30.
-keel_agy_version: "1.5.30"
+# executable. Pinned 2026-12-23; the manifests and GitHub agreed for 1.6.3.
+keel_agy_version: "1.6.3"
 keel_agy_releases:
   x86_64:
-    url: https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-x64/cli_linux_x64.tar.gz
-    sha512: de52a594377781005cf96e28736e15f9e198abec6c473a366ada3c96072798d37a6327c8af4e6297e9bada5f3a1419c686588d85d09ac59a38335525d99dc868
-    sha256: 716f4af3c71492cb6b42a71bce39cce7f861c301f6919ba5348c295adb036060
-    binary_sha256: 54665b3dac7445b08a0c2807e6db12de03ff5872e3d3adb59f8a0a8b1ead9c78
+    url: https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-x64/cli_linux_x64.tar.gz
+    sha512: f54007ef7aaafea36535459780c4450f86bf37c402503a87d880363645400eab63fda19fcf2deb55e451bbf901968ece1590e648a91e43be3ac072314ce1104f
+    sha256: 1896de6a1430d1d3d2441dacba76750fa1c525186acb7bdba4fd1a17d727417d
+    binary_sha256: a62a01d46bbcd45ddc9a22cb67c187fcf1691158fb0a8eeb4b445146943c7feb
   aarch64:
-    url: https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.30-6546581994995712/linux-arm/cli_linux_arm64.tar.gz
-    sha512: 9d8cd240217558b6bfd78d1128f61972266e2da8461f1c0a099e211042847863c50bc9873232f3927b123901585faa8513375b614cd4318817452b41562f0e83
-    sha256: 7e03cd5ba796e4ee2c961e3085a1fe6561e7bb554e5f27f4c7535171c33ed192
-    binary_sha256: 6c4c301c7aaf7387d9dfd79fdee3a6807b7a65834e99b9652be7162e063c29df
+    url: https://storage.googleapis.com/antigravity-public/antigravity-cli/1.6.3-6436761342181376/linux-arm/cli_linux_arm64.tar.gz
+    sha512: 2dfabab22d081f94d9b6abfddd2a06dc2afacbd64fc13889d128f644c1cdc1742db510351c38925a12d1f5da2c7c9bab5ce88f938df62517d8205e4e25b741a6
+    sha256: 5706f8bdf8214035790e93fd4c334a330c139fe1b1812ec56eb41c0d322e6fac
+    binary_sha256: 5caadb8441a4ef7ff90124e5aa3c027309899d89053b005ae8f80408d9f91d45

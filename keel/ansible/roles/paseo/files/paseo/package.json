@@ -3,6 +3,6 @@
   "private": true,
   "description": "The Paseo version Keel installs on nodes. See keel/README.md, \"Upgrading Paseo\".",
   "dependencies": {
-    "@getpaseo/cli": "0.22.2"
+    "@getpaseo/cli": "0.22.4"
   }
 }
