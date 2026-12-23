@@ -9,6 +9,7 @@ node binaries (plus real git), so the real user-side checks run end to end.
 """
 
 import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import sys
 import time
 import tempfile
 import textwrap
+import threading
 import unittest
 import zlib
 
@@ -63,12 +65,12 @@ REAL_JQ = real_tool("jq")
 REAL_GIT = shutil.which("git")
 
 NODES = {
-    "builder-1": {
+    "personal-1": {
         "public_ip": "198.51.100.10",
         "admin_user": "root",
         "exec_user": "agent",
     },
-    "builder-2": {
+    "personal-2": {
         "public_ip": "198.51.100.11",
         "admin_user": "root",
         "exec_user": "agent",
@@ -94,7 +96,7 @@ DEFAULT_ROOT_LINES = [
     "DONE\tTailscale: Running (100.64.0.10)",
 ]
 
-SIGNING_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIverifytest keel-builder-1"
+SIGNING_PUBKEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIverifytest keel-personal-1"
 SIGNING_PRIVKEY = "-----BEGIN OPENSSH PRIVATE KEY-----\nSECRET-PRIVATE-MATERIAL\n-----END OPENSSH PRIVATE KEY-----\n"
 
 RECORD_CALL = """\
@@ -306,8 +308,8 @@ class VerifyTestCase(unittest.TestCase):
         self.save_ssh_config()
 
         self.write_local_tailscale([
-            {"HostName": "builder-1", "TailscaleIPs": ["100.64.0.10"], "Online": True},
-            {"HostName": "builder-2", "TailscaleIPs": ["100.64.0.11"], "Online": True},
+            {"HostName": "personal-1", "TailscaleIPs": ["100.64.0.10"], "Online": True},
+            {"HostName": "personal-2", "TailscaleIPs": ["100.64.0.11"], "Online": True},
         ])
 
         self.environment = {
@@ -549,7 +551,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("verify [--fleet <dir>] [--bootstrap] [node]", result.stdout)
 
     def test_verify_never_prompts_for_keel_yaml(self):
-        returncode, output = self.run_pty("verify", "builder-1")
+        returncode, output = self.run_pty("verify", "personal-1")
 
         self.assertEqual(returncode, 0, output)
         self.assertNotIn("Git name", output)
@@ -563,11 +565,11 @@ class VerifyTestCase(unittest.TestCase):
               git_signing: true
             """))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
 
         out = result.stdout
-        self.assertIn("keel verify: builder-1 (100.64.0.10)", out)
+        self.assertIn("keel verify: personal-1 [primary] (100.64.0.10)", out)
         self.assertIn("[ok] btrfs mounts", out)
         self.assertIn("[ok] dnf5-automatic.timer active (reboot = never)", out)
         self.assertIn("[ok] nix-daemon active, flakes enabled, agent is untrusted client", out)
@@ -595,7 +597,7 @@ class VerifyTestCase(unittest.TestCase):
             out,
         )
 
-        self.assertIn("Manual checklist for builder-1:", out)
+        self.assertIn("Manual checklist for personal-1:", out)
         self.assertIn("[done] Tailscale: Running (100.64.0.10)", out)
         self.assertIn("[todo] GitHub CLI: run `gh auth login --with-token`", out)
         self.assertIn(SIGNING_PUBKEY, out)
@@ -629,7 +631,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertTrue(any(a.endswith("keys/agent/alex.pub") for a in agent_args))
 
     def test_secrets_unset_before_fleet_config_and_ssh(self):
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
 
         tofu_calls = self.calls("tofu")
@@ -653,7 +655,7 @@ class VerifyTestCase(unittest.TestCase):
         ]
         self.save_ssh_config()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] dnf5-automatic.timer: timer not active", result.stdout)
 
@@ -663,7 +665,7 @@ class VerifyTestCase(unittest.TestCase):
         (self.node_home / ".ssh/id_ed25519_signing").chmod(0o644)
         write_exec(self.node_home / ".local/bin/agy", "#!/bin/bash\necho '1.5.30'\n")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] git/gh:", result.stdout)
         self.assertIn("expected 600", result.stdout)
@@ -674,7 +676,7 @@ class VerifyTestCase(unittest.TestCase):
         checkout = self.node_home / "projects/github.com/w3irdrobot/agentfiles"
         (checkout / "instructions/AGENTS.md").unlink()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] agentfiles:", result.stdout)
         self.assertIn("link invalid: ~/.agents/AGENTS.md", result.stdout)
@@ -688,7 +690,7 @@ class VerifyTestCase(unittest.TestCase):
             f'[build]\njobs = 4  # rustc-wrapper = "{home}/.local/bin/kache"\n'
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] kache:", result.stdout)
         self.assertIn("missing local_store", result.stdout)
@@ -703,7 +705,7 @@ class VerifyTestCase(unittest.TestCase):
             f'[build]\njobs = 4\nrustc-wrapper = "{home}/.local/bin/kache-old"\n'
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] kache:", result.stdout)
         self.assertIn("missing local_store", result.stdout)
@@ -762,7 +764,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_kache_remote_passes_with_matching_config_and_doctor(self):
         self.write_kache_remote_fixture()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
@@ -781,7 +783,7 @@ class VerifyTestCase(unittest.TestCase):
         )
         self.write_kache_remote_fixture(prefix="team/rust")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
@@ -796,7 +798,7 @@ class VerifyTestCase(unittest.TestCase):
             {"label": "Remote access", "pass": False, "detail": "NoSuchBucket: bucket missing"},
         ])
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] kache:", result.stdout)
@@ -822,7 +824,7 @@ class VerifyTestCase(unittest.TestCase):
                     {"label": "Remote access", "pass": True, "detail": "ok"},
                 ])
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("[fail] kache:", result.stdout)
@@ -854,7 +856,7 @@ class VerifyTestCase(unittest.TestCase):
                 if payload is not None:
                     (self.node_home / "kache-doctor.json").write_text(payload)
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("[fail] kache:", result.stdout)
@@ -914,7 +916,7 @@ class VerifyTestCase(unittest.TestCase):
                 self.write_kache_remote_fixture()
                 (home / ".config/kache/config.toml").write_text(config_text)
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("[fail] kache:", result.stdout)
@@ -930,7 +932,7 @@ class VerifyTestCase(unittest.TestCase):
                 else:
                     bucket_file.unlink(missing_ok=True)
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(
@@ -947,11 +949,11 @@ class VerifyTestCase(unittest.TestCase):
         })
         (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
             nodes:
-              builder-1:
+              personal-1:
                 kache_remote: false
             """))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
@@ -1002,7 +1004,7 @@ class VerifyTestCase(unittest.TestCase):
                     keel_yaml.unlink(missing_ok=True)
                 (home / ".config/kache/config.toml").write_text(config_text)
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("[fail] kache:", result.stdout)
@@ -1020,7 +1022,7 @@ class VerifyTestCase(unittest.TestCase):
                 (self.scratch / "calls.jsonl").unlink(missing_ok=True)
                 self.write_kache_bucket(bad_bucket)
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("kache_bucket output", result.stderr)
@@ -1031,7 +1033,7 @@ class VerifyTestCase(unittest.TestCase):
         self.ssh_config["fail_addresses"] = ["100.64.0.10"]
         self.save_ssh_config()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] ssh root@100.64.0.10 failed", result.stdout)
 
@@ -1071,7 +1073,7 @@ class VerifyTestCase(unittest.TestCase):
             path.unlink()
         write_exec(self.node_bin / "systemctl", "#!/bin/bash\nexit 3\n")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         out = result.stdout
         self.assertIn("[ok] node-tools:", out)
@@ -1095,7 +1097,7 @@ class VerifyTestCase(unittest.TestCase):
             providers=providers,
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[note] Maple Agent: no Linux build for aarch64", result.stdout)
@@ -1117,7 +1119,7 @@ class VerifyTestCase(unittest.TestCase):
                     "enabled": enabled, "ready": ready, "error": "private error detail",
                     "peers": [{"name": "private peer name", "id": "private peer id"}] * count,
                 }))
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(expected, result.stdout)
                 self.assertNotIn("private peer", result.stdout + result.stderr)
@@ -1131,7 +1133,7 @@ class VerifyTestCase(unittest.TestCase):
                     status.unlink()
                 else:
                     status.write_text(raw)
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("[todo] Maple Agent: remote status unavailable", result.stdout)
 
@@ -1141,7 +1143,7 @@ class VerifyTestCase(unittest.TestCase):
         receipt.parent.mkdir(parents=True)
         receipt.write_text(json.dumps({"version": "0.0.29"}))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[ok] maple-agent: 0.0.29", result.stdout)
@@ -1157,7 +1159,7 @@ class VerifyTestCase(unittest.TestCase):
         bundle.parent.mkdir(parents=True)
         bundle.write_text(json.dumps({"version": "0.0.29"}))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[ok] maple-agent: 0.0.29", result.stdout)
@@ -1168,7 +1170,7 @@ class VerifyTestCase(unittest.TestCase):
         # it inactive while the agentfiles timer stays healthy.
         write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] maple-agent: installed version unavailable", result.stdout)
@@ -1180,7 +1182,7 @@ class VerifyTestCase(unittest.TestCase):
         # present, so the CLI answers and the service failure is real.
         write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] maple-agent.service not active", result.stdout)
@@ -1192,7 +1194,7 @@ class VerifyTestCase(unittest.TestCase):
         (self.node_home / "maple-remote-status.json").unlink()
         write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != maple-agent.service ]]\n')
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
@@ -1213,12 +1215,12 @@ class VerifyTestCase(unittest.TestCase):
     def test_maple_notes_a_newer_feed_version(self):
         self.write_maple_feed("0.0.31")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
             "[note] maple-agent: 0.0.31 available; "
-            "run `keel configure --upgrade maple builder-1`",
+            "run `keel configure --upgrade maple personal-1`",
             result.stdout,
         )
 
@@ -1227,7 +1229,7 @@ class VerifyTestCase(unittest.TestCase):
             with self.subTest(version=version):
                 self.write_maple_feed(version)
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertEqual(result.returncode, 0,
                                  result.stdout + result.stderr)
@@ -1236,7 +1238,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_maple_feed_failure_is_a_note_never_a_failure(self):
         (self.node_home / "maple-feed.json").unlink()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[note] maple-agent: update feed unavailable", result.stdout)
@@ -1255,7 +1257,7 @@ class VerifyTestCase(unittest.TestCase):
             cat "$HOME/maple-feed.json"
             """))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[note] maple-agent: update feed unavailable", result.stdout)
@@ -1265,7 +1267,7 @@ class VerifyTestCase(unittest.TestCase):
         (stage / "maple-agent.app").mkdir(parents=True)
         (stage / "staged-version").write_text("0.0.31\n")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
@@ -1277,7 +1279,7 @@ class VerifyTestCase(unittest.TestCase):
         stage = self.node_home / ".local/share/keel/maple-staged"
         (stage / "maple-agent.app").mkdir(parents=True)
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("staged;", result.stdout)
@@ -1310,7 +1312,7 @@ class VerifyTestCase(unittest.TestCase):
         sentinel = "$2b$12$sentinel-password-hash-do-not-print"
         self.write_paseo_config({"listen": "100.64.0.10:6767", "auth": {"password": sentinel}})
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[done] Paseo: password set", result.stdout)
@@ -1321,7 +1323,7 @@ class VerifyTestCase(unittest.TestCase):
         for auth in ({"password": ""}, {"password": None}, {}):
             with self.subTest(auth=auth):
                 self.write_paseo_config({"listen": "100.64.0.10:6767", "auth": auth})
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("[todo] Paseo: ssh to node and run `paseo daemon set-password`",
                               result.stdout)
@@ -1329,7 +1331,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_paseo_listen_on_another_address_fails_verify(self):
         self.write_paseo_config({"listen": "127.0.0.1:6767"})
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] paseo: daemon.listen is not 100.64.0.10:6767; run `keel configure`",
@@ -1338,7 +1340,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_paseo_without_a_tailscale_ip_fails_verify(self):
         write_exec(self.node_bin / "tailscale", "#!/bin/sh\nexit 1\n")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] paseo: Tailscale IPv4 unavailable", result.stdout)
@@ -1347,7 +1349,7 @@ class VerifyTestCase(unittest.TestCase):
         (self.node_home / ".local/bin/paseo").unlink()
         write_exec(self.node_bin / "systemctl", '#!/bin/bash\n[[ "${*: -1}" != paseo.service ]]\n')
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] paseo: paseo --version failed", result.stdout)
@@ -1360,7 +1362,7 @@ class VerifyTestCase(unittest.TestCase):
                     "listen": "100.64.0.10:6767",
                     "relay": {"enabled": enabled},
                 })
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"[note] paseo relay: {label}", result.stdout)
 
@@ -1373,7 +1375,7 @@ class VerifyTestCase(unittest.TestCase):
               agy: false
             """))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] paseo providers: missing or not executable:", result.stdout)
@@ -1396,7 +1398,7 @@ class VerifyTestCase(unittest.TestCase):
             providers=providers,
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[ok] paseo providers: claude, antigravity", result.stdout)
@@ -1406,7 +1408,7 @@ class VerifyTestCase(unittest.TestCase):
             "daemon": {"listen": "100.64.0.10:6767", "relay": {"enabled": False}},
         }))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] paseo providers: agents.providers missing", result.stdout)
@@ -1452,7 +1454,7 @@ class VerifyTestCase(unittest.TestCase):
         return port
 
     def test_anytype_is_skipped_by_default(self):
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("anytype", result.stdout)
@@ -1474,7 +1476,7 @@ class VerifyTestCase(unittest.TestCase):
         )
         self.redirect_anytype_port(self.start_tcp_listener())
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[ok] anytype: anytype-cli v0.5.4 (2026-11-17 21:14:00)", result.stdout)
@@ -1500,7 +1502,7 @@ class VerifyTestCase(unittest.TestCase):
         anytype_yaml.write_text(f"spaces:\n  Personal:\n    api_key: {sentinel}\n")
         anytype_yaml.chmod(0o600)
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[done] Anytype: ~/.config/capstan/anytype.yaml present", result.stdout)
@@ -1515,7 +1517,7 @@ class VerifyTestCase(unittest.TestCase):
             '#!/bin/bash\n[[ "${*: -1}" != anytype.service ]]\n',
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] anytype: anytype --version failed", result.stdout)
@@ -1562,7 +1564,7 @@ class VerifyTestCase(unittest.TestCase):
         })
         self.write_anytype_cli(self.anytype_status_stub(status, 2))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
@@ -1590,7 +1592,7 @@ class VerifyTestCase(unittest.TestCase):
         })
         self.write_anytype_cli(self.anytype_status_stub(status, 0))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
@@ -1603,7 +1605,7 @@ class VerifyTestCase(unittest.TestCase):
         self.redirect_anytype_port(self.closed_tcp_port())
         self.write_anytype_cli(self.anytype_status_stub("auth status unavailable", 2))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
@@ -1615,7 +1617,7 @@ class VerifyTestCase(unittest.TestCase):
         status = json.dumps({"result": {"account": {"authenticated": False}}})
         self.write_anytype_cli(self.anytype_status_stub(status, 139))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] anytype: not listening on 127.0.0.1:31012", result.stdout)
@@ -1640,7 +1642,7 @@ class VerifyTestCase(unittest.TestCase):
             """))
 
         start = time.monotonic()
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         elapsed = time.monotonic() - start
 
         self.assertLess(elapsed, 10, "verify should bound the auth status probe")
@@ -1649,7 +1651,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertNotIn("[todo] Anytype: no account logged in", result.stdout)
 
     def test_capstan_backends_check_is_skipped_when_the_setting_is_absent(self):
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("capstan backends.yaml", result.stdout)
@@ -1680,7 +1682,7 @@ class VerifyTestCase(unittest.TestCase):
             with self.subTest(repos=len(repos)):
                 self.write_capstan_backends(repos)
 
-                result = self.keel("verify", "builder-1")
+                result = self.keel("verify", "personal-1")
 
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(f"[ok] capstan backends.yaml: {expected}", result.stdout)
@@ -1695,7 +1697,7 @@ class VerifyTestCase(unittest.TestCase):
         )
         self.use_runner_python3()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
@@ -1713,7 +1715,7 @@ class VerifyTestCase(unittest.TestCase):
             "    backend: anytype\n"
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
@@ -1732,14 +1734,14 @@ class VerifyTestCase(unittest.TestCase):
         ]
         self.save_ssh_config()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn("[note] reboot required: yes", result.stdout)
 
     def test_bootstrap_forces_public_ip_over_tailscale(self):
-        result = self.keel("verify", "--bootstrap", "builder-1")
+        result = self.keel("verify", "--bootstrap", "personal-1")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        self.assertIn("keel verify: builder-1 (198.51.100.10)", result.stdout)
+        self.assertIn("keel verify: personal-1 [primary] (198.51.100.10)", result.stdout)
         ssh_calls = self.calls("ssh")
         self.assertEqual(len(ssh_calls), 3)
         self.assertIn("root@198.51.100.10", ssh_calls[0]["args"])
@@ -1749,10 +1751,36 @@ class VerifyTestCase(unittest.TestCase):
     def test_omitting_node_verifies_all_nodes_in_sorted_order(self):
         result = self.keel("verify")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
-        pos1 = result.stdout.find("keel verify: builder-1 (100.64.0.10)")
-        pos2 = result.stdout.find("keel verify: builder-2 (100.64.0.11)")
+        pos1 = result.stdout.find("keel verify: personal-1 [primary] (100.64.0.10)")
+        pos2 = result.stdout.find("keel verify: personal-2 [worker] (100.64.0.11)")
         self.assertGreaterEqual(pos1, 0)
         self.assertGreater(pos2, pos1)
+
+    def test_role_override_changes_the_verify_header(self):
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            nodes:
+              personal-2:
+                role: primary
+            """))
+
+        result = self.keel("verify")
+
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        self.assertIn("keel verify: personal-1 [worker] (100.64.0.10)", result.stdout)
+        self.assertIn("keel verify: personal-2 [primary] (100.64.0.11)", result.stdout)
+
+    def test_a_fleet_without_a_primary_fails_verify_before_ssh(self):
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            nodes:
+              personal-1:
+                role: worker
+            """))
+
+        result = self.keel("verify")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("set role: primary on one node", result.stderr)
+        self.assertEqual(self.calls("ssh"), [])
 
     def test_unknown_node_fails_before_ssh(self):
         result = self.keel("verify", "missing-node")
@@ -1763,7 +1791,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_fleet_option_and_authenticated_checklist_items(self):
         self.setup_healthy_node(self.node_home, self.node_bin, logged_in=True)
         result = subprocess.run(
-            [str(KEEL), "verify", "--fleet", str(self.scratch), "builder-1"],
+            [str(KEEL), "verify", "--fleet", str(self.scratch), "personal-1"],
             env=self.environment,
             cwd=self.root,
             stdin=subprocess.DEVNULL,
@@ -1786,7 +1814,7 @@ class VerifyTestCase(unittest.TestCase):
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIhandaddedkey hand-added@example\n"
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] authorized_keys:", result.stdout)
@@ -1795,7 +1823,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_missing_key_on_the_node_fails_verify(self):
         self.exec_authorized_keys.write_text("")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] authorized_keys:", result.stdout)
@@ -1804,7 +1832,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_missing_authorized_keys_file_fails_verify(self):
         self.exec_authorized_keys.unlink()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("[fail] authorized_keys:", result.stdout)
@@ -1822,7 +1850,7 @@ class VerifyTestCase(unittest.TestCase):
         self.root_authorized_keys.write_text(reversed_keys)
         self.exec_authorized_keys.write_text(reversed_keys)
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn(
@@ -1839,7 +1867,7 @@ class VerifyTestCase(unittest.TestCase):
             FLEET_KEY_B + "\n" + FLEET_KEY_A + "\n"
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
         self.assertIn(
@@ -1850,7 +1878,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_invalid_fleet_key_file_fails_verify_before_ssh(self):
         self.write_key("keys/root/alex.pub", "not a key\n")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("is not an OpenSSH public key", result.stderr)
@@ -1921,7 +1949,7 @@ class VerifyTestCase(unittest.TestCase):
         )
 
     def test_gui_is_skipped_by_default(self):
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("gui", result.stdout)
@@ -1929,7 +1957,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_gui_verify_checks_services_display_vulkan_accessibility_and_cua(self):
         self.install_gui_node()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         for line in (
@@ -1952,7 +1980,7 @@ class VerifyTestCase(unittest.TestCase):
             '#!/bin/bash\n[[ "${*: -1}" != keel-gui-* ]]\n',
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] keel-gui-display.service not active", result.stdout)
@@ -1966,7 +1994,7 @@ class VerifyTestCase(unittest.TestCase):
             "#!/bin/bash\necho '  dimensions:    1024x768 pixels (271x203 millimeters)'\n",
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] gui: display :1 is 1024x768, not 1920x1080", result.stdout)
@@ -1975,7 +2003,7 @@ class VerifyTestCase(unittest.TestCase):
         self.install_gui_node()
         write_exec(self.node_bin / "xdpyinfo", "#!/bin/bash\nexit 1\n")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] gui: display :1 not answering", result.stdout)
@@ -1988,7 +2016,7 @@ class VerifyTestCase(unittest.TestCase):
             printf '\\tdeviceName = Example GPU\\n'
             """))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] gui: vulkaninfo lists no CPU (lavapipe) device", result.stdout)
@@ -1997,7 +2025,7 @@ class VerifyTestCase(unittest.TestCase):
         self.install_gui_node()
         write_exec(self.node_bin / "busctl", "#!/bin/bash\nexit 1\n")
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
@@ -2009,7 +2037,7 @@ class VerifyTestCase(unittest.TestCase):
         self.install_gui_node()
         (self.node_home / ".local/bin/keel-gui-env").unlink()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
@@ -2021,7 +2049,7 @@ class VerifyTestCase(unittest.TestCase):
         self.install_gui_node()
         (self.node_home / ".local/bin/cua-driver").unlink()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
@@ -2040,7 +2068,7 @@ class VerifyTestCase(unittest.TestCase):
             'esac\n',
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
@@ -2057,7 +2085,7 @@ class VerifyTestCase(unittest.TestCase):
             "echo ' V....D libopenjpeg JPEG 2000'\n",
         )
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn(
@@ -2085,7 +2113,7 @@ class VerifyTestCase(unittest.TestCase):
         ]
 
     def test_playwright_is_skipped_by_default(self):
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertNotIn("playwright", result.stdout)
@@ -2093,7 +2121,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_playwright_all_packages_installed_passes_verify(self):
         self.install_playwright_node()
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(
@@ -2105,7 +2133,7 @@ class VerifyTestCase(unittest.TestCase):
     def test_playwright_missing_packages_fail_verify(self):
         self.install_playwright_node(missing=("gtk4", "nss"))
 
-        result = self.keel("verify", "builder-1")
+        result = self.keel("verify", "personal-1")
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         # The missing names come out in the role's list order.
@@ -2113,6 +2141,241 @@ class VerifyTestCase(unittest.TestCase):
             "[fail] playwright: missing nss, gtk4; run `keel configure`",
             result.stdout,
         )
+
+    HINDSIGHT_TOKEN = "fixture-hindsight-api-token"
+    HINDSIGHT_URL = "http://100.64.0.10:8888"
+
+    def hindsight_version(self):
+        package = ROOT / "keel/ansible/roles/hindsight_client/files/hindsight/package.json"
+        return json.loads(package.read_text())["dependencies"][
+            "@vectorize-io/hindsight-coding-agents"]
+
+    def start_hindsight_server(self, health=200, banks=200):
+        """Answer the probe's requests through an HTTP proxy, so the fixed
+        primary URL reaches this test without a hook in verify.sh."""
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.path, self.headers.get("Authorization")))
+                code = health if self.path.endswith("/health") else banks
+                self.send_response(code)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        proxy = f"http://127.0.0.1:{server.server_address[1]}"
+        write_exec(
+            self.node_bin / "python3",
+            textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, sys
+                os.environ["http_proxy"] = {proxy!r}
+                os.execv({str(sys.executable)!r}, [{str(sys.executable)!r}, *sys.argv[1:]])
+                """),
+        )
+        return requests
+
+    def install_hindsight_node(self, *, custom_mcp_name=False):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  hindsight: true\n")
+        home = self.node_home
+        version = self.hindsight_version()
+        write_exec(home / ".local/bin/node", "#!/bin/bash\nexit 0\n")
+        package = home / (
+            f".local/share/hindsight/versions/{version}/node_modules/"
+            "@vectorize-io/hindsight-coding-agents/package.json")
+        package.parent.mkdir(parents=True)
+        package.write_text(json.dumps({"version": version}))
+        write_exec(
+            home / ".local/bin/hindsight-coding-agents",
+            f"#!/bin/sh\nexec node {home}/.local/share/hindsight/versions/{version}/x.js\n",
+        )
+        # Captured from the pinned installer by fixtures/generate_hindsight_wiring.py.
+        wiring = json.loads((ROOT / "tests/fixtures/hindsight_wiring.json").read_text())
+        files = wiring["default"]
+        if custom_mcp_name:
+            files.update(wiring["custom"])
+        config = json.loads(files.pop(".hindsight/coding-agent.json"))
+        config.update({
+            "apiToken": self.HINDSIGHT_TOKEN,
+            "autoUpdate": False,
+            "optInOnly": True,
+        })
+        self.write_coding_agent_config(config)
+        for relative, content in files.items():
+            (home / relative).parent.mkdir(parents=True, exist_ok=True)
+            (home / relative).write_text(content.replace("FIXTURE_HOME", str(home)))
+        (home / ".claude/skills/hindsight-coding-agent").mkdir(parents=True)
+        state = home / ".local/state/keel/hindsight"
+        state.mkdir(parents=True)
+        for name in ("db-password", "api-token", "db.env", "server.env"):
+            (state / name).write_text("secret\n")
+            (state / name).chmod(0o600)
+
+    def write_coding_agent_config(self, config, mode=0o600):
+        path = self.node_home / ".hindsight/coding-agent.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config))
+        path.chmod(mode)
+
+    def assert_token_never_leaves_the_node(self, result):
+        self.assertNotIn(self.HINDSIGHT_TOKEN, result.stdout + result.stderr)
+        for call in self.calls("ssh"):
+            self.assertNotIn(self.HINDSIGHT_TOKEN, json.dumps(call["args"]))
+
+    def test_hindsight_is_skipped_by_default(self):
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("hindsight", result.stdout)
+
+    def test_hindsight_primary_checks_server_and_client(self):
+        self.install_hindsight_node()
+        requests = self.start_hindsight_server()
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for line in (
+            "[ok] hindsight server: keel-hindsight-db, keel-hindsight-maple-proxy, keel-hindsight active",
+            "[ok] hindsight server: state files are 0600",
+            f"[ok] hindsight server: {self.HINDSIGHT_URL}/health returned 200",
+            "[ok] hindsight client: node has node:sqlite",
+            f"[ok] hindsight client: hindsight-coding-agents {self.hindsight_version()}",
+            f"[ok] hindsight client: coding-agent.json -> {self.HINDSIGHT_URL}",
+            "[ok] hindsight client: authenticated GET /v1/default/banks returned 200",
+            "[ok] hindsight client: harnesses wired: claude-code, codex, antigravity-cli",
+        ):
+            self.assertIn(line, result.stdout)
+        self.assertEqual(requests, [
+            (f"{self.HINDSIGHT_URL}/health", None),
+            (f"{self.HINDSIGHT_URL}/v1/default/banks", f"Bearer {self.HINDSIGHT_TOKEN}"),
+        ])
+        self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_worker_checks_only_the_client_against_the_primary(self):
+        self.install_hindsight_node()
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            defaults:
+              hindsight: true
+              agy: false
+            """))
+        requests = self.start_hindsight_server()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("hindsight server", result.stdout)
+        self.assertIn("[ok] hindsight client: harnesses wired: claude-code, codex", result.stdout)
+        self.assertEqual(requests, [
+            (f"{self.HINDSIGHT_URL}/v1/default/banks", f"Bearer {self.HINDSIGHT_TOKEN}"),
+        ])
+        self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_server_failures_fail_verify(self):
+        self.install_hindsight_node()
+        self.start_hindsight_server(health=503)
+        write_exec(self.node_bin / "systemctl", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$*" != *keel-hindsight.service* ]]
+            """))
+        (self.node_home / ".local/state/keel/hindsight/server.env").chmod(0o644)
+        (self.node_home / ".local/state/keel/hindsight/api-token").unlink()
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line in (
+            "[fail] hindsight server: not active: keel-hindsight.service",
+            "[fail] hindsight server: missing or not 0600 in ~/.local/state/keel/hindsight: api-token, server.env",
+            f"[fail] hindsight server: {self.HINDSIGHT_URL}/health returned 503",
+        ):
+            self.assertIn(line, result.stdout)
+
+    def test_hindsight_client_failures_fail_verify(self):
+        self.install_hindsight_node()
+        self.start_hindsight_server(banks=401)
+        (self.node_home / ".codex/config.toml").write_text("")
+        (self.node_home / ".local/bin/node").unlink()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line in (
+            "[fail] hindsight client: ~/.local/bin/node is missing or lacks node:sqlite; run `keel configure`",
+            "[fail] hindsight client: authenticated GET /v1/default/banks returned 401",
+            "[fail] hindsight client: harnesses not wired: codex; run `keel configure`",
+        ):
+            self.assertIn(line, result.stdout)
+        self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_claude_hooks_and_skill_without_mcp_fail_verify(self):
+        self.install_hindsight_node()
+        self.start_hindsight_server()
+        (self.node_home / ".claude.json").unlink()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] hindsight client: harnesses not wired: claude-code", result.stdout)
+
+    def test_hindsight_codex_custom_mcp_name_passes_verify(self):
+        self.install_hindsight_node(custom_mcp_name=True)
+        self.start_hindsight_server()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] hindsight client: harnesses wired: claude-code, codex", result.stdout)
+
+    def test_hindsight_client_config_drift_fails_without_a_request(self):
+        self.install_hindsight_node()
+        requests = self.start_hindsight_server()
+        self.write_coding_agent_config({
+            "serverMode": "cloud",
+            "apiUrl": "http://100.64.0.99:8888",
+            "autoUpdate": True,
+        }, mode=0o644)
+        package = next((self.node_home / ".local/share/hindsight/versions").glob(
+            "*/node_modules/@vectorize-io/hindsight-coding-agents/package.json"))
+        package.write_text(json.dumps({"version": "0.0.1"}))
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] hindsight client: coding-agent.json: mode is 0644, not 0600; "
+            'serverMode is not "self-hosted"; apiUrl is not http://100.64.0.10:8888; '
+            "autoUpdate is not false; apiToken is missing; run `keel configure`",
+            result.stdout,
+        )
+        self.assertIn(
+            f"[fail] hindsight client: hindsight-coding-agents {self.hindsight_version()} "
+            "is not installed and linked; run `keel configure`",
+            result.stdout,
+        )
+        self.assertEqual(requests, [])
+
+    def test_hindsight_worker_without_a_primary_peer_fails(self):
+        self.install_hindsight_node()
+        self.write_local_tailscale([
+            {"HostName": "personal-2", "TailscaleIPs": ["100.64.0.11"], "Online": True},
+        ])
+        self.ssh_config["node_homes"] = {"198.51.100.11": str(self.node_home)}
+        self.save_ssh_config()
+
+        result = self.keel("verify", "--bootstrap", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] hindsight: the primary's Tailscale IPv4 is unavailable", result.stdout)
 
 
 if __name__ == "__main__":

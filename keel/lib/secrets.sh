@@ -39,6 +39,10 @@ selected_recipient=""
 # Filled in by read_bws_token.
 bws_token=""
 
+# Filled in by load_fleet_secrets: bws secret list's JSON, held in memory
+# only, never exported or written.
+fleet_secrets_json=""
+
 # The private directory onboarding encrypts and checks the token in.
 onboard_work_dir=""
 
@@ -305,9 +309,9 @@ check_not_plaintext_state() {
 	fi
 }
 
-# Print the passphrase as a JSON string so command substitution preserves
-# trailing newlines in its value.
-fetch_state_passphrase() {
+# Prints bws secret list's JSON for the fleet once it holds a usable state
+# passphrase. This is the run's one YubiKey touch and one Bitwarden read.
+fetch_fleet_secrets() {
 	hide_secrets_from_xtrace
 	local fleet_name="$1"
 	local token_file identity_file decrypted secrets_json problem
@@ -329,12 +333,7 @@ fetch_state_passphrase() {
 	if [[ -n "$problem" ]]; then
 		die "$problem"
 	fi
-
-	# shellcheck disable=SC2016
-	if ! printf '%s' "$secrets_json" | "$JQ" -ec --arg key "$STATE_PASSPHRASE_KEY" \
-		'.[] | select(.key == $key) | .value' 2>/dev/null; then
-		die "couldn't read the state passphrase for $fleet_name"
-	fi
+	printf '%s' "$secrets_json"
 }
 
 build_tf_encryption() {
@@ -355,6 +354,16 @@ build_tf_encryption() {
 
 load_tf_encryption() {
 	hide_secrets_from_xtrace
+	load_fleet_secrets "$@"
+	clear_fleet_secrets
+}
+
+# What load_tf_encryption does, but keeps the bws listing in
+# fleet_secrets_json so keel configure can read another secret from the same
+# Bitwarden read once it knows it needs one. Callers clear it with
+# clear_fleet_secrets before running anything else.
+load_fleet_secrets() {
+	hide_secrets_from_xtrace
 	local dir="$1" fleet_name="${2:-}"
 	local passphrase_json
 
@@ -365,11 +374,48 @@ load_tf_encryption() {
 	check_not_plaintext_state "$dir"
 	unset BWS_ACCESS_TOKEN
 
-	passphrase_json="$(fetch_state_passphrase "$fleet_name")"
+	fleet_secrets_json="$(fetch_fleet_secrets "$fleet_name")"
+	# The passphrase stays a JSON string so command substitution keeps any
+	# trailing newlines in its value.
+	# shellcheck disable=SC2016
+	if ! passphrase_json="$(printf '%s' "$fleet_secrets_json" | "$JQ" -ec \
+		--arg key "$STATE_PASSPHRASE_KEY" '.[] | select(.key == $key) | .value' 2>/dev/null)"; then
+		die "couldn't read the state passphrase for $fleet_name"
+	fi
 	if ! TF_ENCRYPTION="$(build_tf_encryption "$passphrase_json")"; then
 		die "couldn't build OpenTofu encryption config for $fleet_name"
 	fi
 	export TF_ENCRYPTION
+}
+
+clear_fleet_secrets() {
+	fleet_secrets_json=""
+}
+
+# Prints one secret's value from fleet_secrets_json, or dies naming the key
+# when Bitwarden lists none, several, or an empty one. Callers capture it in
+# a variable, so the value never reaches a terminal.
+fleet_secret_value() {
+	hide_secrets_from_xtrace
+	local key="$1" problem
+
+	# $key is a jq variable, bound with --arg.
+	# shellcheck disable=SC2016
+	if ! problem="$(printf '%s' "$fleet_secrets_json" | "$JQ" -r --arg key "$key" '
+		[.[] | select(.key == $key)]
+		| if length == 0 then "bws lists no secret named \($key); add it in Bitwarden Secrets Manager"
+		  elif length > 1 then "bws lists \(length) secrets named \($key); keep one"
+		  elif (.[0].value | type != "string" or length == 0) then "\($key) is empty in Bitwarden"
+		  else empty
+		  end' 2>/dev/null)"; then
+		die "couldn't read $key from the secrets bws listed"
+	fi
+	if [[ -n "$problem" ]]; then
+		die "$problem"
+	fi
+	# shellcheck disable=SC2016
+	printf '%s' "$fleet_secrets_json" | "$JQ" -j --arg key "$key" \
+		'.[] | select(.key == $key) | .value'
 }
 
 remove_onboard_work_dir() {

@@ -401,6 +401,44 @@ def with_role_templates(tasks, role):
     return resolved
 
 
+def find_task(tasks, name):
+    """The task or block called name, searching inside blocks."""
+    for task in tasks:
+        if task.get("name") == name:
+            return task
+        for section in BLOCK_SECTIONS:
+            found = find_task(task.get(section, ()), name)
+            if found:
+                return found
+    return None
+
+
+def ssh_exec_lines(tasks, extra_vars, check_mode=False, env_overrides=None):
+    """The SSH command lines Ansible builds to run tasks on a node.
+
+    A stub SSH executable fails every connection, and -vvvv logs each
+    command line it would have run, so nothing reaches a real host.
+    """
+    play = [{"hosts": "all", "gather_facts": False, "tasks": tasks}]
+    with tempfile.TemporaryDirectory() as tmp:
+        playbook = Path(tmp) / "play.yaml"
+        playbook.write_text(yaml.safe_dump(play))
+        vars_file = Path(tmp) / "vars.json"
+        vars_file.write_text(json.dumps(
+            {**extra_vars, "ansible_ssh_executable": "/bin/false"}))
+        command = [str(REAL_ANSIBLE_PLAYBOOK), "-vvvv", "-i", "node.invalid,",
+                   "-c", "ssh", "-e", f"@{vars_file}", str(playbook)]
+        if check_mode:
+            command.append("--check")
+        env = dict(os.environ, ANSIBLE_CONFIG=str(ANSIBLE_DIR / "ansible.cfg"),
+                   ANSIBLE_PIPELINING="1")
+        env.update(env_overrides or {})
+        result = subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
+                                text=True)
+    return [line for line in (result.stdout + result.stderr).splitlines()
+            if "SSH: EXEC" in line]
+
+
 def role_play(role, drop_tasks=()):
     tasks = without_become(load_role_yaml(role, "tasks/main.yaml"))
     tasks = with_role_templates(tasks, role)

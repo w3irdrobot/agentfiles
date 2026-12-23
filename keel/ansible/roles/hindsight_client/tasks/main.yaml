@@ -1,0 +1,376 @@
+---
+# Hindsight coding-agents client installed with npm from the committed pin,
+# linked to Keel's Node.js, wired to enabled supported harnesses, and pointed
+# at the fleet primary's self-hosted Hindsight server over Tailscale (D-117).
+
+# Run primary lookups once for the play whenever any target host enables
+# Hindsight, even if the first host in the play has Hindsight disabled.
+- name: Find play hosts with Hindsight enabled
+  ansible.builtin.set_fact:
+    keel_hindsight_enabled_hosts: >-
+      {{ ansible_play_hosts
+         | map('extract', hostvars)
+         | selectattr('keel_enable_hindsight', 'defined')
+         | selectattr('keel_enable_hindsight', 'in', [true, 'true', 'True', 'yes', 'Yes', 1, '1'])
+         | map(attribute='inventory_hostname')
+         | list }}
+  run_once: true
+
+- name: Resolve the primary node for play-level Hindsight lookups
+  ansible.builtin.set_fact:
+    keel_hindsight_lookup_primary: >-
+      {{ hostvars[keel_hindsight_enabled_hosts[0]].keel_primary_node
+         | default(keel_primary_node)
+         if (keel_hindsight_enabled_hosts | length > 0)
+         else '' }}
+  run_once: true
+
+- name: Look up primary node Tailscale IPv4 and Hindsight API token
+  when: keel_hindsight_enabled_hosts | length > 0
+  block:
+    - name: Require keel_primary_node to name an inventory host
+      ansible.builtin.assert:
+        that:
+          - keel_hindsight_lookup_primary | length > 0
+          - keel_hindsight_lookup_primary in hostvars
+        fail_msg: >-
+          keel_primary_node must name a host in inventory when Hindsight is enabled.
+      run_once: true
+
+    # Read-only, so it also runs in --check, where a fresh primary may not have
+    # Tailscale installed yet.
+    - name: Read the primary node's Tailscale IPv4
+      ansible.builtin.command:
+        argv: [tailscale, ip, "-4"]
+      delegate_to: "{{ keel_hindsight_lookup_primary if (keel_hindsight_lookup_primary | default('') | length > 0) else inventory_hostname }}"
+      run_once: true
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      register: keel_hindsight_primary_tailscale_ip
+
+    - name: Keep the primary node's first Tailscale IPv4
+      ansible.builtin.set_fact:
+        keel_hindsight_primary_ipv4: "{{ keel_hindsight_primary_tailscale_ip.stdout_lines | default([]) | first | default('') }}"
+      run_once: true
+
+    - name: Read the primary node's Hindsight API token
+      ansible.builtin.slurp:
+        src: "{{ keel_hindsight_primary_token_path }}"
+      delegate_to: "{{ keel_hindsight_lookup_primary if (keel_hindsight_lookup_primary | default('') | length > 0) else inventory_hostname }}"
+      run_once: true
+      no_log: true
+      failed_when: false
+      register: keel_hindsight_primary_token_file
+      when: keel_hindsight_primary_ipv4 != ''
+
+    - name: Store the primary node's Hindsight API token in memory
+      ansible.builtin.set_fact:
+        keel_hindsight_api_token: "{{ keel_hindsight_primary_token_file.content | default('') | b64decode | trim }}"
+        keel_hindsight_api_token_present: "{{ (keel_hindsight_primary_token_file.content | default('') | b64decode | trim) | length > 0 }}"
+      run_once: true
+      no_log: true
+      when: keel_hindsight_primary_ipv4 != ''
+
+- name: Configure Hindsight client
+  when: keel_enable_hindsight | bool
+  block:
+    - name: Skip Hindsight client until the primary joins Tailscale
+      ansible.builtin.debug:
+        msg: >-
+          Tailscale has no IPv4 on primary node {{ keel_primary_node }}; skipping Hindsight client.
+          `keel configure` configures Hindsight after the primary joins Tailscale.
+      when:
+        - keel_hindsight_primary_ipv4 == ''
+        - not ansible_check_mode
+
+    # On a fresh node Tailscale joins after the first playbook pass, so a real
+    # run skips the rest of the role here and `keel configure` reruns
+    # `--tags paseo,hindsight` once the fleet is on the tailnet (D-086, D-114).
+    # Keep `--check` running through so dry runs still report planned work.
+    - name: Install, wire, and configure Hindsight client
+      when: keel_hindsight_primary_ipv4 != '' or ansible_check_mode
+      block:
+        - name: Require the primary node's Hindsight API token
+          ansible.builtin.fail:
+            msg: >-
+              Primary node {{ keel_primary_node }} does not have Hindsight configured yet;
+              run keel configure {{ keel_primary_node }} first
+          when:
+            - not ansible_check_mode
+            - not (keel_hindsight_api_token_present | default(false) | bool)
+
+        - name: Compute the Hindsight API URL
+          ansible.builtin.set_fact:
+            keel_hindsight_api_url: "{{ 'http://' ~ keel_hindsight_primary_ipv4 ~ ':' ~ (keel_hindsight_port | string) if keel_hindsight_primary_ipv4 != '' else '' }}"
+
+        # The command module skips itself in --check, where nothing may be built.
+        - name: Build Node.js for Hindsight
+          ansible.builtin.command:
+            argv:
+              - "{{ keel_nix_build_link }}"
+              - "{{ keel_nix_flake_dir }}"
+              - keel-node
+              - "{{ keel_node_out_link }}"
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          register: keel_hindsight_node_build
+          changed_when: keel_hindsight_node_build.stdout == "CHANGED"
+
+        - name: Ensure ~/.local/bin exists
+          ansible.builtin.file:
+            path: "{{ keel_exec_home }}/.local/bin"
+            state: directory
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0755"
+
+        # Expose Keel's Node 22 on PATH so agent hooks and MCP servers find
+        # node:sqlite (D-117). force: true also lets --check report the link
+        # before keel-node is built on a fresh node.
+        - name: Link Node.js into ~/.local/bin/node
+          ansible.builtin.file:
+            src: "{{ keel_node_out_link }}/bin/node"
+            dest: "{{ keel_node_bin_link }}"
+            state: link
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            follow: false
+            force: true
+
+        - name: Ensure /usr/local/libexec exists
+          ansible.builtin.file:
+            path: /usr/local/libexec
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the keel-hindsight-install helper
+          ansible.builtin.copy:
+            src: keel-hindsight-install
+            dest: "{{ keel_hindsight_install_helper }}"
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install the keel-hindsight-config helper
+          ansible.builtin.copy:
+            src: keel-hindsight-config
+            dest: "{{ keel_hindsight_config_helper }}"
+            owner: root
+            group: root
+            mode: "0755"
+          register: keel_hindsight_config_helper_copy
+
+        # The marker is written last by keel-hindsight-install, so a matching
+        # one means this exact lockfile finished installing.
+        - name: Read the pinned Hindsight version's install marker
+          ansible.builtin.slurp:
+            src: "{{ keel_hindsight_marker }}"
+          register: keel_hindsight_marker_file
+          failed_when: false
+
+        - name: Note whether the pinned Hindsight version is installed
+          ansible.builtin.set_fact:
+            keel_hindsight_installed: "{{ (keel_hindsight_marker_file.content | default('') | b64decode | trim) == keel_hindsight_lockfile_sha256 }}"
+
+        - name: Report that a real run would install Hindsight coding agents
+          ansible.builtin.debug:
+            msg: "A real run would install Hindsight coding agents {{ keel_hindsight_version }} with npm."
+          changed_when: true
+          when:
+            - ansible_check_mode
+            - not keel_hindsight_installed
+
+        - name: Install the pinned Hindsight coding-agents version
+          when:
+            - not ansible_check_mode
+            - not keel_hindsight_installed
+          block:
+            - name: Create the Hindsight pin directory
+              ansible.builtin.file:
+                path: "{{ keel_hindsight_pin_dir }}"
+                state: directory
+                owner: "{{ keel_exec_user }}"
+                group: "{{ keel_exec_user }}"
+                mode: "0755"
+
+            - name: Copy the Hindsight pin to the node
+              ansible.builtin.copy:
+                src: "{{ keel_hindsight_pin_source }}/{{ item }}"
+                dest: "{{ keel_hindsight_pin_dir }}/{{ item }}"
+                owner: "{{ keel_exec_user }}"
+                group: "{{ keel_exec_user }}"
+                mode: "0644"
+              loop:
+                - package.json
+                - package-lock.json
+
+            - name: Install Hindsight coding agents with npm
+              ansible.builtin.command:
+                argv:
+                  - "{{ keel_hindsight_install_helper }}"
+                  - --pin-dir
+                  - "{{ keel_hindsight_pin_dir }}"
+                  - --versions-dir
+                  - "{{ keel_hindsight_versions_dir }}"
+                  - --node-bin
+                  - "{{ keel_node_out_link }}/bin"
+                  - --version
+                  - "{{ keel_hindsight_version }}"
+                  - --lockfile-sha256
+                  - "{{ keel_hindsight_lockfile_sha256 }}"
+              become: true
+              become_user: "{{ keel_exec_user }}"
+              register: keel_hindsight_install
+              changed_when: keel_hindsight_install.stdout == "CHANGED"
+
+        - name: Install the hindsight-coding-agents launcher
+          ansible.builtin.template:
+            src: hindsight-launcher.j2
+            dest: "{{ keel_hindsight_launcher }}"
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0755"
+            # A leftover symlink is replaced, not written through.
+            follow: false
+          register: keel_hindsight_launcher_switch
+
+        - name: Prune older Hindsight versions
+          when:
+            - not ansible_check_mode
+            - keel_hindsight_launcher_switch is changed
+          block:
+            - name: Find installed Hindsight versions
+              ansible.builtin.find:
+                paths: "{{ keel_hindsight_versions_dir }}"
+                patterns: .keel-installed
+                hidden: true
+                recurse: true
+                depth: 2
+              register: keel_hindsight_installed_markers
+
+            # Directories without Keel's marker are not Keel's, so they stay.
+            - name: Remove older Hindsight versions
+              vars:
+                current_dir: "{{ keel_hindsight_versions_dir }}/{{ keel_hindsight_version }}"
+              ansible.builtin.file:
+                path: "{{ item }}"
+                state: absent
+              loop: "{{ keel_hindsight_installed_markers.files | map(attribute='path') | map('dirname') | reject('equalto', current_dir) | list }}"
+
+        - name: Build enabled Hindsight harness list
+          ansible.builtin.set_fact:
+            keel_hindsight_harnesses: >-
+              {{ ((['claude-code'] if keel_enable_claude | bool else [])
+                  + (['codex'] if keel_enable_codex | bool else [])
+                  + (['antigravity-cli'] if keel_enable_agy | bool else [])) | sort }}
+
+        - name: Compute expected Hindsight wiring marker
+          ansible.builtin.set_fact:
+            keel_hindsight_wired_expected: "{{ keel_hindsight_lockfile_sha256 }} {{ keel_hindsight_harnesses | join(' ') }}"
+
+        - name: Read the Hindsight harness wiring marker
+          ansible.builtin.slurp:
+            src: "{{ keel_hindsight_wired_marker }}"
+          register: keel_hindsight_wired_marker_file
+          failed_when: false
+          when: keel_hindsight_harnesses | length > 0
+
+        - name: Note whether enabled Hindsight harnesses are wired
+          ansible.builtin.set_fact:
+            keel_hindsight_wired: "{{ (keel_hindsight_wired_marker_file.content | default('') | b64decode | trim) == keel_hindsight_wired_expected }}"
+          when: keel_hindsight_harnesses | length > 0
+
+        - name: Report that a real run would wire Hindsight harnesses
+          ansible.builtin.debug:
+            msg: "A real run would wire Hindsight harnesses: {{ keel_hindsight_harnesses | join(' ') }}."
+          changed_when: true
+          when:
+            - ansible_check_mode
+            - keel_hindsight_harnesses | length > 0
+            - not (keel_hindsight_wired | default(false) | bool)
+
+        - name: Create ~/.hindsight
+          ansible.builtin.file:
+            path: "{{ keel_hindsight_home }}"
+            state: directory
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0700"
+
+        - name: Wire enabled Hindsight harnesses
+          when:
+            - not ansible_check_mode
+            - keel_hindsight_harnesses | length > 0
+            - not (keel_hindsight_wired | default(false) | bool)
+          block:
+            # Never pass --api-token on the command line; keel-hindsight-config
+            # merges apiToken from stdin below.
+            - name: Install Hindsight hooks for enabled harnesses
+              ansible.builtin.command:
+                argv: >-
+                  {{ [keel_hindsight_launcher, 'install']
+                     + keel_hindsight_harnesses
+                     + ['--server', 'self-hosted', '--api-url', keel_hindsight_api_url] }}
+              environment:
+                PATH: "{{ keel_exec_home }}/.local/bin:{{ keel_node_out_link }}/bin:{{ ansible_facts.get('env', {}).get('PATH', '/usr/local/bin:/usr/bin:/bin') }}"
+              become: true
+              become_user: "{{ keel_exec_user }}"
+
+            - name: Create ~/.hindsight/coding-agents
+              ansible.builtin.file:
+                path: "{{ keel_hindsight_wired_dir }}"
+                state: directory
+                owner: "{{ keel_exec_user }}"
+                group: "{{ keel_exec_user }}"
+                mode: "0700"
+
+            - name: Record the wired Hindsight harnesses
+              ansible.builtin.copy:
+                content: "{{ keel_hindsight_wired_expected }}\n"
+                dest: "{{ keel_hindsight_wired_marker }}"
+                owner: "{{ keel_exec_user }}"
+                group: "{{ keel_exec_user }}"
+                mode: "0644"
+
+        # Runs in --check too, with the helper's own --check, once the helper
+        # and primary token are available. The token goes on stdin, inside the
+        # module payload: Ansible renders environment: into the SSH command
+        # line (D-116).
+        - name: Merge Keel's keys into ~/.hindsight/coding-agent.json
+          ansible.builtin.command:
+            argv: >-
+              {{ ['python3', '-I', keel_hindsight_config_helper, keel_hindsight_config_path,
+                  '--set', 'serverMode=' ~ ('self-hosted' | to_json),
+                  '--set', 'apiUrl=' ~ (keel_hindsight_api_url | to_json),
+                  '--set', 'autoUpdate=' ~ (false | to_json),
+                  '--set-stdin', 'apiToken']
+                 + (['--check'] if ansible_check_mode else []) }}
+            stdin: "{{ keel_hindsight_api_token }}"
+            stdin_add_newline: false
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          check_mode: false
+          no_log: true
+          register: keel_hindsight_config
+          changed_when: keel_hindsight_config.stdout == "CHANGED"
+          when:
+            - keel_hindsight_primary_ipv4 != ''
+            - keel_hindsight_api_token_present | default(false) | bool
+            - not (ansible_check_mode and keel_hindsight_config_helper_copy is changed)
+
+        - name: Report what a real run would set in ~/.hindsight/coding-agent.json
+          ansible.builtin.debug:
+            msg: >-
+              A real run sets serverMode to "self-hosted",
+              apiUrl to http://{{ keel_hindsight_primary_ipv4 or "the primary's Tailscale IPv4" }}:{{ keel_hindsight_port }},
+              apiToken from {{ keel_primary_node }}, and autoUpdate to false
+              in ~/.hindsight/coding-agent.json.
+          changed_when: true
+          when:
+            - ansible_check_mode
+            - keel_hindsight_primary_ipv4 == ''
+              or not (keel_hindsight_api_token_present | default(false) | bool)
+              or keel_hindsight_config_helper_copy is changed

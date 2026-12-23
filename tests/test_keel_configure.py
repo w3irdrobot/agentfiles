@@ -50,14 +50,14 @@ REAL_ANSIBLE_PLAYBOOK = real_tool("ansible-playbook")
 ACCEPT_GIT_PROMPT_DEFAULTS = b"\n\n\n"
 
 NODES = {
-    "builder-1": {
+    "personal-1": {
         "public_ip": "198.51.100.10",
         "admin_user": "fedora",
         "exec_user": "agent",
         "data_device_name": "/dev/nvme1n1",
         "data_volume_id": "vol-0123456789abcdef0",
     },
-    "builder-2": {
+    "personal-2": {
         "public_ip": "198.51.100.11",
         "admin_user": "fedora",
         "exec_user": "agent",
@@ -75,6 +75,7 @@ scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
 call = {"command": Path(sys.argv[0]).name, "args": sys.argv[1:],
         "has_encryption": "TF_ENCRYPTION" in os.environ,
         "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ,
+        "hindsight_llm_api_key": os.environ.get("KEEL_HINDSIGHT_LLM_API_KEY"),
         "ansible_config": os.environ.get("ANSIBLE_CONFIG")}
 with open(scratch / "calls.jsonl", "a") as log:
     log.write(json.dumps(call) + "\\n")
@@ -90,7 +91,8 @@ def python_wrapper(real_python):
         scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
         call = {{"command": "python3", "args": sys.argv[1:],
                 "has_encryption": "TF_ENCRYPTION" in os.environ,
-                "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ}}
+                "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ,
+                "hindsight_llm_api_key": os.environ.get("KEEL_HINDSIGHT_LLM_API_KEY")}}
         with open(scratch / "calls.jsonl", "a") as log:
             log.write(json.dumps(call) + "\\n")
         os.execv({str(real_python)!r}, [{str(real_python)!r}, *sys.argv[1:]])
@@ -131,8 +133,10 @@ STUBS = {
         if sys.argv[1:] == ["--version"]:
             print("bws-0.0-stub")
         else:
+            extra = scratch / "bws-extra-secrets.json"
             print(json.dumps([{"key": "tofu_state_passphrase",
-                               "value": "fixture state passphrase"}]))
+                               "value": "fixture state passphrase"}]
+                             + (json.loads(extra.read_text()) if extra.exists() else [])))
         """),
     "ansible-playbook": RECORD_CALL + textwrap.dedent("""\
         import shutil
@@ -331,8 +335,8 @@ class InventoryTests(ConfigureTestCase):
     def setUp(self):
         super().setUp()
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
-            self.peer("builder-2", ["100.64.0.11"]),
+            self.peer("personal-1", ["100.64.0.10"]),
+            self.peer("personal-2", ["100.64.0.11"]),
         ])
 
     def test_whole_fleet_inventory_has_every_host_and_variable(self):
@@ -341,9 +345,9 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
             set(self.inventory()["all"]["hosts"]),
-            {"builder-1", "builder-2"},
+            {"personal-1", "personal-2"},
         )
-        first = self.host("builder-1")
+        first = self.host("personal-1")
         self.assertEqual(first["ansible_host"], "100.64.0.10")
         self.assertEqual(first["ansible_user"], "fedora")
         self.assertEqual(
@@ -351,7 +355,7 @@ class InventoryTests(ConfigureTestCase):
             "-o StrictHostKeyChecking=accept-new -o IdentitiesOnly=yes"
             " -i './keys/root/alex.pub'",
         )
-        self.assertEqual(first["keel_node_name"], "builder-1")
+        self.assertEqual(first["keel_node_name"], "personal-1")
         self.assertEqual(first["keel_fleet_name"], "personal")
         self.assertEqual(first["keel_exec_user"], "agent")
         self.assertEqual(first["keel_data_device_name"], "/dev/nvme1n1")
@@ -367,7 +371,7 @@ class InventoryTests(ConfigureTestCase):
             first["keel_agent_ssh_public_keys"],
             [FLEET_KEY.strip()],
         )
-        second = self.host("builder-2")
+        second = self.host("personal-2")
         self.assertEqual(
             second["keel_root_ssh_public_keys"],
             first["keel_root_ssh_public_keys"],
@@ -398,6 +402,17 @@ class InventoryTests(ConfigureTestCase):
         self.assertTrue(first["keel_enable_agy"])
         self.assertTrue(first["keel_enable_capstan"])
         self.assertTrue(first["keel_enable_agentfiles_pull_timer"])
+        self.assertEqual(first["keel_node_role"], "primary")
+        self.assertEqual(first["keel_primary_node"], "personal-1")
+        self.assertEqual(second["keel_node_role"], "worker")
+        self.assertEqual(second["keel_primary_node"], "personal-1")
+        self.assertFalse(first["keel_enable_hindsight"])
+        self.assertTrue(first["keel_enable_hindsight_maple_proxy"])
+        self.assertEqual(first["keel_hindsight_llm_provider"], "openai")
+        self.assertEqual(
+            first["keel_hindsight_llm_model"], "deepseek-v4-1-flash-1214"
+        )
+        self.assertEqual(first["keel_hindsight_llm_base_url"], "")
         mode = (self.scratch / "inventory-mode.txt").read_text()
         self.assertEqual(stat.S_IMODE(int(mode, 8)), 0o600)
         dir_mode = (self.scratch / "inventory-dir-mode.txt").read_text()
@@ -407,11 +422,15 @@ class InventoryTests(ConfigureTestCase):
         self.assertNotIn("BWS_ACCESS_TOKEN", json.dumps(self.inventory()))
 
     def test_single_node_limits_the_inventory_to_that_node(self):
-        result = self.keel("configure", "builder-2", "--", "--check")
+        result = self.keel("configure", "personal-2", "--", "--check")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(set(self.inventory()["all"]["hosts"]), {"builder-2"})
-        self.assertEqual(self.host("builder-2")["ansible_host"], "100.64.0.11")
+        self.assertEqual(set(self.inventory()["all"]["hosts"]), {"personal-2"})
+        self.assertEqual(
+            self.inventory()["all"]["children"],
+            {"keel_targets": {"hosts": {"personal-2": {}}}},
+        )
+        self.assertEqual(self.host("personal-2")["ansible_host"], "100.64.0.11")
 
     def test_keel_yaml_defaults_and_node_overrides_reach_the_inventory(self):
         (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
@@ -421,7 +440,7 @@ class InventoryTests(ConfigureTestCase):
               git_signing: true
               kache: false
             nodes:
-              builder-2:
+              personal-2:
                 agy: false
                 nix_cores: 8
             """))
@@ -429,7 +448,7 @@ class InventoryTests(ConfigureTestCase):
         result = self.keel("configure", "--", "--check")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        first = self.host("builder-1")
+        first = self.host("personal-1")
         self.assertEqual(first["keel_git_name"], "Alex")
         self.assertEqual(first["keel_git_email"], "alex@example.com")
         self.assertTrue(first["keel_enable_git_signing"])
@@ -437,11 +456,41 @@ class InventoryTests(ConfigureTestCase):
         self.assertTrue(first["keel_enable_agy"])
         self.assertEqual(first["keel_nix_cores"], 4)
 
-        second = self.host("builder-2")
+        second = self.host("personal-2")
         self.assertEqual(second["keel_git_name"], "Alex")
         self.assertFalse(second["keel_enable_agy"])
         self.assertEqual(second["keel_nix_cores"], 8)
         self.assertFalse(second["keel_enable_kache"])
+
+    def test_role_override_promotes_a_node_in_the_inventory(self):
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            nodes:
+              personal-2:
+                role: primary
+            """))
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        first = self.host("personal-1")
+        second = self.host("personal-2")
+        self.assertEqual(first["keel_node_role"], "worker")
+        self.assertEqual(second["keel_node_role"], "primary")
+        for host in (first, second):
+            self.assertEqual(host["keel_primary_node"], "personal-2")
+
+    def test_a_fleet_without_a_primary_fails_before_ansible(self):
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            nodes:
+              personal-1:
+                role: worker
+            """))
+
+        result = self.keel("configure", "--", "--check")
+
+        self.assert_fails(result, "set role: primary on one node")
+        self.assertEqual(self.calls("ansible-playbook"), [])
+        self.assertFalse((self.scratch / "inventory.json").exists())
 
     def test_invalid_keel_yaml_fails_before_ansible(self):
         (self.scratch / "keel.yaml").write_text(
@@ -467,9 +516,9 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(self.calls("ansible-playbook"), [])
 
     def test_unknown_node_fails_before_running_ansible(self):
-        result = self.keel("configure", "builder-9")
+        result = self.keel("configure", "personal-9")
 
-        self.assert_fails(result, "no node named builder-9 in .")
+        self.assert_fails(result, "no node named personal-9 in .")
         self.assertEqual(self.calls("ansible-playbook"), [])
 
     def test_empty_nodes_output_fails(self):
@@ -494,7 +543,7 @@ class InventoryTests(ConfigureTestCase):
             self.only_call("tofu")["args"],
             ["-chdir=.", "output", "-json"],
         )
-        for name in ("builder-1", "builder-2"):
+        for name in ("personal-1", "personal-2"):
             host = self.host(name)
             self.assertEqual(
                 host["keel_kache_bucket"], "personal-kache-20261221"
@@ -507,7 +556,7 @@ class InventoryTests(ConfigureTestCase):
         result = self.keel("configure", "--", "--check")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("builder-1", "builder-2"):
+        for name in ("personal-1", "personal-2"):
             host = self.host(name)
             self.assertEqual(host["keel_kache_bucket"], "")
             self.assertEqual(host["keel_kache_region"], "")
@@ -542,24 +591,24 @@ class InventoryTests(ConfigureTestCase):
         self.assertEqual(self.calls("ansible-playbook"), [])
 
     def test_extra_positional_node_is_rejected(self):
-        result = self.keel("configure", "builder-1", "builder-2")
+        result = self.keel("configure", "personal-1", "personal-2")
 
         self.assert_fails(
-            result, "unexpected argument for keel configure: builder-2"
+            result, "unexpected argument for keel configure: personal-2"
         )
         self.assertEqual(self.calls("tofu"), [])
 
     def test_missing_admin_user_fails(self):
         nodes = dict(NODES)
-        nodes["builder-1"] = {
-            key: value for key, value in NODES["builder-1"].items()
+        nodes["personal-1"] = {
+            key: value for key, value in NODES["personal-1"].items()
             if key != "admin_user"
         }
         self.write_nodes(nodes)
 
-        result = self.keel("configure", "builder-1")
+        result = self.keel("configure", "personal-1")
 
-        self.assert_fails(result, "node builder-1 in . has no admin_user")
+        self.assert_fails(result, "node personal-1 in . has no admin_user")
         self.assertEqual(self.calls("ansible-playbook"), [])
 
     def test_root_key_paths_with_spaces_are_shell_quoted(self):
@@ -575,7 +624,7 @@ class InventoryTests(ConfigureTestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        common = self.host("builder-1")["ansible_ssh_common_args"]
+        common = self.host("personal-1")["ansible_ssh_common_args"]
         self.assertIn(f"-i '{first}'", common)
         self.assertIn(f"-i '{second}'", common)
         self.assertEqual(
@@ -600,7 +649,7 @@ class InventoryTests(ConfigureTestCase):
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        common = self.host("builder-1")["ansible_ssh_common_args"]
+        common = self.host("personal-1")["ansible_ssh_common_args"]
         self.assertEqual(
             shlex.split(common)[-1],
             str(key),
@@ -649,8 +698,8 @@ class InventoryTests(ConfigureTestCase):
 
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         hostvars = json.loads(result.stdout)["_meta"]["hostvars"]
-        self.assertEqual(set(hostvars), {"builder-1", "builder-2"})
-        self.assertEqual(hostvars["builder-1"]["keel_fleet_name"], "personal")
+        self.assertEqual(set(hostvars), {"personal-1", "personal-2"})
+        self.assertEqual(hostvars["personal-1"]["keel_fleet_name"], "personal")
 
     @unittest.skipUnless(
         REAL_ANSIBLE_PLAYBOOK,
@@ -672,9 +721,33 @@ class InventoryTests(ConfigureTestCase):
             for line in result.stdout.splitlines()
             if line.startswith("      ")
         ]
-        self.assertEqual(sorted(listed_hosts), ["builder-1", "builder-2"])
+        # Each of the two plays lists the targets.
+        self.assertEqual(
+            sorted(listed_hosts),
+            ["personal-1", "personal-1", "personal-2", "personal-2"],
+        )
         self.assertNotIn("Unable to parse", result.stderr)
         self.assertEqual(self.calls("ssh"), [])
+
+    @unittest.skipUnless(
+        REAL_ANSIBLE_PLAYBOOK,
+        "ansible-playbook not available via KEEL_TOOLS or PATH",
+    )
+    def test_real_ansible_playbook_targets_only_the_worker_beside_its_primary(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  hindsight: true\n")
+        playbook_bin = self.tools / "bin/ansible-playbook"
+        playbook_bin.unlink()
+        playbook_bin.symlink_to(REAL_ANSIBLE_PLAYBOOK)
+
+        result = self.keel("configure", "personal-2", "--", "--list-hosts")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        listed_hosts = [
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.startswith("      ")
+        ]
+        self.assertEqual(listed_hosts, ["personal-2", "personal-2"])
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
@@ -682,7 +755,7 @@ class SecretIsolationTests(ConfigureTestCase):
     def setUp(self):
         super().setUp()
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
         self.write_remote_states({"100.64.0.10": "Running"})
 
@@ -693,7 +766,7 @@ class SecretIsolationTests(ConfigureTestCase):
             "region": "us-east-2",
         })
 
-        result = self.keel("configure", "builder-1")
+        result = self.keel("configure", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         tofu_call = self.only_call("tofu")
@@ -715,7 +788,7 @@ class SecretIsolationTests(ConfigureTestCase):
         self.assertNotIn("fixture token", inventory_text)
 
     def test_debug_trace_does_not_leak_passphrase_or_token(self):
-        result = self.keel("configure", "builder-1", env={"DEBUG": "1"})
+        result = self.keel("configure", "personal-1", env={"DEBUG": "1"})
 
         self.assertEqual(result.returncode, 0, result.stderr)
         combined = result.stdout + result.stderr
@@ -725,20 +798,20 @@ class SecretIsolationTests(ConfigureTestCase):
     def test_inventory_is_removed_when_the_playbook_fails(self):
         (self.scratch / "ansible-exit.txt").write_text("7\n")
 
-        result = self.keel("configure", "builder-1")
+        result = self.keel("configure", "personal-1")
 
         self.assertEqual(result.returncode, 7)
         self.assert_inventory_removed()
 
     def test_inventory_is_removed_when_post_playbook_ssh_fails(self):
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
         self.write_remote_states({"100.64.0.10": "SSH_FAILS"})
 
-        result = self.keel("configure", "builder-1")
+        result = self.keel("configure", "personal-1")
 
-        self.assert_fails(result, "couldn't read Tailscale status from builder-1")
+        self.assert_fails(result, "couldn't read Tailscale status from personal-1")
         self.assert_inventory_removed()
 
 
@@ -769,17 +842,17 @@ class TailscaleJoinTests(ConfigureTestCase):
         (self.scratch / "join-ips.json").write_text(json.dumps(ips))
 
     def test_needs_login_without_a_terminal_fails_clearly(self):
-        result = self.keel("configure", "builder-1", env=self.join_env)
+        result = self.keel("configure", "personal-1", env=self.join_env)
 
         self.assert_fails(result, "needs Tailscale login")
         self.assert_fails(result, "terminal")
         self.assertEqual(self.join_calls(), [])
 
     def test_interactive_join_verifies_tailscale_ssh_and_prints_reminder(self):
-        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+        self.enable_tailscale_join({"personal-1": "100.64.0.10"})
 
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env,
+            "configure", "personal-1", env=self.join_env,
             input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
         )
 
@@ -790,7 +863,7 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertIn("root@198.51.100.10", join[0]["args"])
         self.assertEqual(
             join[0]["args"][-4:],
-            ["tailscale", "up", "--hostname", "builder-1"],
+            ["tailscale", "up", "--hostname", "personal-1"],
         )
         verify = self.verify_calls()
         self.assertEqual(len(verify), 1, verify)
@@ -799,19 +872,19 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertIn("ConnectTimeout=10", verify[0]["args"])
         self.assertIn("StrictHostKeyChecking=accept-new", verify[0]["args"])
         self.assertIn(
-            "keel: verified SSH to builder-1 over Tailscale (100.64.0.10)",
+            "keel: verified SSH to personal-1 over Tailscale (100.64.0.10)",
             output,
         )
         self.assertIn("keel plan && keel apply", output)
 
     def test_join_times_out_when_the_node_never_appears(self):
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env,
+            "configure", "personal-1", env=self.join_env,
             input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
         )
 
         self.assertNotEqual(returncode, 0)
-        self.assertIn("timed out waiting for builder-1", output)
+        self.assertIn("timed out waiting for personal-1", output)
         self.assertIn("Tailscale", output)
         self.assertEqual(self.verify_calls(), [])
 
@@ -819,21 +892,21 @@ class TailscaleJoinTests(ConfigureTestCase):
         (self.scratch / "join-fails.txt").write_text("yes\n")
 
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env,
+            "configure", "personal-1", env=self.join_env,
             input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
         )
 
         self.assertNotEqual(returncode, 0)
-        self.assertIn("tailscale up failed for builder-1", output)
+        self.assertIn("tailscale up failed for personal-1", output)
         self.assertEqual(self.verify_calls(), [])
 
     def test_already_running_over_tailscale_skips_join_verify_and_reminder(self):
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
         self.write_remote_states({"100.64.0.10": "Running"})
 
-        result = self.keel("configure", "builder-1", env=self.join_env)
+        result = self.keel("configure", "personal-1", env=self.join_env)
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls("ansible-playbook")), 1)
@@ -842,10 +915,10 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertNotIn("keel plan && keel apply", result.stdout)
 
     def test_fresh_node_runs_paseo_second_pass_after_tailscale_ssh_verify(self):
-        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+        self.enable_tailscale_join({"personal-1": "100.64.0.10"})
 
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env,
+            "configure", "personal-1", env=self.join_env,
             input_bytes=ACCEPT_GIT_PROMPT_DEFAULTS,
         )
 
@@ -856,7 +929,7 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertEqual(second["args"][:3], first["args"][:3])
         self.assertEqual(
             second["args"][3:],
-            ["--limit", "builder-1", "--tags", "paseo"],
+            ["--limit", "personal-1", "--tags", "paseo"],
         )
         self.assertEqual(second["ansible_config"], first["ansible_config"])
         self.assertFalse(second["has_encryption"])
@@ -884,7 +957,7 @@ class TailscaleJoinTests(ConfigureTestCase):
     def test_second_pass_limits_to_joining_nodes_with_paseo_enabled(self):
         (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
             nodes:
-              builder-2:
+              personal-2:
                 paseo: false
             """))
         self.write_remote_states({
@@ -892,8 +965,8 @@ class TailscaleJoinTests(ConfigureTestCase):
             "198.51.100.11": "NeedsLogin",
         })
         self.enable_tailscale_join({
-            "builder-1": "100.64.0.10",
-            "builder-2": "100.64.0.11",
+            "personal-1": "100.64.0.10",
+            "personal-2": "100.64.0.11",
         })
 
         returncode, output = self.run_pty("configure", env=self.join_env)
@@ -903,7 +976,7 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertEqual(len(playbooks), 2, playbooks)
         self.assertEqual(
             playbooks[1]["args"][3:],
-            ["--limit", "builder-1", "--tags", "paseo"],
+            ["--limit", "personal-1", "--tags", "paseo"],
         )
 
     def test_second_pass_joins_multiple_newly_joined_nodes_in_limit(self):
@@ -913,8 +986,8 @@ class TailscaleJoinTests(ConfigureTestCase):
             "198.51.100.11": "NeedsLogin",
         })
         self.enable_tailscale_join({
-            "builder-1": "100.64.0.10",
-            "builder-2": "100.64.0.11",
+            "personal-1": "100.64.0.10",
+            "personal-2": "100.64.0.11",
         })
 
         returncode, output = self.run_pty("configure", env=self.join_env)
@@ -924,19 +997,19 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertEqual(len(playbooks), 2, playbooks)
         self.assertEqual(
             playbooks[1]["args"][3:],
-            ["--limit", "builder-1,builder-2", "--tags", "paseo"],
+            ["--limit", "personal-1,personal-2", "--tags", "paseo"],
         )
 
     def test_second_pass_skips_nodes_already_on_tailscale(self):
         (self.scratch / "keel.yaml").write_text("defaults: {}\n")
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
         self.write_remote_states({
             "100.64.0.10": "Running",
             "198.51.100.11": "NeedsLogin",
         })
-        self.enable_tailscale_join({"builder-2": "100.64.0.11"})
+        self.enable_tailscale_join({"personal-2": "100.64.0.11"})
 
         returncode, output = self.run_pty("configure", env=self.join_env)
 
@@ -945,17 +1018,17 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertEqual(len(playbooks), 2, playbooks)
         self.assertEqual(
             playbooks[1]["args"][3:],
-            ["--limit", "builder-2", "--tags", "paseo"],
+            ["--limit", "personal-2", "--tags", "paseo"],
         )
 
     def test_joining_node_with_paseo_disabled_skips_second_pass(self):
         (self.scratch / "keel.yaml").write_text(
             "defaults:\n  paseo: false\n"
         )
-        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+        self.enable_tailscale_join({"personal-1": "100.64.0.10"})
 
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env,
+            "configure", "personal-1", env=self.join_env,
         )
 
         self.assertEqual(returncode, 0, output)
@@ -964,10 +1037,10 @@ class TailscaleJoinTests(ConfigureTestCase):
 
     def test_second_pass_keeps_upgrade_var_and_drops_caller_tags_and_limit(self):
         (self.scratch / "keel.yaml").write_text("defaults: {}\n")
-        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+        self.enable_tailscale_join({"personal-1": "100.64.0.10"})
 
         returncode, output = self.run_pty(
-            "configure", "--upgrade", "maple", "builder-1",
+            "configure", "--upgrade", "maple", "personal-1",
             "--", "--tags", "base", "--limit", "all",
             env=self.join_env,
         )
@@ -981,16 +1054,16 @@ class TailscaleJoinTests(ConfigureTestCase):
         )
         self.assertEqual(
             playbooks[1]["args"][3:],
-            ["-e", "keel_maple_upgrade=true", "--limit", "builder-1", "--tags", "paseo"],
+            ["-e", "keel_maple_upgrade=true", "--limit", "personal-1", "--tags", "paseo"],
         )
 
     def test_failed_second_pass_exits_nonzero_and_removes_inventory(self):
         (self.scratch / "keel.yaml").write_text("defaults: {}\n")
-        self.enable_tailscale_join({"builder-1": "100.64.0.10"})
+        self.enable_tailscale_join({"personal-1": "100.64.0.10"})
         (self.scratch / "ansible-exit.txt").write_text("0\n2\n")
 
         returncode, output = self.run_pty(
-            "configure", "builder-1", env=self.join_env,
+            "configure", "personal-1", env=self.join_env,
         )
 
         self.assertEqual(returncode, 2, output)
@@ -1000,6 +1073,168 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertFalse(inventory.exists())
         self.assertFalse(inventory.parent.exists())
         self.assertNotIn("keel plan && keel apply", output)
+
+
+@unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
+class HindsightTests(ConfigureTestCase):
+    LLM_KEY = "fixture-maple-llm-key"
+
+    def setUp(self):
+        super().setUp()
+        self.write_local_tailscale([
+            self.peer("personal-1", ["100.64.0.10"]),
+            self.peer("personal-2", ["100.64.0.11"]),
+        ])
+        self.write_remote_states({
+            "100.64.0.10": "Running",
+            "100.64.0.11": "Running",
+        })
+        (self.scratch / "keel.yaml").write_text("defaults:\n  hindsight: true\n")
+        self.join_env = {
+            "KEEL_TAILSCALE_JOIN_TIMEOUT": "0",
+            "KEEL_TAILSCALE_JOIN_INTERVAL": "0",
+        }
+
+    def write_llm_keys(self, *values):
+        (self.scratch / "bws-extra-secrets.json").write_text(json.dumps([
+            {"key": "hindsight_llm_api_key", "value": value} for value in values
+        ]))
+
+    def assert_key_only_in_ansible_env(self):
+        ansible = self.ansible_call()
+        self.assertEqual(ansible["hindsight_llm_api_key"], self.LLM_KEY)
+        self.assertNotIn(self.LLM_KEY, json.dumps(ansible["args"]))
+        self.assertNotIn(self.LLM_KEY, (self.scratch / "inventory.json").read_text())
+        for call in self.all_calls():
+            if call["command"] != "ansible-playbook":
+                self.assertIsNone(call["hindsight_llm_api_key"], call)
+                self.assertNotIn(self.LLM_KEY, json.dumps(call["args"]))
+
+    def test_primary_run_passes_the_llm_key_only_to_ansible(self):
+        self.write_llm_keys(self.LLM_KEY)
+
+        result = self.keel("configure")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_key_only_in_ansible_env()
+        # One Bitwarden read, so one YubiKey touch.
+        self.assertEqual(len(self.calls("bws")), 1)
+        self.assertEqual(len(self.calls("age")), 1)
+        self.assertNotIn(self.LLM_KEY, result.stdout + result.stderr)
+
+    def test_debug_trace_does_not_leak_the_llm_key(self):
+        self.write_llm_keys(self.LLM_KEY)
+
+        result = self.keel("configure", "personal-1", env={"DEBUG": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.LLM_KEY, result.stdout + result.stderr)
+        self.assertEqual(self.ansible_call()["hindsight_llm_api_key"], self.LLM_KEY)
+
+    def test_missing_or_duplicate_llm_key_fails_before_ansible(self):
+        cases = [
+            ((), "bws lists no secret named hindsight_llm_api_key"),
+            ((self.LLM_KEY, "other"), "bws lists 2 secrets named hindsight_llm_api_key"),
+            (("",), "hindsight_llm_api_key is empty in Bitwarden"),
+        ]
+        for values, message in cases:
+            with self.subTest(message=message):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                self.write_llm_keys(*values)
+
+                result = self.keel("configure", "personal-1")
+
+                self.assert_fails(result, message)
+                self.assertEqual(self.calls("ansible-playbook"), [])
+
+    def test_hindsight_off_or_worker_only_runs_need_no_llm_key(self):
+        for keel_yaml, args in (
+            ("defaults: {}\n", ("configure",)),
+            ("defaults:\n  hindsight: true\n", ("configure", "personal-2")),
+        ):
+            with self.subTest(keel_yaml=keel_yaml, args=args):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                (self.scratch / "keel.yaml").write_text(keel_yaml)
+
+                result = self.keel(*args)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(self.ansible_call()["hindsight_llm_api_key"])
+
+    def test_parse_only_primary_run_needs_no_llm_key(self):
+        result = self.keel("configure", "--", "--syntax-check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.ansible_call()["hindsight_llm_api_key"])
+
+    def test_single_worker_run_adds_the_primary_for_lookups_only(self):
+        result = self.keel("configure", "personal-2", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        inventory = self.inventory()["all"]
+        self.assertEqual(set(inventory["hosts"]), {"personal-1", "personal-2"})
+        self.assertEqual(inventory["hosts"]["personal-1"]["ansible_host"], "100.64.0.10")
+        self.assertEqual(inventory["hosts"]["personal-1"]["keel_node_role"], "primary")
+        self.assertEqual(
+            inventory["children"], {"keel_targets": {"hosts": {"personal-2": {}}}}
+        )
+
+    def test_single_worker_run_without_hindsight_leaves_the_primary_out(self):
+        (self.scratch / "keel.yaml").write_text("defaults: {}\n")
+
+        result = self.keel("configure", "personal-2", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.inventory()["all"]["hosts"]), {"personal-2"})
+
+    def test_fresh_fleet_runs_one_combined_post_join_pass_with_the_key(self):
+        self.write_llm_keys(self.LLM_KEY)
+        self.write_local_tailscale([])
+        self.write_remote_states({
+            "198.51.100.10": "NeedsLogin",
+            "198.51.100.11": "NeedsLogin",
+        })
+        (self.scratch / "join-updates-tailscale.txt").write_text("")
+        (self.scratch / "join-ips.json").write_text(json.dumps({
+            "personal-1": "100.64.0.10", "personal-2": "100.64.0.11",
+        }))
+
+        returncode, output = self.run_pty("configure", env=self.join_env)
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["--limit", "personal-1,personal-2", "--tags", "paseo,hindsight"],
+        )
+        self.assertEqual(playbooks[1]["hindsight_llm_api_key"], self.LLM_KEY)
+        self.assertNotIn(self.LLM_KEY, output)
+
+    def test_new_primary_reruns_hindsight_on_workers_already_joined(self):
+        (self.scratch / "keel.yaml").write_text(
+            "defaults:\n  hindsight: true\n  paseo: false\n"
+        )
+        self.write_llm_keys(self.LLM_KEY)
+        self.write_local_tailscale([self.peer("personal-2", ["100.64.0.11"])])
+        self.write_remote_states({
+            "198.51.100.10": "NeedsLogin",
+            "100.64.0.11": "Running",
+        })
+        (self.scratch / "join-updates-tailscale.txt").write_text("")
+        (self.scratch / "join-ips.json").write_text(json.dumps({
+            "personal-1": "100.64.0.10",
+        }))
+
+        returncode, output = self.run_pty("configure", env=self.join_env)
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["--limit", "personal-1,personal-2", "--tags", "hindsight"],
+        )
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
@@ -1043,7 +1278,7 @@ class ModeTests(ConfigureTestCase):
 
     def test_value_taking_short_flag_bundle_does_not_count_as_check(self):
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
         self.write_remote_states({
             "198.51.100.10": "Running",
@@ -1051,7 +1286,7 @@ class ModeTests(ConfigureTestCase):
         })
 
         result = self.keel(
-            "configure", "builder-1", "--bootstrap", "--", "-eCOLOR=1"
+            "configure", "personal-1", "--bootstrap", "--", "-eCOLOR=1"
         )
 
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -1072,19 +1307,19 @@ class ModeTests(ConfigureTestCase):
 
     def test_bootstrap_forces_public_ip_even_when_tailscale_is_online(self):
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
         self.write_remote_states({
             "198.51.100.10": "Running",
             "100.64.0.10": "Running",
         })
 
-        result = self.keel("configure", "builder-1", "--bootstrap")
+        result = self.keel("configure", "personal-1", "--bootstrap")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls("ansible-playbook")), 1)
         self.assertEqual(
-            self.host("builder-1")["ansible_host"], "198.51.100.10"
+            self.host("personal-1")["ansible_host"], "198.51.100.10"
         )
         verify = [
             call for call in self.calls("ssh")
@@ -1093,22 +1328,22 @@ class ModeTests(ConfigureTestCase):
         self.assertEqual(len(verify), 1, verify)
         self.assertIn("root@100.64.0.10", verify[0]["args"])
         self.assertIn(
-            "keel: verified SSH to builder-1 over Tailscale (100.64.0.10)",
+            "keel: verified SSH to personal-1 over Tailscale (100.64.0.10)",
             result.stdout,
         )
         self.assertIn("keel plan && keel apply", result.stdout)
 
     def test_pure_tailscale_rerun_uses_the_tailscale_ip(self):
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
         self.write_remote_states({"100.64.0.10": "Running"})
 
-        result = self.keel("configure", "builder-1")
+        result = self.keel("configure", "personal-1")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(
-            self.host("builder-1")["ansible_host"], "100.64.0.10"
+            self.host("personal-1")["ansible_host"], "100.64.0.10"
         )
         self.assertNotIn("falling back", result.stderr)
         self.assertNotIn("keel plan && keel apply", result.stdout)
@@ -1116,13 +1351,13 @@ class ModeTests(ConfigureTestCase):
     def test_bootstrap_inventory_uses_public_ip_and_root_keys(self):
         self.write_remote_states({"198.51.100.10": "Running"})
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
+            self.peer("personal-1", ["100.64.0.10"]),
         ])
 
-        result = self.keel("configure", "builder-1", "--bootstrap")
+        result = self.keel("configure", "personal-1", "--bootstrap")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        common = self.host("builder-1")["ansible_ssh_common_args"]
+        common = self.host("personal-1")["ansible_ssh_common_args"]
         self.assertEqual(
             shlex.split(common),
             [
@@ -1138,8 +1373,8 @@ class UpgradeTests(ConfigureTestCase):
     def setUp(self):
         super().setUp()
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
-            self.peer("builder-2", ["100.64.0.11"]),
+            self.peer("personal-1", ["100.64.0.10"]),
+            self.peer("personal-2", ["100.64.0.11"]),
         ])
 
     def assert_upgrade_extra_var(self, *arguments):
@@ -1159,13 +1394,13 @@ class UpgradeTests(ConfigureTestCase):
         self.assert_upgrade_extra_var("--upgrade", "maple")
         self.assertEqual(
             set(self.inventory()["all"]["hosts"]),
-            {"builder-1", "builder-2"},
+            {"personal-1", "personal-2"},
         )
 
     def test_upgrade_maple_passes_the_extra_var_for_one_node(self):
-        self.assert_upgrade_extra_var("--upgrade", "maple", "builder-1")
+        self.assert_upgrade_extra_var("--upgrade", "maple", "personal-1")
         self.assertEqual(
-            set(self.inventory()["all"]["hosts"]), {"builder-1"},
+            set(self.inventory()["all"]["hosts"]), {"personal-1"},
         )
 
     def test_upgrade_maple_is_repeatable_without_duplicate_vars(self):
@@ -1212,8 +1447,8 @@ class KeySyncTests(ConfigureTestCase):
     def setUp(self):
         super().setUp()
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
-            self.peer("builder-2", ["100.64.0.11"]),
+            self.peer("personal-1", ["100.64.0.10"]),
+            self.peer("personal-2", ["100.64.0.11"]),
         ])
 
     def test_key_lists_are_sorted_by_file_name_for_every_host(self):
@@ -1224,7 +1459,7 @@ class KeySyncTests(ConfigureTestCase):
         result = self.keel("configure", "--", "--check")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("builder-1", "builder-2"):
+        for name in ("personal-1", "personal-2"):
             host = self.host(name)
             self.assertEqual(
                 host["keel_root_ssh_public_keys"],
@@ -1247,7 +1482,7 @@ class KeySyncTests(ConfigureTestCase):
         result = self.keel("configure", "--", "--check")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        for name in ("builder-1", "builder-2"):
+        for name in ("personal-1", "personal-2"):
             self.assertEqual(
                 self.host(name)["keel_root_ssh_public_keys"],
                 [self.ROOT_KEY_ALPHA.strip(), self.ROOT_KEY_ZULU.strip()],
@@ -1314,8 +1549,8 @@ class FleetConfigPromptTests(ConfigureTestCase):
     def setUp(self):
         super().setUp()
         self.write_local_tailscale([
-            self.peer("builder-1", ["100.64.0.10"]),
-            self.peer("builder-2", ["100.64.0.11"]),
+            self.peer("personal-1", ["100.64.0.10"]),
+            self.peer("personal-2", ["100.64.0.11"]),
         ])
 
     def test_without_a_terminal_writes_nothing_and_uses_defaults(self):
@@ -1323,7 +1558,7 @@ class FleetConfigPromptTests(ConfigureTestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertFalse((self.scratch / "keel.yaml").exists())
-        first = self.host("builder-1")
+        first = self.host("personal-1")
         self.assertEqual(first["keel_git_name"], "")
         self.assertEqual(first["keel_git_email"], "")
         self.assertFalse(first["keel_enable_git_signing"])
@@ -1338,7 +1573,7 @@ class FleetConfigPromptTests(ConfigureTestCase):
                 self.assertEqual(returncode, 0, output)
                 self.assertNotIn("Git name", output)
                 self.assertFalse((self.scratch / "keel.yaml").exists())
-                first = self.host("builder-1")
+                first = self.host("personal-1")
                 self.assertEqual(first["keel_git_name"], "")
                 self.assertEqual(first["keel_git_email"], "")
                 self.assertFalse(first["keel_enable_git_signing"])
@@ -1393,7 +1628,7 @@ class FleetConfigPromptTests(ConfigureTestCase):
                 "git_signing": True,
             }},
         )
-        first = self.host("builder-1")
+        first = self.host("personal-1")
         self.assertEqual(first["keel_git_name"], "Alex")
         self.assertEqual(first["keel_git_email"], "alex@example.com")
         self.assertTrue(first["keel_enable_git_signing"])
@@ -1409,7 +1644,7 @@ class FleetConfigPromptTests(ConfigureTestCase):
         self.assertEqual(returncode, 0, output)
         self.assertNotIn("Git name", output)
         self.assertEqual((self.scratch / "keel.yaml").read_text(), sentinel)
-        self.assertEqual(self.host("builder-1")["keel_git_name"], "Original")
+        self.assertEqual(self.host("personal-1")["keel_git_name"], "Original")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,17 @@
+{
+  "default": {
+    ".claude/settings.json": "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"node \\\"FIXTURE_HOME/.hindsight/coding-agents/dist/claude-sessionstart-hook.js\\\"\", \"timeout\": 30}]}], \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"node \\\"FIXTURE_HOME/.hindsight/coding-agents/dist/claude-hook.js\\\"\", \"timeout\": 30}]}], \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"node \\\"FIXTURE_HOME/.hindsight/coding-agents/dist/claude-stop-hook.js\\\"\", \"timeout\": 60}]}]}}",
+    ".codex/hooks.json": "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"node \\\"FIXTURE_HOME/.hindsight/coding-agents/dist/codex-sessionstart-hook.js\\\"\", \"timeout\": 30}]}], \"UserPromptSubmit\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"node \\\"FIXTURE_HOME/.hindsight/coding-agents/dist/codex-hook.js\\\"\", \"timeout\": 30}]}], \"Stop\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"node \\\"FIXTURE_HOME/.hindsight/coding-agents/dist/codex-stop-hook.js\\\"\", \"timeout\": 60}]}]}}",
+    ".gemini/config/hooks.json": "{\"coding-agents\": {\"PreInvocation\": [{\"command\": \"node FIXTURE_HOME/.hindsight/coding-agents/dist/antigravity-hook.js\", \"timeout\": 30}], \"Stop\": [{\"command\": \"node FIXTURE_HOME/.hindsight/coding-agents/dist/antigravity-stop-hook.js\", \"timeout\": 30}]}}",
+    ".gemini/config/mcp_config.json": "{\"mcpServers\": {\"hindsight\": {\"command\": \"node\", \"args\": [\"FIXTURE_HOME/.hindsight/coding-agents/dist/mcp-server.js\"], \"env\": {\"HINDSIGHT_MCP_HARNESS\": \"antigravity-cli\"}}}}",
+    ".claude.json": "{\"mcpServers\": {\"hindsight\": {\"type\": \"stdio\", \"command\": \"node\", \"args\": [\"FIXTURE_HOME/.hindsight/coding-agents/dist/mcp-server.js\"], \"env\": {\"HINDSIGHT_MCP_HARNESS\": \"claude-code\"}}}}",
+    ".codex/config.toml": "\n\n[features]\nhooks = true\n\n[mcp_servers.hindsight]\ncommand = \"node\"\nargs = [\"FIXTURE_HOME/.hindsight/coding-agents/dist/mcp-server.js\"]\nenv = { HINDSIGHT_MCP_HARNESS = \"codex\" }\n",
+    ".hindsight/coding-agent.json": "{\"serverMode\": \"self-hosted\", \"apiUrl\": \"http://100.64.0.10:8888\"}"
+  },
+  "custom": {
+    ".gemini/config/mcp_config.json": "{\"mcpServers\": {\"keel-memory\": {\"command\": \"node\", \"args\": [\"FIXTURE_HOME/.hindsight/coding-agents/dist/mcp-server.js\"], \"env\": {\"HINDSIGHT_MCP_HARNESS\": \"antigravity-cli\"}}}}",
+    ".claude.json": "{\"mcpServers\": {\"keel-memory\": {\"type\": \"stdio\", \"command\": \"node\", \"args\": [\"FIXTURE_HOME/.hindsight/coding-agents/dist/mcp-server.js\"], \"env\": {\"HINDSIGHT_MCP_HARNESS\": \"claude-code\"}}}}",
+    ".codex/config.toml": "\n\n[features]\nhooks = true\n\n[mcp_servers.keel-memory]\ncommand = \"node\"\nargs = [\"FIXTURE_HOME/.hindsight/coding-agents/dist/mcp-server.js\"]\nenv = { HINDSIGHT_MCP_HARNESS = \"codex\" }\n",
+    ".hindsight/coding-agent.json": "{\"serverMode\": \"self-hosted\", \"apiUrl\": \"http://100.64.0.10:8888\", \"mcpServerName\": \"keel-memory\"}"
+  }
+}

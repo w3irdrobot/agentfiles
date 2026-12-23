@@ -1,0 +1,295 @@
+---
+- name: Configure Hindsight on the primary
+  when:
+    - keel_enable_hindsight | bool
+    - keel_node_role == 'primary'
+  block:
+    - name: Read the node's Tailscale IPv4
+      ansible.builtin.command:
+        argv: [tailscale, ip, "-4"]
+      check_mode: false
+      changed_when: false
+      failed_when: false
+      register: keel_hindsight_tailscale_ip
+
+    - name: Keep the first Tailscale IPv4
+      ansible.builtin.set_fact:
+        keel_hindsight_tailscale_ipv4: >-
+          {{ keel_hindsight_tailscale_ip.stdout_lines | first | default('')
+             if keel_hindsight_tailscale_ip.rc == 0 else '' }}
+
+    - name: Skip Hindsight until Tailscale is up
+      ansible.builtin.debug:
+        msg: >-
+          Tailscale has no IPv4 on {{ inventory_hostname }}. Skipping Hindsight
+          until `keel configure` runs again after the node joins Tailscale.
+      when:
+        - keel_hindsight_tailscale_ipv4 == ''
+        - not ansible_check_mode
+
+    - name: Install the Hindsight stack
+      when: keel_hindsight_tailscale_ipv4 != '' or ansible_check_mode
+      block:
+        - name: Create the private Hindsight state directory
+          ansible.builtin.file:
+            path: "{{ keel_hindsight_state_dir }}"
+            state: directory
+            mode: "0700"
+          become: true
+          become_user: "{{ keel_exec_user }}"
+
+        - name: Create the execution user's Quadlet directory
+          ansible.builtin.file:
+            path: "{{ keel_hindsight_quadlet_dir }}"
+            state: directory
+            mode: "0755"
+          become: true
+          become_user: "{{ keel_exec_user }}"
+
+        - name: Ensure /usr/local/libexec exists
+          ansible.builtin.file:
+            path: /usr/local/libexec
+            state: directory
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Install keel-hindsight-env
+          ansible.builtin.copy:
+            src: keel-hindsight-env
+            dest: "{{ keel_hindsight_env_helper }}"
+            owner: root
+            group: root
+            mode: "0755"
+
+        - name: Prepare Hindsight's private environment files
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          no_log: true
+          environment:
+            KEEL_HINDSIGHT_LLM_PROVIDER: "{{ keel_hindsight_llm_provider }}"
+            KEEL_HINDSIGHT_LLM_MODEL: "{{ keel_hindsight_llm_model }}"
+            KEEL_HINDSIGHT_LLM_BASE_URL: "{{ keel_hindsight_llm_base_url }}"
+            KEEL_HINDSIGHT_MAPLE_PROXY: "{{ '1' if keel_enable_hindsight_maple_proxy | bool else '0' }}"
+          # The LLM key goes on stdin, inside the module payload: Ansible
+          # renders environment: into the SSH command line (D-116).
+          vars:
+            keel_hindsight_llm_api_key: "{{ lookup('ansible.builtin.env', 'KEEL_HINDSIGHT_LLM_API_KEY') }}"
+          block:
+            # The installed copy might not exist yet or might be out of date,
+            # so preview with the role's copy. The script module has no stdin.
+            - name: Preview private Hindsight environment files
+              ansible.builtin.command:
+                argv:
+                  - python3
+                  - -I
+                  - -c
+                  - "{{ lookup('ansible.builtin.file', role_path ~ '/files/keel-hindsight-env') }}"
+                  - --state-dir
+                  - "{{ keel_hindsight_state_dir }}"
+                  - --check
+                stdin: "{{ keel_hindsight_llm_api_key }}"
+                stdin_add_newline: false
+              when: ansible_check_mode
+              check_mode: false
+              register: keel_hindsight_env_preview
+              changed_when: keel_hindsight_env_preview.stdout.startswith('CHANGED')
+
+            - name: Write private Hindsight environment files
+              ansible.builtin.command:
+                argv:
+                  - "{{ keel_hindsight_env_helper }}"
+                  - --state-dir
+                  - "{{ keel_hindsight_state_dir }}"
+                stdin: "{{ keel_hindsight_llm_api_key }}"
+                stdin_add_newline: false
+              when: not ansible_check_mode
+              register: keel_hindsight_env_write
+              changed_when: keel_hindsight_env_write.stdout.startswith('CHANGED')
+
+        - name: Render Hindsight Quadlets
+          ansible.builtin.template:
+            src: "{{ item }}.j2"
+            dest: "{{ keel_hindsight_quadlet_dir }}/{{ item }}"
+            mode: "0644"
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          loop: "{{ keel_hindsight_quadlets + (keel_hindsight_proxy_quadlets if keel_enable_hindsight_maple_proxy | bool else []) }}"
+          vars:
+            keel_hindsight_quadlets:
+              - keel-hindsight.network
+              - keel-hindsight-egress.network
+              - keel-hindsight-pgdata.volume
+              - keel-hindsight-cache.volume
+              - keel-hindsight-db.container
+              - keel-hindsight.container
+            keel_hindsight_proxy_quadlets:
+              - keel-hindsight-maple-proxy.container
+          register: keel_hindsight_rendered
+
+        - name: Read the execution user's UID
+          ansible.builtin.getent:
+            database: passwd
+            key: "{{ keel_exec_user }}"
+
+        - name: Wait for the execution user's systemd bus
+          ansible.builtin.wait_for:
+            path: "{{ keel_hindsight_bus }}"
+            timeout: 30
+          when: not ansible_check_mode
+
+        - name: Check for the execution user's systemd bus
+          ansible.builtin.stat:
+            path: "{{ keel_hindsight_bus }}"
+          register: keel_hindsight_user_bus
+
+        - name: Remove Maple Proxy when disabled
+          when: not keel_enable_hindsight_maple_proxy | bool
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          block:
+            - name: Check for the Maple Proxy Quadlet
+              ansible.builtin.stat:
+                path: "{{ keel_hindsight_quadlet_dir }}/keel-hindsight-maple-proxy.container"
+              register: keel_hindsight_proxy_unit
+
+            # Stop the service while systemd still has its generated unit.
+            - name: Stop the Maple Proxy user service
+              ansible.builtin.systemd_service:
+                name: keel-hindsight-maple-proxy.service
+                scope: user
+                state: stopped
+              environment: "{{ keel_hindsight_systemd_env }}"
+              when:
+                - not ansible_check_mode
+                - keel_hindsight_proxy_unit.stat.exists
+
+            - name: Remove the Maple Proxy Quadlet
+              ansible.builtin.file:
+                path: "{{ keel_hindsight_quadlet_dir }}/keel-hindsight-maple-proxy.container"
+                state: absent
+              register: keel_hindsight_proxy_removed
+
+        - name: Start or restart the Hindsight user services
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          environment: "{{ keel_hindsight_systemd_env }}"
+          vars:
+            keel_hindsight_units_changed: "{{ keel_hindsight_rendered is changed or keel_hindsight_proxy_removed is changed }}"
+            keel_hindsight_changed_quadlets: "{{ keel_hindsight_rendered.results | selectattr('changed') | map(attribute='item') | list }}"
+            keel_hindsight_old_network: >-
+              {{ keel_hindsight_networks.stdout | from_json | default([], true)
+                 | rejectattr('internal') | list | length > 0 }}
+            keel_hindsight_internal_network_changed: >-
+              {{ keel_hindsight_old_network or 'keel-hindsight.network' in keel_hindsight_changed_quadlets }}
+            keel_hindsight_egress_network_changed: "{{ 'keel-hindsight-egress.network' in keel_hindsight_changed_quadlets }}"
+            keel_hindsight_env_status: "{{ (keel_hindsight_env_preview if ansible_check_mode else keel_hindsight_env_write).stdout }}"
+            keel_hindsight_changed_envs: >-
+              {{ (keel_hindsight_env_status.partition(':')[2] | trim).split(',')
+                 + keel_hindsight_stale_envs.stdout_lines }}
+          when: >-
+            not (ansible_check_mode
+                 and (keel_hindsight_units_changed | bool
+                      or not keel_hindsight_user_bus.stat.exists))
+          block:
+            - name: Check whether the Hindsight bridge already exists as a non-internal network
+              ansible.builtin.command:
+                argv: [podman, network, ls, --filter, "name=^keel-hindsight$", --format, json]
+              check_mode: false
+              changed_when: false
+              register: keel_hindsight_networks
+
+            - name: Reload Quadlet-generated user units
+              ansible.builtin.systemd_service:
+                scope: user
+                daemon_reload: true
+              when:
+                - not ansible_check_mode
+                - keel_hindsight_units_changed or keel_hindsight_old_network
+
+            - name: Replace the preexisting non-internal Hindsight bridge
+              when:
+                - not ansible_check_mode
+                - keel_hindsight_old_network
+              block:
+                # Requires= and After= stop the container units before this unit.
+                - name: Stop the Hindsight network and its dependent services
+                  ansible.builtin.systemd_service:
+                    name: keel-hindsight-network.service
+                    scope: user
+                    state: stopped
+
+                # Quadlet uses network create --ignore, which keeps the old settings.
+                - name: Remove the old Hindsight bridge
+                  ansible.builtin.command:
+                    argv: [podman, network, rm, keel-hindsight]
+
+            # An earlier run may have written the env files and stopped before
+            # restarting. Compare against process start, before Podman reads them.
+            - name: Find Hindsight services started before their environment files were written
+              ansible.builtin.command:
+                argv:
+                  - python3
+                  - -I
+                  - -c
+                  - |
+                    from datetime import datetime, timezone
+                    import os
+                    from pathlib import Path
+                    import subprocess
+                    import sys
+
+                    state_dir = Path(sys.argv[1])
+                    services = {"db": "keel-hindsight-db.service", "server": "keel-hindsight.service"}
+                    for name, service in services.items():
+                        env_file = state_dir / f"{name}.env"
+                        if not env_file.exists():
+                            continue
+                        started = subprocess.check_output(
+                            ["systemctl", "--user", "show", service, "--timestamp=us+utc",
+                             "--property=ExecMainStartTimestamp", "--value"],
+                            env=dict(os.environ, LC_ALL="C"), text=True,
+                        ).strip()
+                        if started:
+                            # systemd prints the weekday and UTC around the ISO timestamp.
+                            timestamp = started.split(" ", 1)[1].removesuffix(" UTC")
+                            start_time = datetime.fromisoformat(timestamp).replace(tzinfo=timezone.utc)
+                            if env_file.stat().st_mtime > start_time.timestamp():
+                                print(name)
+                  - "{{ keel_hindsight_state_dir }}"
+              register: keel_hindsight_stale_envs
+              check_mode: false
+              changed_when: false
+
+            - name: Apply the Hindsight database service
+              ansible.builtin.systemd_service:
+                name: keel-hindsight-db.service
+                scope: user
+                state: "{{ 'restarted' if keel_hindsight_db_restart | bool else 'started' }}"
+              vars:
+                keel_hindsight_db_restart: >-
+                  {{ 'keel-hindsight-db.container' in keel_hindsight_changed_quadlets
+                     or keel_hindsight_internal_network_changed
+                     or 'db' in keel_hindsight_changed_envs }}
+
+            - name: Apply the Maple Proxy service
+              ansible.builtin.systemd_service:
+                name: keel-hindsight-maple-proxy.service
+                scope: user
+                state: "{{ 'restarted' if keel_hindsight_proxy_restart else 'started' }}"
+              vars:
+                keel_hindsight_proxy_restart: >-
+                  {{ 'keel-hindsight-maple-proxy.container' in keel_hindsight_changed_quadlets
+                     or keel_hindsight_internal_network_changed or keel_hindsight_egress_network_changed }}
+              when: keel_enable_hindsight_maple_proxy | bool
+
+            - name: Apply the Hindsight API service
+              ansible.builtin.systemd_service:
+                name: keel-hindsight.service
+                scope: user
+                state: "{{ 'restarted' if keel_hindsight_api_restart | bool else 'started' }}"
+              vars:
+                keel_hindsight_api_restart: >-
+                  {{ 'keel-hindsight.container' in keel_hindsight_changed_quadlets
+                     or keel_hindsight_internal_network_changed or keel_hindsight_egress_network_changed
+                     or 'server' in keel_hindsight_changed_envs }}

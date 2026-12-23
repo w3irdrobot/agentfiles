@@ -3,9 +3,9 @@
 
 Reads the nodes object from `tofu output -json nodes` on stdin (or
 --nodes-file), applies built-in defaults, then <fleet>/keel.yaml's `defaults`
-and `nodes.<name>` overrides, and writes one JSON object of hostvars per node.
-Both `keel configure` and `keel verify` use this helper so they agree on every
-node's settings.
+and `nodes.<name>` overrides, resolves the fleet's single primary node, and
+writes one JSON object of hostvars per node. Both `keel configure` and
+`keel verify` use this helper so they agree on every node's settings.
 """
 
 import argparse
@@ -35,6 +35,9 @@ class Setting:
     kind: str
     default: object
     hostvar: str
+    # A node-only setting (role) is rejected under defaults and resolved
+    # fleet-wide instead of merged per node.
+    node_only: bool = False
 
 
 # Nix tuning first, then runtime and agent toggles.
@@ -76,6 +79,30 @@ SETTINGS = (
         True,
         "keel_enable_agentfiles_pull_timer",
     ),
+    # Node-only: which fleet role this node plays. Never merged from
+    # defaults; resolve_primary turns it into keel_node_role per node.
+    Setting("role", "role", None, "keel_node_role", node_only=True),
+    # Hindsight memory: the server runs on the primary, clients on every
+    # enabled node (D-114).
+    Setting("hindsight", "bool", False, "keel_enable_hindsight"),
+    Setting(
+        "hindsight_maple_proxy", "bool", True, "keel_enable_hindsight_maple_proxy"
+    ),
+    Setting(
+        "hindsight_llm_provider",
+        "non_empty_string",
+        "openai",
+        "keel_hindsight_llm_provider",
+    ),
+    Setting(
+        "hindsight_llm_model",
+        "non_empty_string",
+        "deepseek-v4-1-flash-1214",
+        "keel_hindsight_llm_model",
+    ),
+    Setting(
+        "hindsight_llm_base_url", "string", "", "keel_hindsight_llm_base_url"
+    ),
 )
 SETTING_BY_KEY = {setting.key: setting for setting in SETTINGS}
 TOP_LEVEL_KEYS = frozenset(("defaults", "nodes"))
@@ -97,6 +124,12 @@ def parse_args(argv):
         "--nodes-file",
         metavar="FILE",
         help="read the tofu nodes JSON from FILE instead of stdin",
+    )
+    parser.add_argument(
+        "--fleet-name",
+        metavar="NAME",
+        help="fleet name used to default node roles; defaults to the fleet "
+        "directory's name",
     )
     return parser.parse_args(argv)
 
@@ -158,7 +191,9 @@ def read_fleet_config(path):
             raise ConfigError(f"node names in {path} must be strings: {node_name!r}")
         if not isinstance(overrides, dict):
             raise ConfigError(f"{path}: nodes.{node_name} must be a mapping")
-        validate_settings(overrides, f"nodes.{node_name}", path)
+        validate_settings(
+            overrides, f"nodes.{node_name}", path, node_only_allowed=True
+        )
     return {"defaults": defaults, "nodes": nodes}
 
 
@@ -170,11 +205,15 @@ def config_section(value, name, path):
     return value
 
 
-def validate_settings(settings, where, path):
+def validate_settings(settings, where, path, node_only_allowed=False):
     for key, value in settings.items():
         setting = SETTING_BY_KEY.get(key)
         if setting is None:
             raise ConfigError(f"{path}: unknown setting {key!r} in {where}")
+        if setting.node_only and not node_only_allowed:
+            raise ConfigError(
+                f"{path}: {key} is a per-node setting and is not valid under {where}"
+            )
         validate_value(setting, value, f"{path}: {where}.{key}")
 
 
@@ -206,6 +245,12 @@ def validate_value(setting, value, where):
     elif setting.kind == "string":
         if not isinstance(value, str):
             raise ConfigError(f"{where} must be a string")
+    elif setting.kind == "non_empty_string":
+        if not isinstance(value, str) or not value:
+            raise ConfigError(f"{where} must be a non-empty string")
+    elif setting.kind == "role":
+        if value not in ("primary", "worker"):
+            raise ConfigError(f"{where} must be 'primary' or 'worker'")
     elif setting.kind == "prefix":
         is_valid_prefix = (
             isinstance(value, str) and PREFIX_RE.fullmatch(value) is not None
@@ -238,25 +283,123 @@ def validate_mapping(value, where):
                 raise ConfigError(f"{entry_where}.{field} must be a string")
 
 
-def merged_hostvars(overrides):
+def merged_values(defaults, overrides):
+    """Every setting's value for one node: built-in default, then keel.yaml
+    defaults, then the node's own overrides."""
     values = {setting.key: setting.default for setting in SETTINGS}
+    values.update(defaults)
     values.update(overrides)
+    return values
+
+
+def resolve_primary(nodes, node_overrides, fleet_name, config_path):
+    """The fleet's one primary node, applying keel.yaml's role rules (D-113).
+
+    An explicit role: primary wins. Without one, the sole node of a
+    single-node fleet and <fleet_name>-1 of a multi-node fleet default to
+    primary unless they say role: worker.
+    """
+    explicit_primaries = sorted(
+        name
+        for name, overrides in node_overrides.items()
+        if overrides.get("role") == "primary"
+    )
+    if len(explicit_primaries) > 1:
+        names = ", ".join(explicit_primaries)
+        raise ConfigError(
+            f"{config_path}: nodes {names} all set role: primary; "
+            "a fleet has exactly one primary"
+        )
+    if explicit_primaries:
+        return explicit_primaries[0]
+
+    if len(nodes) == 1:
+        sole_node = next(iter(nodes))
+        if node_overrides.get(sole_node, {}).get("role") == "worker":
+            raise ConfigError(
+                f"{config_path}: the only node {sole_node} sets role: worker; "
+                "set role: primary on it or remove the setting"
+            )
+        return sole_node
+
+    default_primary = f"{fleet_name}-1"
+    default_is_worker = (
+        node_overrides.get(default_primary, {}).get("role") == "worker"
+    )
+    if default_primary in nodes and not default_is_worker:
+        return default_primary
+    if default_is_worker:
+        raise ConfigError(
+            f"{config_path}: {default_primary} sets role: worker and no node "
+            "sets role: primary; set role: primary on one node"
+        )
+    raise ConfigError(
+        f"{config_path}: no node sets role: primary and there is no node "
+        f"named {default_primary} to default; set role: primary on one node"
+    )
+
+
+def validate_fleet_invariants(nodes, values_by_node, primary_node, config_path):
+    """Cross-node Hindsight rules tied to the fleet's roles (D-114)."""
+    primary_values = values_by_node[primary_node]
+    hindsight_on_primary = primary_values["hindsight"]
+
+    for node_name in nodes:
+        node_wants_hindsight = values_by_node[node_name]["hindsight"]
+        if node_name == primary_node or not node_wants_hindsight:
+            continue
+        if not hindsight_on_primary:
+            raise ConfigError(
+                f"{config_path}: node {node_name} sets hindsight: true but the "
+                f"primary {primary_node} has hindsight: false; enable "
+                "hindsight on the primary too"
+            )
+
+    if not hindsight_on_primary:
+        return
+    if not primary_values["podman"]:
+        raise ConfigError(
+            f"{config_path}: {primary_node} has hindsight: true, which "
+            "requires podman: true on the primary"
+        )
+    uses_maple_proxy = primary_values["hindsight_maple_proxy"]
+    has_base_url = bool(primary_values["hindsight_llm_base_url"])
+    if uses_maple_proxy and has_base_url:
+        raise ConfigError(
+            f"{config_path}: {primary_node} sets both hindsight_maple_proxy: "
+            "true and hindsight_llm_base_url; set only one LLM endpoint"
+        )
+
+
+def merged_hostvars(values, primary_node):
+    """Hostvars for one node; values must already carry its resolved role."""
     hostvars = {}
     for setting in SETTINGS:
         # A None value means the setting is absent (capstan_backends): no
-        # hostvar, so roles and verify can tell set from unset.
-        if values[setting.key] is not None:
+        # hostvar, so roles and verify can tell set from unset. The
+        # node-only role arrives resolved by build_hostvars.
+        if setting.node_only or values[setting.key] is not None:
             hostvars[setting.hostvar] = values[setting.key]
+    hostvars["keel_primary_node"] = primary_node
     return hostvars
 
 
-def build_hostvars(nodes, config):
+def build_hostvars(nodes, config, fleet_name, config_path):
     defaults = config.get("defaults", {})
     node_overrides = config.get("nodes", {})
+    primary_node = resolve_primary(nodes, node_overrides, fleet_name, config_path)
+    values_by_node = {
+        node_name: merged_values(defaults, node_overrides.get(node_name, {}))
+        for node_name in nodes
+    }
+    validate_fleet_invariants(nodes, values_by_node, primary_node, config_path)
+
     hostvars = {}
     for node_name in nodes:
-        overrides = {**defaults, **node_overrides.get(node_name, {})}
-        hostvars[node_name] = merged_hostvars(overrides)
+        values = values_by_node[node_name]
+        is_primary = node_name == primary_node
+        values["role"] = "primary" if is_primary else "worker"
+        hostvars[node_name] = merged_hostvars(values, primary_node)
     return hostvars
 
 
@@ -278,7 +421,8 @@ def main(argv=None):
             raise ConfigError(
                 f"{config_path}: node(s) {names} not in the tofu nodes output"
             )
-        hostvars = build_hostvars(nodes, config)
+        fleet_name = args.fleet_name or fleet_dir.resolve().name
+        hostvars = build_hostvars(nodes, config, fleet_name, config_path)
     except ConfigError as error:
         print(f"fleet_config.py: {error}", file=sys.stderr)
         return 1

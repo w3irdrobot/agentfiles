@@ -1,0 +1,15 @@
+---
+keel_hindsight_db_image: docker.io/pgvector/pgvector:pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
+keel_hindsight_maple_proxy_image: ghcr.io/mapleprivacylabs/maple-proxy:0.6.4@sha256:febcc6918cbf702401576878928d5e5b9e63e281e6dda4873e0945994d564fce
+keel_hindsight_api_image: ghcr.io/vectorize-io/hindsight-api:1.4.1@sha256:1725126377c91ae634eb2cdac6056f9344402780e89bbbc1b05b9df11b2b70fc
+
+keel_hindsight_state_dir: "/home/{{ keel_exec_user }}/.local/state/keel/hindsight"
+keel_hindsight_quadlet_dir: "/home/{{ keel_exec_user }}/.config/containers/systemd"
+keel_hindsight_env_helper: /usr/local/libexec/keel-hindsight-env
+
+# A become session has no login session of its own.
+keel_hindsight_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_hindsight_bus: "{{ keel_hindsight_runtime_dir }}/bus"
+keel_hindsight_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_hindsight_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_hindsight_bus }}"

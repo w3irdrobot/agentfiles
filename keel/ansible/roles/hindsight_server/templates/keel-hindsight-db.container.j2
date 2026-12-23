@@ -1,0 +1,18 @@
+[Container]
+Image={{ keel_hindsight_db_image }}
+ContainerName=keel-hindsight-db
+Network=keel-hindsight.network
+Volume=keel-hindsight-pgdata.volume:/var/lib/postgresql
+EnvironmentFile=%h/.local/state/keel/hindsight/db.env
+# Wait for TCP so Postgres's temporary init server does not satisfy readiness.
+HealthCmd=pg_isready -U hindsight -d hindsight -h 127.0.0.1
+HealthInterval=5s
+Notify=healthy
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

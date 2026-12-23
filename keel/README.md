@@ -151,9 +151,14 @@ defaults:
       backend: anytype
       space: Personal
   agentfiles_pull_timer: true
+  hindsight: false
+  hindsight_maple_proxy: true
+  hindsight_llm_provider: "openai"
+  hindsight_llm_model: "deepseek-v4-1-flash-1214"
 
 nodes:
   personal-1:
+    role: primary   # optional: <fleet>-1 (or the sole node) defaults to primary
     agy: false
     kache_remote: false
 ```
@@ -167,7 +172,15 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 (`true`), `codex` (`true`), `agy` (`true`), `maple` (`true`), `paseo` (`true`),
 `paseo_relay` (`false`), `anytype` (`false`), `gui` (`false`),
 `playwright` (`false`), `capstan` (`true`), and `agentfiles_pull_timer`
-(`true`). `capstan_backends` is absent by default:
+(`true`). The Hindsight keys configure the fleet's shared Hindsight memory
+(D-114): `hindsight` (`false`), `hindsight_maple_proxy` (`true`),
+`hindsight_llm_provider` (`"openai"`), `hindsight_llm_model`
+(`"deepseek-v4-1-flash-1214"`, used through Maple Proxy), and
+`hindsight_llm_base_url` (`""`, for your own OpenAI-compatible endpoint with
+`hindsight_maple_proxy: false`). A worker with `hindsight: true` also requires
+it on the primary, a `hindsight: true` primary requires `podman: true`, and
+on a `hindsight: true` primary `hindsight_maple_proxy: true` together with a
+non-empty `hindsight_llm_base_url` is rejected. `capstan_backends` is absent by default:
 a mapping in the shape of `~/.config/capstan/backends.yaml`'s `repos:` stanza
 (each key a repository path, each value a mapping with a non-empty string
 `backend` and only string values). When set, `keel configure` writes it to
@@ -176,6 +189,16 @@ and a node-level value replaces the default whole (D-080). Both
 `keel configure` and `keel verify` parse `keel.yaml` through
 `keel/lib/fleet_config.py`, which rejects unknown keys, wrong types, and
 unknown node names.
+
+`role` is a per-node key (`primary` or `worker`) and is rejected under
+`defaults`. Every fleet resolves exactly one primary (D-113): an explicit
+`role: primary` wins, and without one the sole node of a single-node fleet
+and `<fleet>-1` of a multi-node fleet default to primary unless they say
+`role: worker`. Zero or multiple primaries fail validation, so a multi-node
+fleet whose names don't include `<fleet>-1` sets `role: primary` explicitly.
+`fleet_config.py` emits `keel_node_role` and `keel_primary_node` for every
+node, `keel verify` prints the role in each node's header, and `node.md`
+records it.
 
 With `kache: true`, Kache uses the fleet's S3 bucket by default when the
 `kache_bucket` OpenTofu output provides a name and region. Set
@@ -196,7 +219,12 @@ folders must hold a valid public key, or the run stops before Ansible), writes
 the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
 checkout.
 
-`site.yaml` runs fourteen roles in order (each tagged with its role name):
+`site.yaml` runs two plays. The first runs fourteen roles in order (each
+tagged with its role name), then `hindsight_server` on a `hindsight: true`
+primary; the second runs `hindsight_client` on every `hindsight: true` node
+once the first play has finished everywhere (both tagged `hindsight`, see
+[Fleet Hindsight](#fleet-hindsight)). Both plays target the `keel_targets`
+inventory group, which lists the nodes you asked to configure:
 
 - **`base`:** Ensures `python3-libdnf5` is present (installed on new nodes by
   cloud-init, installed on real runs, and required before a `--check` dry run),
@@ -350,8 +378,10 @@ cleanly. After the playbook finishes, Keel checks the node's Tailscale state
 over SSH and, when it isn't `Running`, runs `tailscale up --hostname <node>`
 attached to the terminal for the browser login. It then polls the workstation's
 `tailscale status --json`, verifies root SSH over the node's Tailscale IP,
-runs a second `--tags paseo` pass limited to the nodes that just joined (when
-Paseo is enabled, D-086), and prints:
+runs one more pass limited to the nodes that just joined, with `--tags paseo`,
+`--tags hindsight`, or `--tags paseo,hindsight` depending on what they enable
+(D-086; when the Hindsight primary itself just joined, every Hindsight target
+reruns `hindsight`), and prints:
 
 ```text
 keel: verified SSH to personal-1 over Tailscale (100.x.y.z)
@@ -421,6 +451,91 @@ when signing is enabled, login status/commands for enabled `claude`,
 `~/.config/capstan/anytype.yaml` exists when Anytype is enabled)
 without failing on pending logins and without ever printing private keys,
 tokens, password hashes, or auth-store contents.
+
+### Fleet Hindsight
+
+Hindsight gives every node in a fleet one shared long-term memory: a
+self-hosted server on the primary, and the `hindsight-coding-agents` hooks in
+each node's Claude Code, Codex, and Antigravity CLI pointing at it over
+Tailscale (D-114). It's off by default. To turn it on:
+
+1. Add your Maple API key to the fleet's Bitwarden Secrets Manager project as
+   `hindsight_llm_api_key` (the same project that holds
+   `tofu_state_passphrase`). With `hindsight_maple_proxy: false` and your own
+   `hindsight_llm_base_url`, use that endpoint's key instead.
+2. Set `hindsight: true` under `defaults` (or on the primary and the workers
+   you want) in `keel.yaml`. The primary needs `podman: true`.
+3. Run `keel configure`. The YubiKey touch that unlocks state also reads
+   `hindsight_llm_api_key`; Keel hands it to `ansible-playbook` only in its
+   environment, never in `inventory.json`, arguments, or SSH (D-116). Runs
+   that don't configure a Hindsight primary (a worker alone, `hindsight:
+   false`, or `--syntax-check`/`--list-*`) don't need the key.
+
+On the primary, `hindsight_server` generates a Postgres password and a fleet
+API token once under `~/.local/state/keel/hindsight/` (`0600`, never
+overwritten), renders `db.env` and `server.env` there, and runs three rootless
+Podman Quadlet user services from seven files in `~/.config/containers/systemd/`
+(D-115):
+
+- `keel-hindsight-db` (`pgvector/pgvector:pg18`), attached only to
+  `keel-hindsight.network`, which is `Internal=true`: Postgres has no route
+  out and no published port.
+- `keel-hindsight-maple-proxy` (`hindsight_maple_proxy: true`, the default),
+  on the internal network and on the `keel-hindsight-egress.network` bridge
+  so it can reach `https://enclave.trymaple.ai`.
+- `keel-hindsight` (the API-only `hindsight-api` image), on both networks,
+  published only on `<primary Tailscale IPv4>:8888` and requiring the fleet
+  API token. Its data lives in the `keel-hindsight-pgdata` and
+  `keel-hindsight-cache` volumes on `@containers`.
+
+On every Hindsight node, `hindsight_client` installs the pinned
+`@vectorize-io/hindsight-coding-agents`, links Keel's Node 22 to
+`~/.local/bin/node`, wires the enabled harnesses, and merges `serverMode`,
+`apiUrl`, `apiToken` (read from the primary in Ansible memory), and
+`autoUpdate: false` into `~/.hindsight/coding-agent.json` (`0600`), leaving
+your other keys alone (D-117).
+
+`keel configure <worker>` still runs Ansible once: Keel adds the primary to
+the inventory outside `keel_targets`, so the client play can read its
+Tailscale IPv4 and token without configuring it. The primary must be online
+and already configured for Hindsight. Like Paseo, Hindsight waits for
+Tailscale on a fresh node and finishes in `keel configure`'s post-join pass.
+
+`keel verify` checks, on the primary, that the three services are active, the
+four state files are `0600`, and `/health` answers `200`; and on every
+Hindsight node, that `node` loads `node:sqlite`, the pinned client version is
+installed and linked, `coding-agent.json` is `0600` and points at the primary,
+each enabled harness is wired, and an authenticated `GET /v1/default/banks`
+answers `200`. The token is read inside Python on the node and never printed
+or passed on a command line.
+
+**Rotating the API token:** delete `~/.local/state/keel/hindsight/api-token`
+on the primary, then run `keel configure` for the whole fleet. The primary
+generates a new token and restarts the API, and every client picks it up.
+**Rotating the LLM key:** replace `hindsight_llm_api_key` in Bitwarden and run
+`keel configure <primary>`.
+
+#### Upgrading Hindsight
+
+The server images are pinned by tag and digest in
+`keel/ansible/roles/hindsight_server/vars/main.yaml`. To bump one, set the new
+tag and its multi-arch index digest (`podman manifest inspect` or the
+registry's page), then run `keel configure <primary>`; the role restarts only
+the containers whose unit changed.
+
+The client is pinned in `keel/ansible/roles/hindsight_client/files/hindsight/`
+the same way as Paseo, and `keel verify` reads its version from there. With
+the flake's npm (`nix shell .#keel-node`):
+
+1. Set the exact new version of `@vectorize-io/hindsight-coding-agents` in
+   `package.json` and regenerate the lockfile there with
+   `npm install --package-lock-only --ignore-scripts`.
+2. Run `npm ci --ignore-scripts` and `npm audit signatures` from the new
+   lockfile in a scratch directory outside the repository, and record both in
+   the commit.
+3. Run `python3 -m unittest tests.test_keel_role_hindsight_client`, then
+   `keel configure` for every Hindsight node. Changing the lockfile reruns
+   `hindsight-coding-agents install` for the enabled harnesses.
 
 ### Anytype bot setup
 
@@ -836,6 +951,33 @@ to the roles.
    OpenTofu.
 9. Run `keel destroy --yes` and remove the node from the Tailscale admin
    console.
+
+### Fleet Hindsight trial (`keel-primary-hindsight`)
+
+Run on a disposable two-node AWS fleet after the feature merges (D-118):
+
+1. Add `hindsight_llm_api_key` to the fleet's Bitwarden project, set
+   `hindsight: true` under `defaults`, and run `keel configure` on the fresh
+   fleet. Confirm the post-join pass runs with `--tags paseo,hindsight`, one
+   YubiKey touch covers the run, and the key appears nowhere in the output
+   (also with `DEBUG=1`).
+2. On the primary, check `systemctl --user status keel-hindsight-db
+   keel-hindsight-maple-proxy keel-hindsight`, that `ss -ltn` shows `:8888`
+   only on the Tailscale IPv4, and that `podman network inspect
+   keel-hindsight` reports `internal: true`.
+3. Run `keel verify` and confirm every `hindsight server` and `hindsight
+   client` line is `[ok]` on both nodes.
+4. Start a Claude Code or Codex session on the worker, do a little work, end
+   it, and confirm the memory shows up from the primary's session (retain and
+   recall through Maple Proxy to `deepseek-v4-1-flash-1214`). Note the latency.
+5. Watch `free -m` on the primary during a retain; record whether a
+   `t3.medium` has the headroom for Postgres, the API's local models, and an
+   agent.
+6. Run `keel configure personal-2` alone and confirm one `ansible-playbook`
+   run that doesn't touch the primary. Rotate the API token as described
+   above and confirm `keel verify` passes on both nodes afterward.
+7. Run `keel configure` again and confirm **0 changed tasks**, then
+   `keel destroy --yes`.
 
 ### Fleet Kache S3 trial (`keel-kache-s3`)
 

@@ -67,16 +67,33 @@ class SyntaxCheckTest(unittest.TestCase):
 class SitePlaybookTest(unittest.TestCase):
     def test_wires_all_roles_in_order_with_tags_and_toggles(self):
         plays = load_yaml("site.yaml")
-        self.assertEqual(len(plays), 1)
+        self.assertEqual(
+            [play["name"] for play in plays],
+            ["Configure Keel node", "Configure Hindsight clients"],
+        )
+        for play in plays:
+            self.assertEqual(
+                play["hosts"],
+                "{{ 'keel_targets' if 'keel_targets' in groups else 'all' }}",
+            )
         roles = plays[0]["roles"]
         expected_order = [
             "base", "tailscale", "nix", "runtime", "git",
             "claude", "codex", "agy", "maple", "paseo", "anytype", "gui",
-            "playwright", "agentfiles",
+            "playwright", "agentfiles", "hindsight_server",
         ]
         self.assertEqual([entry["role"] for entry in roles], expected_order)
-        for entry in roles:
+        for entry in roles[:-1]:
             self.assertEqual(entry["tags"], [entry["role"]])
+        self.assertEqual(roles[-1]["tags"], ["hindsight", "hindsight_server"])
+        self.assertEqual(roles[-1]["when"], [
+            "keel_enable_hindsight | default(false) | bool",
+            "keel_node_role | default('worker') == 'primary'",
+        ])
+        self.assertEqual(plays[1]["roles"], [{
+            "role": "hindsight_client",
+            "tags": ["hindsight", "hindsight_client"],
+        }])
 
         gated = {entry["role"]: entry.get("when") for entry in roles}
         self.assertEqual(gated["claude"], "keel_enable_claude | default(true) | bool")

@@ -1,0 +1,168 @@
+#!/usr/bin/env -S python3 -I
+"""Keep Hindsight's node-local credentials and Podman environment files private."""
+
+import argparse
+from contextlib import contextmanager
+import fcntl
+import os
+from pathlib import Path
+import secrets
+import stat
+import sys
+import tempfile
+from urllib.parse import quote
+
+
+PRIVATE_MODE = 0o600
+SECRET_BYTES = 32
+MAPLE_PROXY_URL = "http://keel-hindsight-maple-proxy:8080/v1"
+TENANT_EXTENSION = "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
+
+
+@contextmanager
+def lock_state(state_dir, *, check):
+    if not check:
+        state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    try:
+        descriptor = os.open(state_dir, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        if not check:
+            raise
+        yield
+        return
+    try:
+        # The directory lock serializes generation without a separate lock file.
+        fcntl.flock(descriptor, fcntl.LOCK_SH if check else fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def read_file(path):
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+
+
+def write_private(path, content):
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.")
+    temp = Path(name)
+    try:
+        with os.fdopen(descriptor, "wb") as handle:
+            os.fchmod(handle.fileno(), PRIVATE_MODE)
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def update_file(path, current, desired, *, check):
+    if current != desired:
+        if not check:
+            write_private(path, desired)
+        return True
+    if stat.S_IMODE(path.stat().st_mode) != PRIVATE_MODE:
+        if not check:
+            path.chmod(PRIVATE_MODE)
+        return True
+    return False
+
+
+def secret_content(current):
+    if current is None:
+        return f"{secrets.token_hex(SECRET_BYTES)}\n".encode()
+    return current
+
+
+def env_content(values):
+    for value in values.values():
+        if any(character in value for character in "\r\n\0"):
+            raise ValueError("environment values must fit on one line")
+    return "".join(f"{key}={value}\n" for key, value in values.items()).encode()
+
+
+def configure(state_dir, llm_key, *, check):
+    password_path = state_dir / "db-password"
+    token_path = state_dir / "api-token"
+    old_password = read_file(password_path)
+    old_token = read_file(token_path)
+    password = secret_content(old_password)
+    token = secret_content(old_token)
+    db_password = password.decode().removesuffix("\n")
+    api_token = token.decode().removesuffix("\n")
+    if not db_password or not api_token:
+        raise ValueError("empty generated credential")
+
+    db_env = env_content({
+        "POSTGRES_USER": "hindsight",
+        "POSTGRES_DB": "hindsight",
+        "POSTGRES_PASSWORD": db_password,
+    })
+    encoded_password = quote(db_password, safe="")
+    server = {
+        "HINDSIGHT_API_DATABASE_URL": (
+            f"postgresql://hindsight:{encoded_password}@keel-hindsight-db:5432/hindsight"
+        ),
+        "HINDSIGHT_API_LLM_PROVIDER": os.environ.get("KEEL_HINDSIGHT_LLM_PROVIDER", "openai"),
+        "HINDSIGHT_API_LLM_MODEL": os.environ.get(
+            "KEEL_HINDSIGHT_LLM_MODEL", "deepseek-v4-1-flash-1214"
+        ),
+        "HINDSIGHT_API_TENANT_EXTENSION": TENANT_EXTENSION,
+        "HINDSIGHT_API_TENANT_API_KEY": api_token,
+    }
+    base_url = os.environ.get("KEEL_HINDSIGHT_LLM_BASE_URL", "")
+    if os.environ.get("KEEL_HINDSIGHT_MAPLE_PROXY", "1") == "1":
+        base_url = MAPLE_PROXY_URL
+    if base_url:
+        server["HINDSIGHT_API_LLM_BASE_URL"] = base_url
+    server["HINDSIGHT_API_LLM_API_KEY"] = llm_key
+    server_env = env_content(server)
+
+    credentials_changed = update_file(password_path, old_password, password, check=check)
+    if update_file(token_path, old_token, token, check=check):
+        credentials_changed = True
+
+    changed_envs = []
+    db_path = state_dir / "db.env"
+    if update_file(db_path, read_file(db_path), db_env, check=check):
+        changed_envs.append("db")
+    server_path = state_dir / "server.env"
+    # Without the key a dry run can only predict a server.env change.
+    if not llm_key or update_file(server_path, read_file(server_path), server_env, check=check):
+        changed_envs.append("server")
+
+    if changed_envs:
+        return f"CHANGED:{','.join(changed_envs)}"
+    return "CHANGED" if credentials_changed else "UNCHANGED"
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state-dir", required=True, type=Path)
+    parser.add_argument("--check", action="store_true")
+    args = parser.parse_args()
+
+    # The key comes on stdin so it never sits in a command line or environment.
+    llm_key = sys.stdin.read().removesuffix("\n")
+    if not llm_key.strip():
+        if not args.check:
+            print("keel-hindsight-env: the LLM API key is required on stdin", file=sys.stderr)
+            return 1
+        llm_key = ""
+
+    try:
+        with lock_state(args.state_dir, check=args.check):
+            result = configure(args.state_dir, llm_key, check=args.check)
+    except (OSError, ValueError):
+        # Exception messages may contain credential data, for example on decode errors.
+        print("keel-hindsight-env: could not prepare private environment files", file=sys.stderr)
+        return 1
+    print(result)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
