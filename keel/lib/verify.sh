@@ -490,6 +490,7 @@ verify_run_exec_probe() {
 	local enable_playwright="${18}" playwright_packages="${19}"
 	local enable_kache_remote="${20}" kache_remote_prefix="${21}"
 	local kache_bucket="${22}" kache_region="${23}"
+	local node_role="${24}" enable_capstan="${25}"
 	local remote_cmd output=""
 
 	verify_load_ssh_options "$exec_user"
@@ -516,6 +517,8 @@ verify_run_exec_probe() {
 	remote_cmd+=" $(verify_shell_quote "$kache_remote_prefix")"
 	remote_cmd+=" $(verify_shell_quote "$kache_bucket")"
 	remote_cmd+=" $(verify_shell_quote "$kache_region")"
+	remote_cmd+=" $(verify_shell_quote "$node_role")"
+	remote_cmd+=" $(verify_shell_quote "$enable_capstan")"
 
 	# $remote_cmd is built client-side with every argument single-quoted.
 	# shellcheck disable=SC2029
@@ -545,6 +548,8 @@ enable_kache_remote="${19}"
 kache_remote_prefix="${20}"
 kache_bucket="${21}"
 kache_region="${22}"
+node_role="${23}"
+enable_capstan="${24}"
 
 if [[ -r /etc/profile.d/keel-env.sh ]]; then
 	# shellcheck disable=SC1091
@@ -925,7 +930,11 @@ if [[ "$enable_agy" == "true" ]]; then
 	else
 		emit FAIL "agy: $(join_by '; ' "${agy_errors[@]}")"
 	fi
-	emit TODO "Antigravity: ssh to node and run \`agy\` to complete interactive sign-in"
+	if timeout 15 agy usage </dev/null >/dev/null 2>&1; then
+		emit DONE "Antigravity: authenticated"
+	else
+		emit TODO "Antigravity: ssh to node and run \`agy\` to complete interactive sign-in"
+	fi
 fi
 
 # 6. Maple Agent
@@ -983,12 +992,13 @@ verify_maple_remote() {
 	fi
 
 	# One line: the paired-peer count when remote access is ready, or what
-	# is missing.
+	# is missing. `peers` is a map keyed by peer endpoint ID in current
+	# maple-agent releases (and accept an array for older layouts).
 	summary="$(jq -ers '
 		select(length == 1) | .[0] | objects |
 		if .enabled != true then "remote access not enabled"
 		elif .ready != true then "remote access not ready"
-		elif (.peers | type) != "array" then "paired peer status unavailable"
+		elif ((.peers | type) != "object" and (.peers | type) != "array") then "paired peer status unavailable"
 		elif (.peers | length) == 0 then "no paired peers"
 		else (.peers | length | tostring) end
 	' <<<"$maple_remote_status" 2>/dev/null)" || summary="remote status unavailable"
@@ -1274,6 +1284,89 @@ print("match", len(repos))
 			backends_detail="unreadable" ;;
 		esac
 		emit FAIL "capstan backends.yaml: $backends_detail"
+	fi
+fi
+
+# 9b. Capstan's self.yaml on the primary host (when Capstan and Paseo are enabled)
+if [[ "$node_role" == "primary" && "$enable_capstan" == "true" && "$enable_paseo" == "true" ]]; then
+	self_tags_file="$HOME/.config/capstan/self.yaml"
+	self_python="python3"
+	if [[ -x "$HOME/.local/state/capstan/tools/bin/python3" ]]; then
+		self_python="$HOME/.local/state/capstan/tools/bin/python3"
+	fi
+	self_tags_result="$("$self_python" -c '
+import sys
+
+def parse_simple_yaml(text):
+    data = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if ":" not in line:
+            return None
+        key, _, val = line.partition(":")
+        key = key.strip()
+        val = val.strip()
+        if not key:
+            return None
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("\"", "\x27"):
+            val = val[1:-1]
+        data[key] = val
+    return data
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as handle:
+        raw = handle.read()
+except OSError:
+    print("FAIL\t~/.config/capstan/self.yaml missing; run `keel configure`")
+    sys.exit()
+
+try:
+    import yaml
+except ImportError:
+    data = parse_simple_yaml(raw)
+    if data is None:
+        print("FAIL\tnot valid YAML")
+        sys.exit()
+else:
+    try:
+        data = yaml.safe_load(raw)
+    except yaml.YAMLError:
+        print("FAIL\tnot valid YAML")
+        sys.exit()
+
+if not isinstance(data, dict):
+    print("FAIL\tnot a YAML mapping")
+    sys.exit()
+
+tags = {str(k): str(v) for k, v in data.items() if v is not None}
+known_oses = ("linux", "macos")
+problems = []
+if tags.get("os") not in known_oses:
+    problems.append("os must be one of " + ", ".join(known_oses))
+reserve_for = tags.get("reserve_for")
+if reserve_for and reserve_for not in known_oses:
+    problems.append("reserve_for must be empty or one of " + ", ".join(known_oses))
+max_heavy = tags.get("max_heavy", "")
+if not max_heavy.isdigit():
+    problems.append("max_heavy must be a whole number")
+if problems:
+    print("FAIL\t" + "; ".join(problems))
+    sys.exit()
+
+parts = ["os=" + tags["os"]]
+if tags.get("arch"):
+    parts.append("arch=" + tags["arch"])
+parts.append("max_heavy=" + max_heavy)
+print("OK\t" + ", ".join(parts))
+' "$self_tags_file" </dev/null 2>/dev/null || true)"
+	if [[ "$self_tags_result" == OK$'\t'* ]]; then
+		emit OK "capstan self.yaml: ${self_tags_result#OK$'\t'}"
+	elif [[ "$self_tags_result" == FAIL$'\t'* ]]; then
+		emit FAIL "capstan self.yaml: ${self_tags_result#FAIL$'\t'}"
+	else
+		emit FAIL "capstan self.yaml: unreadable"
 	fi
 fi
 
@@ -1697,7 +1790,7 @@ verify_one_node() {
 	local enable_podman enable_kache enable_kache_remote kache_remote_prefix
 	local git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
-	local enable_paseo enable_anytype capstan_backends enable_gui enable_playwright
+	local enable_paseo enable_anytype enable_capstan capstan_backends enable_gui enable_playwright
 	local enable_hindsight enable_hindsight_maple_proxy primary_node primary_ip=""
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
@@ -1716,6 +1809,7 @@ verify_one_node() {
 	enable_maple="$(verify_hostvar "$hostvars_json" "$target" keel_enable_maple)"
 	enable_paseo="$(verify_hostvar "$hostvars_json" "$target" keel_enable_paseo)"
 	enable_anytype="$(verify_hostvar "$hostvars_json" "$target" keel_enable_anytype)"
+	enable_capstan="$(verify_hostvar "$hostvars_json" "$target" keel_enable_capstan)"
 	capstan_backends="$(verify_hostvar "$hostvars_json" "$target" keel_capstan_backends)"
 	enable_gui="$(verify_hostvar "$hostvars_json" "$target" keel_enable_gui)"
 	enable_playwright="$(verify_hostvar "$hostvars_json" "$target" keel_enable_playwright)"
@@ -1738,7 +1832,8 @@ verify_one_node() {
 		"$enable_anytype" "$capstan_backends" "$target" "$enable_gui" \
 		"$enable_playwright" "$verify_playwright_packages" \
 		"$enable_kache_remote" "$kache_remote_prefix" \
-		"$verify_kache_bucket" "$verify_kache_region"
+		"$verify_kache_bucket" "$verify_kache_region" \
+		"$node_role" "$enable_capstan"
 	if [[ "$enable_hindsight" == "true" ]]; then
 		# The primary reads its own Tailscale IPv4; other nodes compare
 		# against the address this workstation sees for the primary.

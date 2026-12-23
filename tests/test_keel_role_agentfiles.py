@@ -814,5 +814,161 @@ class TimerWaitsForUserManagerTest(unittest.TestCase):
                 "register": register}
 
 
+class CapstanSelfContractTest(unittest.TestCase):
+    def test_main_imports_capstan_self_for_primary_with_paseo_tag(self):
+        task = task_named(load_tasks("main.yaml"), "Tag the primary host for Capstan")
+        self.assertEqual(task["ansible.builtin.import_tasks"], "capstan_self.yaml")
+        self.assertEqual(task["tags"], ["paseo"])
+        self.assertEqual(task["when"], [
+            "keel_node_role | default('worker') == 'primary'",
+            "keel_enable_capstan | bool",
+            "keel_enable_paseo | default(true) | bool",
+        ])
+
+
+@needs_ansible
+class CapstanSelfTaskTest(unittest.TestCase):
+    """Run capstan_self.yaml locally with stubbed paseo.service state and binaries."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.home = self.tmp / "home"
+        self.home.mkdir()
+        self.checkout = self.home / "checkout"
+        self.checkout.mkdir()
+        self.calls = self.tmp / "calls.log"
+        self.bus = self.tmp / "bus"
+        self.bus.write_text("")
+
+    def write_stubs(self, create_prereqs=False):
+        local_bin = self.home / ".local/bin"
+        local_bin.mkdir(parents=True, exist_ok=True)
+        sync_bin = local_bin / "capstan-sync"
+        sync_bin.write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            echo "capstan-sync $* NIX_REMOTE=${{NIX_REMOTE:-}}" >> "{self.calls}"
+            mkdir -p "{self.home}/.local/state/capstan/tools/bin" "{self.checkout}/capstan/paseo/node_modules"
+            touch "{self.home}/.local/state/capstan/tools/bin/python3" "{self.home}/.local/state/capstan/tools/bin/node"
+            """))
+        sync_bin.chmod(0o755)
+        host_add_bin = local_bin / "capstan-host-add"
+        host_add_bin.write_text(textwrap.dedent(f"""\
+            #!/usr/bin/env bash
+            echo "capstan-host-add $*" >> "{self.calls}"
+            mkdir -p "{self.home}/.config/capstan"
+            printf 'os: linux\\nmax_heavy: "2"\\n' > "{self.home}/.config/capstan/self.yaml"
+            """))
+        host_add_bin.chmod(0o755)
+        if create_prereqs:
+            (self.home / ".local/state/capstan/tools/bin").mkdir(parents=True, exist_ok=True)
+            (self.home / ".local/state/capstan/tools/bin/python3").write_text("")
+            (self.home / ".local/state/capstan/tools/bin/node").write_text("")
+            (self.checkout / "capstan/paseo/node_modules").mkdir(parents=True, exist_ok=True)
+
+    def adapt_tasks(self, tasks, paseo_active):
+        adapted = []
+        for task in tasks:
+            entry = dict(task)
+            if "block" in entry:
+                entry["block"] = self.adapt_tasks(entry["block"], paseo_active)
+                adapted.append(entry)
+                continue
+            entry.pop("become", None)
+            entry.pop("become_user", None)
+            if entry.get("name") == "Look up the execution user's UID for Capstan self-tagging":
+                continue
+            if entry.get("name") == "Read paseo.service's state before self-tagging":
+                adapted.append({
+                    "name": entry["name"],
+                    "ansible.builtin.set_fact": {
+                        "keel_capstan_paseo_state": {
+                            "status": {"ActiveState": "active" if paseo_active else "inactive"},
+                        },
+                    },
+                    "when": entry["when"],
+                })
+                continue
+            if "ansible.builtin.file" in entry:
+                file_args = dict(entry["ansible.builtin.file"])
+                file_args.pop("owner", None)
+                file_args.pop("group", None)
+                entry["ansible.builtin.file"] = file_args
+            adapted.append(entry)
+        return adapted
+
+    def run_self_tasks(self, paseo_active=True, check_mode=False):
+        tasks = self.adapt_tasks(load_tasks("capstan_self.yaml"), paseo_active)
+        extra = fleet_hostvars()
+        extra.update(
+            keel_exec_home=str(self.home),
+            keel_agentfiles_dest=str(self.checkout),
+            keel_exec_user_bus=str(self.bus),
+            keel_exec_user_systemd_env={},
+        )
+        result = run_playbook(local_play(tasks), extra, check_mode=check_mode)
+        self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
+        return task_results(result)
+
+    def logged_calls(self):
+        return self.calls.read_text().splitlines() if self.calls.exists() else []
+
+    def test_builds_tools_and_runs_host_add_when_paseo_is_active(self):
+        self.write_stubs(create_prereqs=False)
+        (self.home / ".paseo").mkdir()
+        (self.home / ".paseo/paseo.pid").write_text('{"pid": 1}\n')
+
+        results = self.run_self_tasks(paseo_active=True)
+
+        self.assertTrue(results["Run capstan-host-add on this primary host"]["changed"])
+        self.assertEqual(self.logged_calls(), [
+            "capstan-sync  NIX_REMOTE=daemon",
+            "capstan-host-add --self --yes",
+        ])
+        self.assertTrue((self.home / ".config/capstan/self.yaml").is_file())
+        self.assertEqual(stat.S_IMODE((self.home / ".config/capstan").stat().st_mode), 0o700)
+
+    def test_skips_capstan_sync_when_tools_and_deps_already_exist(self):
+        self.write_stubs(create_prereqs=True)
+        (self.home / ".paseo").mkdir()
+        (self.home / ".paseo/paseo.pid").write_text('{"pid": 1}\n')
+
+        self.run_self_tasks(paseo_active=True)
+
+        self.assertEqual(self.logged_calls(), ["capstan-host-add --self --yes"])
+
+    def test_skips_when_paseo_is_not_active(self):
+        self.write_stubs(create_prereqs=False)
+
+        self.run_self_tasks(paseo_active=False)
+
+        self.assertEqual(self.logged_calls(), [])
+        self.assertFalse((self.home / ".config/capstan/self.yaml").exists())
+
+    def test_preserves_existing_self_yaml_without_running_commands(self):
+        self.write_stubs(create_prereqs=False)
+        self_yaml = self.home / ".config/capstan/self.yaml"
+        self_yaml.parent.mkdir(parents=True)
+        self_yaml.write_text("os: linux\nmax_heavy: '7'\n")
+
+        results = self.run_self_tasks(paseo_active=True)
+
+        self.assertEqual(self.logged_calls(), [])
+        self.assertEqual(self_yaml.read_text(), "os: linux\nmax_heavy: '7'\n")
+        self.assertTrue(results["Run capstan-host-add on this primary host"]["skipped"])
+
+    def test_check_mode_reports_change_without_writing_or_running_commands(self):
+        self.write_stubs(create_prereqs=False)
+
+        results = self.run_self_tasks(paseo_active=True, check_mode=True)
+
+        self.assertTrue(
+            results["Report that a real run would tag this primary host for Capstan"]["changed"]
+        )
+        self.assertEqual(self.logged_calls(), [])
+        self.assertFalse((self.home / ".config/capstan/self.yaml").exists())
+
+
 if __name__ == "__main__":
     unittest.main()

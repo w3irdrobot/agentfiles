@@ -18,6 +18,9 @@ keel_agentfiles_link_args: >-
 keel_agentfiles_sync_lock: "{{ keel_exec_home }}/.local/state/keel/agentfiles-sync.lock"
 keel_agentfiles_sync_script: "{{ keel_exec_home }}/.local/libexec/keel-agentfiles-sync"
 keel_agentfiles_user_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+keel_capstan_self_tags_file: "{{ keel_exec_home }}/.config/capstan/self.yaml"
+keel_capstan_host_add_bin: "{{ keel_exec_home }}/.local/bin/capstan-host-add"
+keel_capstan_sync_bin: "{{ keel_exec_home }}/.local/bin/capstan-sync"
 
 # The execution user's systemd manager, reached from Ansible's become session,
 # which has no login session of its own. Needs the getent lookup in main.yaml.

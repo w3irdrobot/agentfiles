@@ -1,11 +1,17 @@
 """Host choice for heavy Capstan jobs: slot counting and the scarce-OS reserve."""
 
+from contextlib import redirect_stdout
+import io
 from pathlib import Path
 import sys
+import tempfile
 import unittest
+from unittest import mock
 
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capstan/lib"))
+import cli  # noqa: E402
+import fleet  # noqa: E402
 import hosts  # noqa: E402
 
 
@@ -124,6 +130,96 @@ class UnusableHostTests(unittest.TestCase):
 
         self.assertIsNone(choice.host)
         self.assertIn("can't count its agents", choice.reason)
+
+
+class SelfHostTaggingTests(unittest.TestCase):
+    def test_estimate_max_heavy_scales_with_cpus_and_ram_with_floor_of_one(self):
+        cases = (
+            (2, 4, 1),
+            (4, 8, 1),
+            (4, 16, 1),
+            (8, 16, 2),
+            (8, 32, 2),
+            (16, 32, 4),
+            (16, 64, 4),
+            (16, 16, 2),
+        )
+        for cpus, ram_gib, expected in cases:
+            with self.subTest(cpus=cpus, ram_gib=ram_gib):
+                self.assertEqual(cli.estimate_max_heavy(cpus=cpus, ram_gib=ram_gib), expected)
+
+    def test_estimate_max_heavy_handles_missing_ram_or_cpus(self):
+        with mock.patch.object(cli.os, "cpu_count", return_value=12), \
+                mock.patch.object(cli, "host_memory_gib", return_value=None):
+            self.assertEqual(cli.estimate_max_heavy(), 3)
+        with mock.patch.object(cli.os, "cpu_count", return_value=None), \
+                mock.patch.object(cli, "host_memory_gib", return_value=None):
+            self.assertEqual(cli.estimate_max_heavy(), 2)
+
+    def test_host_add_self_yes_queries_paseo_and_writes_self_yaml(self):
+        snapshot = {
+            "self": {"serverId": "srv_self", "label": "maple-1"},
+            "hosts": [],
+            "agents": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            self_path = Path(tmp) / ".config/capstan/self.yaml"
+            output = io.StringIO()
+            with (
+                mock.patch.object(fleet, "SELF_TAGS_PATH", self_path),
+                mock.patch.object(fleet, "paseo", return_value=snapshot) as paseo_mock,
+                mock.patch.object(cli, "estimate_max_heavy", return_value=3),
+                mock.patch.object(cli.platform, "machine", return_value="x86_64"),
+                mock.patch.object(cli.sys, "platform", "linux"),
+                mock.patch.object(cli.Path, "home", return_value=Path(tmp)),
+                redirect_stdout(output),
+            ):
+                rc = cli.host_add(["--self", "--yes"])
+
+                self.assertEqual(rc, 0, output.getvalue())
+                paseo_mock.assert_called_once_with("snapshot")
+                self.assertTrue(self_path.is_file())
+                self.assertEqual(
+                    fleet.load_self_tags(),
+                    {
+                        "os": "linux",
+                        "arch": "x86_64",
+                        "max_heavy": "3",
+                        "checkout_root": str(Path(tmp) / "projects"),
+                    },
+                )
+
+    def test_host_add_self_yes_preserves_existing_self_tags(self):
+        snapshot = {
+            "self": {"serverId": "srv_self", "label": "maple-1"},
+            "hosts": [],
+            "agents": [],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            self_path = Path(tmp) / ".config/capstan/self.yaml"
+            with mock.patch.object(fleet, "SELF_TAGS_PATH", self_path):
+                fleet.save_self_tags({
+                    "os": "linux",
+                    "arch": "x86_64",
+                    "max_heavy": "5",
+                    "checkout_root": "/srv/work",
+                })
+                with (
+                    mock.patch.object(fleet, "paseo", return_value=snapshot),
+                    redirect_stdout(io.StringIO()),
+                ):
+                    rc = cli.host_add(["--self", "--yes"])
+
+                self.assertEqual(rc, 0)
+                self.assertEqual(fleet.load_self_tags()["max_heavy"], "5")
+                self.assertEqual(fleet.load_self_tags()["checkout_root"], "/srv/work")
+
+    def test_host_add_requires_either_label_or_self(self):
+        for bad_args in ([], ["maple-1", "--self"]):
+            with self.subTest(args=bad_args), self.assertRaises(SystemExit) as exited:
+                with mock.patch("sys.stderr", io.StringIO()):
+                    cli.host_add(bad_args)
+            self.assertEqual(exited.exception.code, 2)
 
 
 if __name__ == "__main__":

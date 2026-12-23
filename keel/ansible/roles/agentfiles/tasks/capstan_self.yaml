@@ -1,0 +1,123 @@
+---
+# Tag a new primary host for Capstan once Paseo is active, without overwriting
+# hand edits on later configure runs. Tagged `paseo` on import so the
+# post-Tailscale-join pass picks it up right after the paseo role starts the
+# daemon.
+
+- name: Check for existing Capstan self tags
+  ansible.builtin.stat:
+    path: "{{ keel_capstan_self_tags_file }}"
+  register: keel_capstan_self_tags
+
+- name: Report that a real run would tag this primary host for Capstan
+  ansible.builtin.debug:
+    msg: >-
+      A real run runs `capstan-host-add --self --yes` on {{ inventory_hostname }}
+      once Paseo is active to write {{ keel_capstan_self_tags_file }}.
+  changed_when: true
+  when:
+    - ansible_check_mode
+    - not keel_capstan_self_tags.stat.exists
+
+- name: Tag this primary host for Capstan when Paseo is active
+  when:
+    - not ansible_check_mode
+    - not keel_capstan_self_tags.stat.exists
+  block:
+    # Self-contained so running under --tags paseo still has the UID fact for
+    # the execution user's systemd bus.
+    - name: Look up the execution user's UID for Capstan self-tagging
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ keel_exec_user }}"
+
+    - name: Check whether capstan-host-add is linked
+      ansible.builtin.stat:
+        path: "{{ keel_capstan_host_add_bin }}"
+      register: keel_capstan_host_add_stat
+
+    - name: Check for the execution user's systemd bus before self-tagging
+      ansible.builtin.stat:
+        path: "{{ keel_exec_user_bus }}"
+      register: keel_capstan_self_user_bus
+
+    - name: Read paseo.service's state before self-tagging
+      ansible.builtin.systemd_service:
+        name: paseo.service
+        scope: user
+      become: true
+      become_user: "{{ keel_exec_user }}"
+      environment: "{{ keel_exec_user_systemd_env }}"
+      register: keel_capstan_paseo_state
+      failed_when: false
+      when: keel_capstan_self_user_bus.stat.exists
+
+    - name: Note whether Paseo is active for Capstan self-tagging
+      ansible.builtin.set_fact:
+        keel_capstan_paseo_active: >-
+          {{ (keel_capstan_self_user_bus.stat.exists | default(false))
+             and ((keel_capstan_paseo_state.status | default({})).ActiveState | default('') == 'active') }}
+
+    - name: Skip Capstan self-tagging until Paseo is active
+      ansible.builtin.debug:
+        msg: >-
+          Paseo is not active on {{ inventory_hostname }}; skipping Capstan
+          self-tagging until Paseo is up.
+      when: not (keel_capstan_paseo_active | bool)
+
+    - name: Skip Capstan self-tagging until agentfiles links capstan-host-add
+      ansible.builtin.debug:
+        msg: >-
+          {{ keel_capstan_host_add_bin }} is not linked yet on {{ inventory_hostname }};
+          run the agentfiles role to link Capstan commands before self-tagging.
+      when:
+        - keel_capstan_paseo_active | bool
+        - not keel_capstan_host_add_stat.stat.exists
+
+    - name: Build Capstan tools if needed and run capstan-host-add
+      when:
+        - keel_capstan_paseo_active | bool
+        - keel_capstan_host_add_stat.stat.exists
+      block:
+        - name: Ensure ~/.config/capstan exists for self.yaml
+          ansible.builtin.file:
+            path: "{{ keel_exec_home }}/.config/capstan"
+            state: directory
+            owner: "{{ keel_exec_user }}"
+            group: "{{ keel_exec_user }}"
+            mode: "0700"
+
+        - name: Check whether Capstan's pinned tools and Paseo helper deps exist
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          loop:
+            - "{{ keel_exec_home }}/.local/state/capstan/tools/bin/python3"
+            - "{{ keel_exec_home }}/.local/state/capstan/tools/bin/node"
+            - "{{ keel_agentfiles_dest }}/capstan/paseo/node_modules"
+          register: keel_capstan_prereqs
+
+        - name: Build Capstan tools for self-tagging
+          ansible.builtin.command:
+            argv:
+              - "{{ keel_capstan_sync_bin }}"
+          become: true
+          become_user: "{{ keel_exec_user }}"
+          environment:
+            NIX_REMOTE: daemon
+          when: >-
+            keel_capstan_prereqs.results | map(attribute='stat.exists') | select('equalto', false) | list | length > 0
+
+        - name: Wait for Paseo daemon state before self-tagging
+          ansible.builtin.wait_for:
+            path: "{{ keel_exec_home }}/.paseo/paseo.pid"
+            timeout: 30
+
+        - name: Run capstan-host-add on this primary host
+          ansible.builtin.command:
+            argv:
+              - "{{ keel_capstan_host_add_bin }}"
+              - --self
+              - --yes
+            creates: "{{ keel_capstan_self_tags_file }}"
+          become: true
+          become_user: "{{ keel_exec_user }}"
