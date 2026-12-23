@@ -67,18 +67,29 @@
           become_user: "{{ keel_exec_user }}"
           no_log: true
           environment:
-            KEEL_HINDSIGHT_LLM_API_KEY: "{{ lookup('ansible.builtin.env', 'KEEL_HINDSIGHT_LLM_API_KEY') }}"
             KEEL_HINDSIGHT_LLM_PROVIDER: "{{ keel_hindsight_llm_provider }}"
             KEEL_HINDSIGHT_LLM_MODEL: "{{ keel_hindsight_llm_model }}"
             KEEL_HINDSIGHT_LLM_BASE_URL: "{{ keel_hindsight_llm_base_url }}"
             KEEL_HINDSIGHT_MAPLE_PROXY: "{{ '1' if keel_enable_hindsight_maple_proxy | bool else '0' }}"
+          # The LLM key goes on stdin, inside the module payload: Ansible
+          # renders environment: into the SSH command line (D-116).
+          vars:
+            keel_hindsight_llm_api_key: "{{ lookup('ansible.builtin.env', 'KEEL_HINDSIGHT_LLM_API_KEY') }}"
           block:
-            # The installed copy might not exist yet or might be out of date.
+            # The installed copy might not exist yet or might be out of date,
+            # so preview with the role's copy. The script module has no stdin.
             - name: Preview private Hindsight environment files
-              ansible.builtin.script:
-                cmd: >-
-                  {{ (role_path ~ '/files/keel-hindsight-env') | quote }}
-                  --state-dir {{ keel_hindsight_state_dir | quote }} --check
+              ansible.builtin.command:
+                argv:
+                  - python3
+                  - -I
+                  - -c
+                  - "{{ lookup('ansible.builtin.file', role_path ~ '/files/keel-hindsight-env') }}"
+                  - --state-dir
+                  - "{{ keel_hindsight_state_dir }}"
+                  - --check
+                stdin: "{{ keel_hindsight_llm_api_key }}"
+                stdin_add_newline: false
               when: ansible_check_mode
               check_mode: false
               register: keel_hindsight_env_preview
@@ -90,6 +101,8 @@
                   - "{{ keel_hindsight_env_helper }}"
                   - --state-dir
                   - "{{ keel_hindsight_state_dir }}"
+                stdin: "{{ keel_hindsight_llm_api_key }}"
+                stdin_add_newline: false
               when: not ansible_check_mode
               register: keel_hindsight_env_write
               changed_when: keel_hindsight_env_write.stdout.startswith('CHANGED')

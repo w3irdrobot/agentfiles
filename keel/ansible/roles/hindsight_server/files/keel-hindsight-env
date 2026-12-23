@@ -145,10 +145,11 @@ def main():
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
 
-    llm_key = os.environ.get("KEEL_HINDSIGHT_LLM_API_KEY", "")
+    # The key comes on stdin so it never sits in a command line or environment.
+    llm_key = sys.stdin.read().removesuffix("\n")
     if not llm_key.strip():
         if not args.check:
-            print("keel-hindsight-env: KEEL_HINDSIGHT_LLM_API_KEY is required", file=sys.stderr)
+            print("keel-hindsight-env: the LLM API key is required on stdin", file=sys.stderr)
             return 1
         llm_key = ""
 

@@ -14,9 +14,12 @@ import unittest
 from tests.test_keel_role_agents import (
     ROLES_DIR,
     changed_tasks,
+    find_task,
+    load_role_yaml,
     needs_ansible,
     role_play,
     run_playbook,
+    ssh_exec_lines,
     task_results,
 )
 
@@ -97,7 +100,6 @@ class HindsightEnvTest(unittest.TestCase):
     def run_helper(self, *, check=False, key=FAKE_LLM_KEY, proxy=True, base_url=""):
         env = dict(
             os.environ,
-            KEEL_HINDSIGHT_LLM_API_KEY=key,
             KEEL_HINDSIGHT_LLM_PROVIDER="openai",
             KEEL_HINDSIGHT_LLM_MODEL="deepseek-v4-1-flash-1214",
             KEEL_HINDSIGHT_MAPLE_PROXY="1" if proxy else "0",
@@ -106,7 +108,7 @@ class HindsightEnvTest(unittest.TestCase):
         command = [sys.executable, "-I", str(HELPER), "--state-dir", str(self.state)]
         if check:
             command.append("--check")
-        result = subprocess.run(command, env=env, capture_output=True, text=True)
+        result = subprocess.run(command, env=env, input=key, capture_output=True, text=True)
         if key:
             self.assertFalse(key in result.stdout + result.stderr, "LLM key leaked")
         for name in ("db-password", "api-token"):
@@ -188,7 +190,7 @@ class HindsightEnvTest(unittest.TestCase):
     def test_missing_key_fails_before_generating_credentials(self):
         result = self.run_helper(key="")
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("KEEL_HINDSIGHT_LLM_API_KEY is required", result.stderr)
+        self.assertIn("the LLM API key is required on stdin", result.stderr)
         self.assertEqual(result.stdout, "")
         self.assertFalse(self.state.exists())
 
@@ -438,6 +440,28 @@ class HindsightServerRoleTest(unittest.TestCase):
                 tasks = dict(task_results(result))
                 self.assertTrue(tasks["Read the node's Tailscale IPv4"]["skipped"])
                 self.assertEqual(changed_tasks(result), [])
+
+
+@needs_ansible
+class HindsightServerSecretArgvTest(unittest.TestCase):
+    """Ansible renders environment: into the SSH command line, which any
+    local user can read with ps (D-116)."""
+
+    def test_llm_key_stays_out_of_ssh_command_lines(self):
+        tasks = [find_task(load_role_yaml("hindsight_server", "tasks/main.yaml"),
+                           "Prepare Hindsight's private environment files")]
+        variables = {
+            **load_role_yaml("hindsight_server", "defaults/main.yaml"),
+            **load_role_yaml("hindsight_server", "vars/main.yaml"),
+            "role_path": str(ROLE_DIR),
+            "keel_exec_user": "keel",
+        }
+        for check in (False, True):
+            with self.subTest(check=check):
+                lines = ssh_exec_lines(tasks, variables, check_mode=check,
+                                       env_overrides={"KEEL_HINDSIGHT_LLM_API_KEY": FAKE_LLM_KEY})
+                self.assertTrue(lines, "no SSH command was logged")
+                self.assertFalse([line for line in lines if FAKE_LLM_KEY in line])
 
 
 if __name__ == "__main__":

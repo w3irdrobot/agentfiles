@@ -22,10 +22,13 @@ from tests.test_keel_role_agents import (
     REAL_ANSIBLE_PLAYBOOK,
     ROLES_DIR,
     ROOT,
+    find_task,
+    load_role_yaml,
     needs_ansible,
     role_play,
     run_playbook,
     sha256,
+    ssh_exec_lines,
 )
 
 ROLE_DIR = ROLES_DIR / "hindsight_client"
@@ -447,7 +450,7 @@ class RealHindsightInstallTest(unittest.TestCase):
 
 
 class HindsightConfigTest(unittest.TestCase):
-    """keel-hindsight-config against fixture configs and env-passed secrets."""
+    """keel-hindsight-config against fixture configs and stdin-passed secrets."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -455,36 +458,31 @@ class HindsightConfigTest(unittest.TestCase):
         self.scratch = Path(temp.name)
         self.config = self.scratch / ".hindsight/coding-agent.json"
 
-    def run_helper(self, set_args=(), set_env_args=(), check=False, env=None):
+    def run_helper(self, set_args=(), token=None, check=False):
         command = [sys.executable, "-I", str(HINDSIGHT_CONFIG), str(self.config)]
         for assignment in set_args:
             command += ["--set", assignment]
-        for env_assignment in set_env_args:
-            command += ["--set-env", env_assignment]
+        if token is not None:
+            command += ["--set-stdin", "apiToken"]
         if check:
             command.append("--check")
-        run_env = {"PATH": "/usr/bin:/bin"}
-        if env:
-            run_env.update(env)
-        return subprocess.run(command, env=run_env, capture_output=True, text=True)
+        return subprocess.run(command, env={"PATH": "/usr/bin:/bin"}, input=token or "",
+                              capture_output=True, text=True)
 
     def standard_args(self):
         return (
-            (
-                'serverMode="self-hosted"',
-                f"apiUrl={json.dumps(API_URL)}",
-                "autoUpdate=false",
-            ),
-            ("apiToken=KEEL_HINDSIGHT_API_TOKEN",),
+            'serverMode="self-hosted"',
+            f"apiUrl={json.dumps(API_URL)}",
+            "autoUpdate=false",
         )
 
     def read_config(self):
         return json.loads(self.config.read_text())
 
-    def test_creates_parent_dir_0700_and_config_0600_with_env_token(self):
-        set_args, set_env_args = self.standard_args()
+    def test_creates_parent_dir_0700_and_config_0600_with_stdin_token(self):
+        set_args = self.standard_args()
         result = self.run_helper(
-            set_args, set_env_args, env={"KEEL_HINDSIGHT_API_TOKEN": TOKEN_SENTINEL},
+            set_args, TOKEN_SENTINEL,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "CHANGED\n")
@@ -506,10 +504,10 @@ class HindsightConfigTest(unittest.TestCase):
             "harnesses": {"codex": {"enabled": True}},
             "apiUrl": "http://127.0.0.1:8888",
         }))
-        set_args, set_env_args = self.standard_args()
+        set_args = self.standard_args()
 
         result = self.run_helper(
-            set_args, set_env_args, env={"KEEL_HINDSIGHT_API_TOKEN": TOKEN_SENTINEL},
+            set_args, TOKEN_SENTINEL,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "CHANGED\n")
@@ -524,12 +522,11 @@ class HindsightConfigTest(unittest.TestCase):
         })
 
     def test_second_run_is_unchanged_and_does_not_rewrite(self):
-        set_args, set_env_args = self.standard_args()
-        env = {"KEEL_HINDSIGHT_API_TOKEN": TOKEN_SENTINEL}
-        self.assertEqual(self.run_helper(set_args, set_env_args, env=env).stdout, "CHANGED\n")
+        set_args = self.standard_args()
+        self.assertEqual(self.run_helper(set_args, TOKEN_SENTINEL).stdout, "CHANGED\n")
         before = self.config.stat()
 
-        second = self.run_helper(set_args, set_env_args, env=env)
+        second = self.run_helper(set_args, TOKEN_SENTINEL)
         self.assertEqual(second.returncode, 0, second.stderr)
         self.assertEqual(second.stdout, "UNCHANGED\n")
         self.assertNotIn(TOKEN_SENTINEL, second.stdout + second.stderr)
@@ -537,21 +534,19 @@ class HindsightConfigTest(unittest.TestCase):
         self.assertEqual((after.st_ino, after.st_mtime_ns), (before.st_ino, before.st_mtime_ns))
 
     def test_tightens_wide_mode_even_when_values_match(self):
-        set_args, set_env_args = self.standard_args()
-        env = {"KEEL_HINDSIGHT_API_TOKEN": TOKEN_SENTINEL}
-        self.run_helper(set_args, set_env_args, env=env)
+        set_args = self.standard_args()
+        self.run_helper(set_args, TOKEN_SENTINEL)
         self.config.chmod(0o644)
 
-        result = self.run_helper(set_args, set_env_args, env=env)
+        result = self.run_helper(set_args, TOKEN_SENTINEL)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "CHANGED\n")
         self.assertEqual(self.config.stat().st_mode & 0o777, 0o600)
 
     def test_check_reports_change_without_creating_dir_or_file(self):
-        set_args, set_env_args = self.standard_args()
+        set_args = self.standard_args()
         result = self.run_helper(
-            set_args, set_env_args, check=True,
-            env={"KEEL_HINDSIGHT_API_TOKEN": TOKEN_SENTINEL},
+            set_args, TOKEN_SENTINEL, check=True,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "CHANGED\n")
@@ -560,21 +555,20 @@ class HindsightConfigTest(unittest.TestCase):
         self.assertFalse(self.config.parent.exists())
 
     def test_check_reports_unchanged_when_already_matching(self):
-        set_args, set_env_args = self.standard_args()
-        env = {"KEEL_HINDSIGHT_API_TOKEN": TOKEN_SENTINEL}
-        self.run_helper(set_args, set_env_args, env=env)
+        set_args = self.standard_args()
+        self.run_helper(set_args, TOKEN_SENTINEL)
 
-        result = self.run_helper(set_args, set_env_args, check=True, env=env)
+        result = self.run_helper(set_args, TOKEN_SENTINEL, check=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "UNCHANGED\n")
 
-    def test_missing_or_empty_env_var_fails_without_writing(self):
-        for env in ({}, {"KEEL_HINDSIGHT_API_TOKEN": ""}):
-            with self.subTest(env=env):
-                result = self.run_helper(set_env_args=("apiToken=KEEL_HINDSIGHT_API_TOKEN",), env=env)
+    def test_empty_stdin_token_fails_without_writing(self):
+        for token in ("", "\n"):
+            with self.subTest(token=token):
+                result = self.run_helper(token=token)
                 self.assertEqual(result.returncode, 1)
                 self.assertEqual(result.stdout, "")
-                self.assertIn("KEEL_HINDSIGHT_API_TOKEN", result.stderr)
+                self.assertIn("stdin for apiToken is empty", result.stderr)
                 self.assertFalse(self.config.exists())
 
     def test_refuses_invalid_existing_config_without_touching_it(self):
@@ -586,8 +580,7 @@ class HindsightConfigTest(unittest.TestCase):
 
                 result = self.run_helper(
                     set_args=('nested.key="v"',),
-                    set_env_args=("apiToken=KEEL_HINDSIGHT_API_TOKEN",),
-                    env={"KEEL_HINDSIGHT_API_TOKEN": TOKEN_SENTINEL},
+                    token=TOKEN_SENTINEL,
                 )
 
                 self.assertEqual(result.returncode, 1)
@@ -606,7 +599,32 @@ class HindsightConfigTest(unittest.TestCase):
     def test_requires_at_least_one_assignment(self):
         result = self.run_helper()
         self.assertEqual(result.returncode, 2)
-        self.assertIn("at least one --set or --set-env", result.stderr)
+        self.assertIn("at least one --set or --set-stdin", result.stderr)
+
+
+@needs_ansible
+class HindsightClientSecretArgvTest(unittest.TestCase):
+    """Ansible renders environment: into the SSH command line, which any
+    local user can read with ps (D-116)."""
+
+    def test_api_token_stays_out_of_ssh_command_lines(self):
+        tasks = [find_task(load_role_yaml("hindsight_client", "tasks/main.yaml"),
+                           "Merge Keel's keys into ~/.hindsight/coding-agent.json")]
+        variables = {
+            **load_role_yaml("hindsight_client", "defaults/main.yaml"),
+            **load_role_yaml("hindsight_client", "vars/main.yaml"),
+            "keel_exec_user": "keel",
+            "keel_hindsight_primary_ipv4": "100.64.0.1",
+            "keel_hindsight_api_url": "http://100.64.0.1:8888",
+            "keel_hindsight_api_token": TOKEN_SENTINEL,
+            "keel_hindsight_api_token_present": True,
+            "keel_hindsight_config_helper_copy": {"changed": False},
+        }
+        for check in (False, True):
+            with self.subTest(check=check):
+                lines = ssh_exec_lines(tasks, variables, check_mode=check)
+                self.assertTrue(lines, "no SSH command was logged")
+                self.assertFalse([line for line in lines if TOKEN_SENTINEL in line])
 
 
 @needs_ansible

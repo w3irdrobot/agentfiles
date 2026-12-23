@@ -5,15 +5,16 @@
         --set serverMode='"self-hosted"' \
         --set apiUrl='"http://100.64.0.1:8888"' \
         --set autoUpdate=false \
-        --set-env apiToken=KEEL_HINDSIGHT_API_TOKEN
+        --set-stdin apiToken <token-file
 
-Each --set takes a dotted key path and a JSON value. Each --set-env takes a
-dotted key path and the name of an environment variable holding a string value,
-so secrets stay off the command line. The file also holds operator-managed
-keys such as optInOnly, banks, and harnesses, so it is merged in place rather
-than templated. A changed file is replaced atomically with mode 0600 (creating
-its parent directory with mode 0700 if needed). Prints CHANGED or UNCHANGED,
-and never prints a value from the file, the command line, or the environment.
+Each --set takes a dotted key path and a JSON value. --set-stdin takes one
+dotted key path and sets it to the string read from stdin, so a secret stays
+out of the command line and the environment. The file also holds
+operator-managed keys such as optInOnly, banks, and harnesses, so it is
+merged in place rather than templated. A changed file is replaced atomically
+with mode 0600 (creating its parent directory with mode 0700 if needed).
+Prints CHANGED or UNCHANGED, and never prints a value from the file, the
+command line, or stdin.
 """
 
 import argparse
@@ -44,25 +45,20 @@ def parse_assignment(text):
     return path, value
 
 
-def parse_env_assignment(text):
-    """A --set-env argument as (key path, env var name)."""
-    key, separator, env_var = text.partition("=")
-    path = key.split(".")
-    if not separator or not all(path) or not env_var:
-        raise argparse.ArgumentTypeError("expected key.path=<ENV_VAR>")
-    return path, env_var
+def parse_key_path(text):
+    """A --set-stdin argument as a key path."""
+    path = text.split(".")
+    if not all(path):
+        raise argparse.ArgumentTypeError("expected key.path")
+    return path
 
 
-def resolve_env_assignments(env_assignments):
-    """Read string values from the process environment without echoing them."""
-    resolved = []
-    for path, env_var in env_assignments:
-        value = os.environ.get(env_var)
-        if not value:
-            dotted = ".".join(path)
-            raise ConfigError(f"environment variable {env_var} for {dotted} is unset or empty")
-        resolved.append((path, value))
-    return resolved
+def read_stdin_assignment(path):
+    """The --set-stdin key path with the string from stdin, never echoed."""
+    value = sys.stdin.read().removesuffix("\n")
+    if not value:
+        raise ConfigError(f"stdin for {'.'.join(path)} is empty")
+    return path, value
 
 
 def read_config(config_path):
@@ -135,18 +131,20 @@ def main():
     parser.add_argument("config", type=Path)
     parser.add_argument("--set", dest="assignments", type=parse_assignment,
                         action="append", default=[], metavar="KEY.PATH=JSON")
-    parser.add_argument("--set-env", dest="env_assignments", type=parse_env_assignment,
-                        action="append", default=[], metavar="KEY.PATH=ENV_VAR")
+    parser.add_argument("--set-stdin", dest="stdin_path", type=parse_key_path,
+                        metavar="KEY.PATH")
     parser.add_argument("--check", action="store_true",
                         help="report whether a run would change the file, without writing it")
     args = parser.parse_args()
 
-    if not args.assignments and not args.env_assignments:
-        parser.error("at least one --set or --set-env argument is required")
+    if not args.assignments and not args.stdin_path:
+        parser.error("at least one --set or --set-stdin argument is required")
 
     try:
         config = read_config(args.config)
-        all_assignments = list(args.assignments) + resolve_env_assignments(args.env_assignments)
+        all_assignments = list(args.assignments)
+        if args.stdin_path:
+            all_assignments.append(read_stdin_assignment(args.stdin_path))
         changes = [set_key(config, path, value) for path, value in all_assignments]
     except ConfigError as error:
         print(f"keel-hindsight-config: {error}", file=sys.stderr)

@@ -307,7 +307,7 @@
             - not (keel_hindsight_wired | default(false) | bool)
           block:
             # Never pass --api-token on the command line; keel-hindsight-config
-            # merges apiToken from the environment below.
+            # merges apiToken from stdin below.
             - name: Install Hindsight hooks for enabled harnesses
               ansible.builtin.command:
                 argv: >-
@@ -336,7 +336,9 @@
                 mode: "0644"
 
         # Runs in --check too, with the helper's own --check, once the helper
-        # and primary token are available.
+        # and primary token are available. The token goes on stdin, inside the
+        # module payload: Ansible renders environment: into the SSH command
+        # line (D-116).
         - name: Merge Keel's keys into ~/.hindsight/coding-agent.json
           ansible.builtin.command:
             argv: >-
@@ -344,10 +346,10 @@
                   '--set', 'serverMode=' ~ ('self-hosted' | to_json),
                   '--set', 'apiUrl=' ~ (keel_hindsight_api_url | to_json),
                   '--set', 'autoUpdate=' ~ (false | to_json),
-                  '--set-env', 'apiToken=KEEL_HINDSIGHT_API_TOKEN']
+                  '--set-stdin', 'apiToken']
                  + (['--check'] if ansible_check_mode else []) }}
-          environment:
-            KEEL_HINDSIGHT_API_TOKEN: "{{ keel_hindsight_api_token }}"
+            stdin: "{{ keel_hindsight_api_token }}"
+            stdin_add_newline: false
           become: true
           become_user: "{{ keel_exec_user }}"
           check_mode: false
