@@ -20,7 +20,7 @@ from tests.test_keel_role_agents import (
 INSTALL_PASEO = ROLES_DIR / "paseo/files/keel-paseo-install"
 PIN_DIR = ROLES_DIR / "paseo/files/paseo"
 LAUNCHER_TEMPLATE = ROLES_DIR / "paseo/templates/paseo-launcher.j2"
-VERSION = "0.22.2"
+VERSION = "0.22.4"
 OTHER_VERSION = "0.21.0"
 LOCKFILE_SHA256 = sha256((PIN_DIR / "package-lock.json").read_bytes())
 MARKER = ".keel-installed"

@@ -254,7 +254,7 @@ checkout.
   `systemctl --user start maple-agent.service` after pairing.
 - **`paseo`:** Builds `keel-node` (Node.js 22 with npm) into
   `~/.local/state/keel/node` and installs the `@getpaseo/cli` version pinned in
-  `roles/paseo/files/paseo/` (currently 0.22.2) into
+  `roles/paseo/files/paseo/` (currently 0.22.4) into
   `~/.local/share/paseo/versions/<version>` (D-104).
   `/usr/local/libexec/keel-paseo-install` runs `npm ci --ignore-scripts` from
   the committed `package-lock.json` in a staging directory, checks
@@ -490,20 +490,21 @@ keel configure --upgrade maple -- --limit personal-1,personal-2
 newer version and a `[note]` when an upgrade is staged and waiting for a
 restart. `--upgrade` accepts only `maple` for now.
 
-Everything else upgrades through its pins: Claude Code and Codex by
-bumping `flake.lock` in agentfiles (the `keel-claude-code` and
-`keel-codex` inputs), Ansible by updating the `nixpkgs-ansible` input in
-`flake.nix` and running `nix flake update nixpkgs-ansible` (then checking fact
+Everything else upgrades through its pins: Claude Code and Codex through
+the shared `nixpkgs` input (`nix flake update nixpkgs`), Ansible by updating
+the `nixpkgs-ansible` input in `flake.nix` and running
+`nix flake update nixpkgs-ansible` (then checking fact
 gathering on the default Fedora release and rebuilding `keel-tools`), Paseo by
 bumping the npm pin (below), agy and Anytype by
-bumping their pinned versions and digests in the role defaults. After a pin
+bumping their pinned versions and digests in the role defaults, and CUA
+Driver by updating the signed release pin in the `gui` role's vars. After a pin
 bump, run `keel configure` for every node, one node, or several with
 `-- --limit`, and the roles rebuild and relink (D-081). A Paseo pin bump
 installs the new version and switches to it with a restart once no agent is
 running. On a busy node it prints
 
 ```
-Paseo 0.22.3 is installed but not switched: 2 agents are running on personal-1. Rerun `keel configure` when no agents are running to switch.
+Paseo 0.22.4 is installed but not switched: 2 agents are running on personal-1. Rerun `keel configure` when no agents are running to switch.
 ```
 
 and the rerun only switches. A `keel-node` bump through `flake.lock` and a
