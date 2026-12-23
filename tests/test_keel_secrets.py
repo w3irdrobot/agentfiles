@@ -815,6 +815,23 @@ class FleetEncryptionTests(OnboardTestCase):
                     self.assertFalse(value in transcript, f"debug leaked the {label}")
 
 
+    def test_other_commands_ignore_a_hindsight_llm_api_key_in_bitwarden(self):
+        self.onboard_for_run()
+        llm_key = "fixture-maple-llm-key"
+        self.set_bws_secrets(
+            secret("tofu_state_passphrase", PASSPHRASE),
+            secret("hindsight_llm_api_key", llm_key),
+        )
+        (self.fleet / "terraform.tfstate").write_text('{"encrypted_data":"fixture"}')
+        self.environment["DEBUG"] = "1"
+
+        result = self.keel("plan")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(llm_key, result.stdout + result.stderr)
+        self.assertEqual(len(self.calls("bws")), 1)
+
+
 class BwsConfigTests(OnboardTestCase):
     def onboard_with_state(self):
         onboard = self.onboard()

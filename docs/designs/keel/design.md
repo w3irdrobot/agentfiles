@@ -133,6 +133,11 @@ QA and the Final Reviewer hold the build to this section
     the AWS Nitro serial, uses `data_device_name` only when the volume ID is
     empty, refuses the root disk and partitioned or non-Btrfs devices, and
     fails rather than guessing when a set volume ID doesn't match.
+  - Leaking Hindsight's secrets (`hindsight_llm_api_key`, the primary's
+    Postgres password and fleet API token) into Git, `inventory.json`, a
+    command line, Ansible output, or debug traces, and exposing Hindsight or
+    Postgres beyond the tailnet (D-114, D-116). See
+    [Fleet Hindsight](#fleet-hindsight-keel-primary-hindsight).
   - Closing port 22 before Tailscale works. `keel configure` verifies root SSH
     over the Tailscale IP, then leaves closure to a reviewed
     `keel plan && keel apply`.
@@ -145,7 +150,8 @@ QA and the Final Reviewer hold the build to this section
   step 6 adds Proxmox, adopting existing machines, and removing the
   nine old prose node skills, `node-contract.md`, and `SETUP.md` (D-059); in-place plaintext state
   migration (D-032 in Anytype); and MCP servers
-  ([D-014](decisions.md#d-014--mcp-servers-are-out-of-scope)). `keel configure`
+  ([D-014](decisions.md#d-014--mcp-servers-are-out-of-scope)) other than
+  Hindsight's (D-114). `keel configure`
   does not run `tofu plan` or `apply`, manage Tailscale auth keys, ACLs, exit
   nodes, or Tailscale SSH, mutate OpenTofu state, or perform interactive
   provider/GitHub logins (D-056).
@@ -231,6 +237,9 @@ Steps 2 and 3 shared a post-merge trial under D-034.
    for EC2 nodes, backed by their IAM instance profiles over IMDSv2. New AWS
    fleets include the bucket by default. `keel configure` sets up the remote,
    and `keel verify` checks live S3 access (D-104–D-110 in Anytype).
+   **`keel-primary-hindsight` (pending its post-merge live trial):** `primary`
+   and `worker` node roles and opt-in fleet Hindsight memory on the primary
+   (D-113–D-118 in Anytype).
 6. **Proxmox, adopt, and cleanup:** Add the Proxmox module and adopt flow, then
    delete the nine old prose node skills, node contract, and `SETUP.md` (D-059).
 
@@ -470,6 +479,44 @@ the core coding node using defaults and per-node overrides from optional
   serialize overlapping timer runs (`capstan-sync` itself does not take that
   lock, so manual `capstan-sync --pull --all-hosts` runs are not coordinated by
   it).
+
+### Fleet Hindsight (`keel-primary-hindsight`)
+
+`keel.yaml` gives every node a role: exactly one `primary` (an explicit
+`role: primary`, else the sole node or `<fleet>-1`) and the rest `worker`
+(D-113). Fleet-wide services live on the primary, starting with Hindsight,
+which is off until `hindsight: true` (D-114):
+
+- **Secrets (D-116):** `hindsight_llm_api_key` is the only new Bitwarden
+  secret. `keel configure` reads it from the same single `bws secret list` as
+  the state passphrase, only when it configures a Hindsight primary for real,
+  and passes it only in `ansible-playbook`'s environment as
+  `KEEL_HINDSIGHT_LLM_API_KEY`. The primary generates its Postgres password
+  and fleet API token once (`0600` under `~/.local/state/keel/hindsight/`).
+- **Server (D-115):** `hindsight_server` runs on the primary as rootless
+  Podman Quadlets: seven files for two networks, two volumes, and three
+  containers. `keel-hindsight.network` is `Internal=true` and is the only
+  network Postgres joins; the `keel-hindsight-egress.network` bridge carries
+  Maple Proxy and the API out. Postgres's health check uses `pg_isready -h
+  127.0.0.1`. The API publishes only `<primary Tailscale IPv4>:8888`, has
+  `StopTimeout=60` inside `TimeoutStopSec=75`, and requires the API token.
+  Images are pinned by tag and digest in the role's `vars/main.yaml`.
+- **Client (D-117):** `hindsight_client` installs the pinned
+  `@vectorize-io/hindsight-coding-agents` the `keel-paseo-npm` way, links
+  `keel-node` to `~/.local/bin/node`, wires the enabled harnesses, and merges
+  Keel's keys into `~/.hindsight/coding-agent.json`.
+- **One Ansible run:** `site.yaml`'s first play runs `hindsight_server`
+  after the core roles; a second play runs `hindsight_client`, which reads the
+  primary's Tailscale IPv4 and API token with `delegate_to` in Ansible memory.
+  Both plays target `keel_targets`; for `keel configure <worker>`, Keel adds
+  the primary to the inventory outside that group so the lookup still works.
+  Fresh nodes finish Hindsight in the post-join pass alongside Paseo.
+- **Verify:** `keel verify` checks the primary's services, state-file modes,
+  and `/health`, and every Hindsight node's `node:sqlite`, pinned client,
+  `coding-agent.json`, harness wiring, and an authenticated
+  `GET /v1/default/banks`, reading the token only inside Python on the node.
+
+Linux only, with a post-merge live trial instead of a mid-plan gate (D-118).
 
 ### Later features (steps 5b–6)
 

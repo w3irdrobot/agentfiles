@@ -75,6 +75,7 @@ scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
 call = {"command": Path(sys.argv[0]).name, "args": sys.argv[1:],
         "has_encryption": "TF_ENCRYPTION" in os.environ,
         "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ,
+        "hindsight_llm_api_key": os.environ.get("KEEL_HINDSIGHT_LLM_API_KEY"),
         "ansible_config": os.environ.get("ANSIBLE_CONFIG")}
 with open(scratch / "calls.jsonl", "a") as log:
     log.write(json.dumps(call) + "\\n")
@@ -90,7 +91,8 @@ def python_wrapper(real_python):
         scratch = Path(os.environ["KEEL_TEST_SCRATCH"])
         call = {{"command": "python3", "args": sys.argv[1:],
                 "has_encryption": "TF_ENCRYPTION" in os.environ,
-                "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ}}
+                "has_bws_token": "BWS_ACCESS_TOKEN" in os.environ,
+                "hindsight_llm_api_key": os.environ.get("KEEL_HINDSIGHT_LLM_API_KEY")}}
         with open(scratch / "calls.jsonl", "a") as log:
             log.write(json.dumps(call) + "\\n")
         os.execv({str(real_python)!r}, [{str(real_python)!r}, *sys.argv[1:]])
@@ -131,8 +133,10 @@ STUBS = {
         if sys.argv[1:] == ["--version"]:
             print("bws-0.0-stub")
         else:
+            extra = scratch / "bws-extra-secrets.json"
             print(json.dumps([{"key": "tofu_state_passphrase",
-                               "value": "fixture state passphrase"}]))
+                               "value": "fixture state passphrase"}]
+                             + (json.loads(extra.read_text()) if extra.exists() else [])))
         """),
     "ansible-playbook": RECORD_CALL + textwrap.dedent("""\
         import shutil
@@ -422,6 +426,10 @@ class InventoryTests(ConfigureTestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(set(self.inventory()["all"]["hosts"]), {"personal-2"})
+        self.assertEqual(
+            self.inventory()["all"]["children"],
+            {"keel_targets": {"hosts": {"personal-2": {}}}},
+        )
         self.assertEqual(self.host("personal-2")["ansible_host"], "100.64.0.11")
 
     def test_keel_yaml_defaults_and_node_overrides_reach_the_inventory(self):
@@ -713,9 +721,33 @@ class InventoryTests(ConfigureTestCase):
             for line in result.stdout.splitlines()
             if line.startswith("      ")
         ]
-        self.assertEqual(sorted(listed_hosts), ["personal-1", "personal-2"])
+        # Each of the two plays lists the targets.
+        self.assertEqual(
+            sorted(listed_hosts),
+            ["personal-1", "personal-1", "personal-2", "personal-2"],
+        )
         self.assertNotIn("Unable to parse", result.stderr)
         self.assertEqual(self.calls("ssh"), [])
+
+    @unittest.skipUnless(
+        REAL_ANSIBLE_PLAYBOOK,
+        "ansible-playbook not available via KEEL_TOOLS or PATH",
+    )
+    def test_real_ansible_playbook_targets_only_the_worker_beside_its_primary(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  hindsight: true\n")
+        playbook_bin = self.tools / "bin/ansible-playbook"
+        playbook_bin.unlink()
+        playbook_bin.symlink_to(REAL_ANSIBLE_PLAYBOOK)
+
+        result = self.keel("configure", "personal-2", "--", "--list-hosts")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        listed_hosts = [
+            line.strip()
+            for line in result.stdout.splitlines()
+            if line.startswith("      ")
+        ]
+        self.assertEqual(listed_hosts, ["personal-2", "personal-2"])
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
@@ -1041,6 +1073,168 @@ class TailscaleJoinTests(ConfigureTestCase):
         self.assertFalse(inventory.exists())
         self.assertFalse(inventory.parent.exists())
         self.assertNotIn("keel plan && keel apply", output)
+
+
+@unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")
+class HindsightTests(ConfigureTestCase):
+    LLM_KEY = "fixture-maple-llm-key"
+
+    def setUp(self):
+        super().setUp()
+        self.write_local_tailscale([
+            self.peer("personal-1", ["100.64.0.10"]),
+            self.peer("personal-2", ["100.64.0.11"]),
+        ])
+        self.write_remote_states({
+            "100.64.0.10": "Running",
+            "100.64.0.11": "Running",
+        })
+        (self.scratch / "keel.yaml").write_text("defaults:\n  hindsight: true\n")
+        self.join_env = {
+            "KEEL_TAILSCALE_JOIN_TIMEOUT": "0",
+            "KEEL_TAILSCALE_JOIN_INTERVAL": "0",
+        }
+
+    def write_llm_keys(self, *values):
+        (self.scratch / "bws-extra-secrets.json").write_text(json.dumps([
+            {"key": "hindsight_llm_api_key", "value": value} for value in values
+        ]))
+
+    def assert_key_only_in_ansible_env(self):
+        ansible = self.ansible_call()
+        self.assertEqual(ansible["hindsight_llm_api_key"], self.LLM_KEY)
+        self.assertNotIn(self.LLM_KEY, json.dumps(ansible["args"]))
+        self.assertNotIn(self.LLM_KEY, (self.scratch / "inventory.json").read_text())
+        for call in self.all_calls():
+            if call["command"] != "ansible-playbook":
+                self.assertIsNone(call["hindsight_llm_api_key"], call)
+                self.assertNotIn(self.LLM_KEY, json.dumps(call["args"]))
+
+    def test_primary_run_passes_the_llm_key_only_to_ansible(self):
+        self.write_llm_keys(self.LLM_KEY)
+
+        result = self.keel("configure")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_key_only_in_ansible_env()
+        # One Bitwarden read, so one YubiKey touch.
+        self.assertEqual(len(self.calls("bws")), 1)
+        self.assertEqual(len(self.calls("age")), 1)
+        self.assertNotIn(self.LLM_KEY, result.stdout + result.stderr)
+
+    def test_debug_trace_does_not_leak_the_llm_key(self):
+        self.write_llm_keys(self.LLM_KEY)
+
+        result = self.keel("configure", "personal-1", env={"DEBUG": "1"})
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.LLM_KEY, result.stdout + result.stderr)
+        self.assertEqual(self.ansible_call()["hindsight_llm_api_key"], self.LLM_KEY)
+
+    def test_missing_or_duplicate_llm_key_fails_before_ansible(self):
+        cases = [
+            ((), "bws lists no secret named hindsight_llm_api_key"),
+            ((self.LLM_KEY, "other"), "bws lists 2 secrets named hindsight_llm_api_key"),
+            (("",), "hindsight_llm_api_key is empty in Bitwarden"),
+        ]
+        for values, message in cases:
+            with self.subTest(message=message):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                self.write_llm_keys(*values)
+
+                result = self.keel("configure", "personal-1")
+
+                self.assert_fails(result, message)
+                self.assertEqual(self.calls("ansible-playbook"), [])
+
+    def test_hindsight_off_or_worker_only_runs_need_no_llm_key(self):
+        for keel_yaml, args in (
+            ("defaults: {}\n", ("configure",)),
+            ("defaults:\n  hindsight: true\n", ("configure", "personal-2")),
+        ):
+            with self.subTest(keel_yaml=keel_yaml, args=args):
+                (self.scratch / "calls.jsonl").unlink(missing_ok=True)
+                (self.scratch / "keel.yaml").write_text(keel_yaml)
+
+                result = self.keel(*args)
+
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIsNone(self.ansible_call()["hindsight_llm_api_key"])
+
+    def test_parse_only_primary_run_needs_no_llm_key(self):
+        result = self.keel("configure", "--", "--syntax-check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIsNone(self.ansible_call()["hindsight_llm_api_key"])
+
+    def test_single_worker_run_adds_the_primary_for_lookups_only(self):
+        result = self.keel("configure", "personal-2", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        inventory = self.inventory()["all"]
+        self.assertEqual(set(inventory["hosts"]), {"personal-1", "personal-2"})
+        self.assertEqual(inventory["hosts"]["personal-1"]["ansible_host"], "100.64.0.10")
+        self.assertEqual(inventory["hosts"]["personal-1"]["keel_node_role"], "primary")
+        self.assertEqual(
+            inventory["children"], {"keel_targets": {"hosts": {"personal-2": {}}}}
+        )
+
+    def test_single_worker_run_without_hindsight_leaves_the_primary_out(self):
+        (self.scratch / "keel.yaml").write_text("defaults: {}\n")
+
+        result = self.keel("configure", "personal-2", "--", "--check")
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(set(self.inventory()["all"]["hosts"]), {"personal-2"})
+
+    def test_fresh_fleet_runs_one_combined_post_join_pass_with_the_key(self):
+        self.write_llm_keys(self.LLM_KEY)
+        self.write_local_tailscale([])
+        self.write_remote_states({
+            "198.51.100.10": "NeedsLogin",
+            "198.51.100.11": "NeedsLogin",
+        })
+        (self.scratch / "join-updates-tailscale.txt").write_text("")
+        (self.scratch / "join-ips.json").write_text(json.dumps({
+            "personal-1": "100.64.0.10", "personal-2": "100.64.0.11",
+        }))
+
+        returncode, output = self.run_pty("configure", env=self.join_env)
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["--limit", "personal-1,personal-2", "--tags", "paseo,hindsight"],
+        )
+        self.assertEqual(playbooks[1]["hindsight_llm_api_key"], self.LLM_KEY)
+        self.assertNotIn(self.LLM_KEY, output)
+
+    def test_new_primary_reruns_hindsight_on_workers_already_joined(self):
+        (self.scratch / "keel.yaml").write_text(
+            "defaults:\n  hindsight: true\n  paseo: false\n"
+        )
+        self.write_llm_keys(self.LLM_KEY)
+        self.write_local_tailscale([self.peer("personal-2", ["100.64.0.11"])])
+        self.write_remote_states({
+            "198.51.100.10": "NeedsLogin",
+            "100.64.0.11": "Running",
+        })
+        (self.scratch / "join-updates-tailscale.txt").write_text("")
+        (self.scratch / "join-ips.json").write_text(json.dumps({
+            "personal-1": "100.64.0.10",
+        }))
+
+        returncode, output = self.run_pty("configure", env=self.join_env)
+
+        self.assertEqual(returncode, 0, output)
+        playbooks = self.calls("ansible-playbook")
+        self.assertEqual(len(playbooks), 2, playbooks)
+        self.assertEqual(
+            playbooks[1]["args"][3:],
+            ["--limit", "personal-1,personal-2", "--tags", "hindsight"],
+        )
 
 
 @unittest.skipUnless(REAL_JQ, "keel configure needs a real jq")

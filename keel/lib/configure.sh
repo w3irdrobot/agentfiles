@@ -1,11 +1,13 @@
 # shellcheck shell=bash
 # `keel configure`: build a temporary Ansible inventory from OpenTofu's nodes
 # output, run the pinned playbook, join Tailscale interactively and verify
-# root SSH over the tailnet, then run the paseo role on newly joined nodes.
+# root SSH over the tailnet, then run the paseo and hindsight roles on newly
+# joined nodes.
 
 # keel/bin/keel defines TOFU, JQ, ANSIBLE_PLAYBOOK, PYTHON, fleet, node,
 # use_bootstrap, configure_upgrade_maple, die, resolve_fleet_name,
-# load_tf_encryption, resolve_node_address, ssh_key_options,
+# load_fleet_secrets, fleet_secret_value, clear_fleet_secrets,
+# hide_secrets_from_xtrace, resolve_node_address, ssh_key_options,
 # fleet_public_keys, ensure_fleet_config, and agentfiles_root.
 # shellcheck disable=SC2154
 
@@ -20,6 +22,13 @@ configure_agent_keys=""
 configure_kache_bucket=""
 configure_kache_region=""
 configure_root_ssh_options=()
+# The fleet's Hindsight primary, and whether it joins the inventory only so
+# the client play can read its Tailscale IPv4 and API token (D-116).
+configure_primary_node=""
+configure_primary_address=""
+configure_include_primary=false
+# Only ever set in ansible-playbook's environment (D-116).
+configure_hindsight_llm_api_key=""
 configure_join_timeout_seconds=30
 configure_join_interval_seconds=2
 
@@ -243,23 +252,27 @@ configure_resolve_targets() {
 
 configure_build_inventory() {
 	local nodes_json="$1" fleet_name="$2" kache_bucket="$3" kache_region="$4"
-	local common_args host_json hosts_json fleet_hostvars checkout
+	local fleet_hostvars="$5"
+	local common_args host_json hosts_json targets_json checkout
 	local root_keys_json agent_keys_json
+	local -a host_nodes=("${configure_target_nodes[@]}")
+	local -a host_addresses=("${configure_target_addresses[@]}")
 	local -a host_entries=()
 	local index
 
-	if ! fleet_hostvars="$(configure_fleet_hostvars "$nodes_json" "$fleet_name")"; then
-		die "couldn't build the fleet configuration from $fleet/keel.yaml"
+	if [[ "$configure_include_primary" == true ]]; then
+		host_nodes+=("$configure_primary_node")
+		host_addresses+=("$configure_primary_address")
 	fi
 	checkout="$(agentfiles_root)"
 	common_args="$(configure_ansible_ssh_common_args)"
 	root_keys_json="$(configure_keys_json "$configure_root_keys")"
 	agent_keys_json="$(configure_keys_json "$configure_agent_keys")"
-	for ((index = 0; index < ${#configure_target_nodes[@]}; index++)); do
+	for ((index = 0; index < ${#host_nodes[@]}; index++)); do
 		host_json="$(configure_inventory_host \
 			"$nodes_json" \
-			"${configure_target_nodes[$index]}" \
-			"${configure_target_addresses[$index]}" \
+			"${host_nodes[$index]}" \
+			"${host_addresses[$index]}" \
 			"$fleet_name" \
 			"$common_args" \
 			"$fleet_hostvars" \
@@ -272,9 +285,66 @@ configure_build_inventory() {
 	done
 
 	hosts_json="$(printf '%s\n' "${host_entries[@]}" | "$JQ" -s 'add')"
-	# $hosts is a jq variable, bound with --argjson.
+	# The plays run on keel_targets, so a primary added for lookups is never
+	# configured itself.
+	targets_json="$(printf '%s\n' "${configure_target_nodes[@]}" |
+		"$JQ" -Rn '[inputs | {(.): {}}] | add')"
+	# $hosts and $targets are jq variables, bound with --argjson.
 	# shellcheck disable=SC2016
-	"$JQ" -n --argjson hosts "$hosts_json" '{all: {hosts: $hosts}}'
+	"$JQ" -n --argjson hosts "$hosts_json" --argjson targets "$targets_json" \
+		'{all: {hosts: $hosts, children: {keel_targets: {hosts: $targets}}}}'
+}
+
+configure_hostvar_is_true() {
+	local hostvars_json="$1" node_name="$2" key="$3" enabled
+	# $node and $key are jq variables, bound with --arg.
+	# shellcheck disable=SC2016
+	enabled="$("$JQ" -r --arg node "$node_name" --arg key "$key" \
+		'.[$node][$key] == true' <<<"$hostvars_json")"
+	[[ "$enabled" == true ]]
+}
+
+configure_is_target() {
+	local node_name="$1" target
+	for target in "${configure_target_nodes[@]}"; do
+		if [[ "$target" == "$node_name" ]]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
+# Works out whether the Hindsight primary joins the inventory for lookups and
+# whether this run needs hindsight_llm_api_key: only when it configures a
+# Hindsight primary for real. Parse- and list-only runs skip it.
+configure_plan_hindsight() {
+	local nodes_json="$1" hostvars_json="$2"
+	shift 2
+	local target any_hindsight=false
+	configure_include_primary=false
+
+	# $node is a jq variable, bound with --arg.
+	# shellcheck disable=SC2016
+	configure_primary_node="$("$JQ" -r --arg node "${configure_target_nodes[0]}" \
+		'.[$node].keel_primary_node // empty' <<<"$hostvars_json")"
+	for target in "${configure_target_nodes[@]}"; do
+		if configure_hostvar_is_true "$hostvars_json" "$target" keel_enable_hindsight; then
+			any_hindsight=true
+		fi
+	done
+	if [[ "$any_hindsight" != true || -z "$configure_primary_node" ]]; then
+		return
+	fi
+
+	if ! configure_is_target "$configure_primary_node"; then
+		resolve_node_address "$nodes_json" "$configure_primary_node" "$use_bootstrap"
+		configure_primary_address="$resolved_node_address"
+		configure_include_primary=true
+		return
+	fi
+	if ! configure_is_parse_only "$@"; then
+		configure_hindsight_llm_api_key="$(fleet_secret_value hindsight_llm_api_key)"
+	fi
 }
 
 configure_run_playbook() {
@@ -288,18 +358,16 @@ configure_run_playbook() {
 	if [[ "$configure_upgrade_maple" == true ]]; then
 		args+=(-e keel_maple_upgrade=true)
 	fi
-	ANSIBLE_CONFIG="$checkout/keel/ansible/ansible.cfg" \
-		"$ANSIBLE_PLAYBOOK" "${args[@]}" "$@"
-}
-
-configure_node_has_paseo() {
-	local inventory_file="$1" node_name="$2" enabled
-	# $node is a jq variable, bound with --arg.
-	# shellcheck disable=SC2016
-	enabled="$("$JQ" -r --arg node "$node_name" \
-		'.all.hosts[$node].keel_enable_paseo == true' \
-		"$inventory_file")"
-	[[ "$enabled" == true ]]
+	# The LLM key goes only into ansible-playbook's environment, never its
+	# arguments or the inventory; xtrace has been off since the Bitwarden read.
+	if [[ -n "$configure_hindsight_llm_api_key" ]]; then
+		KEEL_HINDSIGHT_LLM_API_KEY="$configure_hindsight_llm_api_key" \
+			ANSIBLE_CONFIG="$checkout/keel/ansible/ansible.cfg" \
+			"$ANSIBLE_PLAYBOOK" "${args[@]}" "$@"
+	else
+		ANSIBLE_CONFIG="$checkout/keel/ansible/ansible.cfg" \
+			"$ANSIBLE_PLAYBOOK" "${args[@]}" "$@"
+	fi
 }
 
 # True when the ansible-playbook arguments ask for a run that changes nothing:
@@ -324,6 +392,19 @@ configure_is_dry_run() {
 				esac
 			done
 			;;
+		esac
+	done
+	return 1
+}
+
+# True when ansible-playbook only parses or lists the playbook, so no role
+# reads a secret. None of these flags has a short form.
+configure_is_parse_only() {
+	local argument
+	for argument in "$@"; do
+		case "$argument" in
+		--) break ;;
+		--syntax-check | --list-hosts | --list-tasks | --list-tags) return 0 ;;
 		esac
 	done
 	return 1
@@ -415,13 +496,68 @@ configure_read_poll_settings() {
 	esac
 }
 
+# The paseo and hindsight roles skip a node without a Tailscale IPv4 (and the
+# Hindsight client skips every node while the primary has none), so once nodes
+# join, one more run covers them without forwarding the caller's --tags or
+# --limit (D-086). When the Hindsight primary just joined, every Hindsight
+# target reruns, since their clients had no server address in the first pass.
+configure_run_post_join_pass() {
+	local inventory_file="$1" hostvars_json="$2" primary_joined="$3"
+	shift 3
+	local target joined paseo hindsight status=0
+	local want_paseo=false want_hindsight=false
+	local -a limit_nodes=() tags=()
+
+	for target in "${configure_target_nodes[@]}"; do
+		joined=false paseo=false hindsight=false
+		# Node names never hold spaces (fleet_config.py validates them).
+		if [[ " $* " == *" $target "* ]]; then
+			joined=true
+		fi
+		if [[ "$joined" == true ]] &&
+			configure_hostvar_is_true "$hostvars_json" "$target" keel_enable_paseo; then
+			paseo=true
+			want_paseo=true
+		fi
+		if [[ "$joined" == true || "$primary_joined" == true ]] &&
+			configure_hostvar_is_true "$hostvars_json" "$target" keel_enable_hindsight; then
+			hindsight=true
+			want_hindsight=true
+		fi
+		if [[ "$paseo" == true || "$hindsight" == true ]]; then
+			limit_nodes+=("$target")
+		fi
+	done
+	if ((${#limit_nodes[@]} == 0)); then
+		return
+	fi
+	if [[ "$want_paseo" == true ]]; then
+		tags+=(paseo)
+	fi
+	if [[ "$want_hindsight" == true ]]; then
+		tags+=(hindsight)
+	fi
+
+	local limit tag_list
+	local IFS=,
+	limit="${limit_nodes[*]}"
+	tag_list="${tags[*]}"
+	configure_run_playbook "$inventory_file" --limit "$limit" --tags "$tag_list" ||
+		status=$?
+	if ((status != 0)); then
+		exit "$status"
+	fi
+}
+
 configure_fleet() {
 	parse_args configure "$@"
 	shift "$parsed_count"
 
-	local fleet_name outputs nodes
+	local fleet_name outputs nodes fleet_hostvars
 	fleet_name="$(resolve_fleet_name "$fleet")"
-	load_tf_encryption "$fleet" "$fleet_name"
+	# One YubiKey touch and one Bitwarden read cover the state passphrase and,
+	# later, hindsight_llm_api_key (D-116).
+	load_fleet_secrets "$fleet" "$fleet_name"
 
 	if ! outputs="$("$TOFU" "-chdir=$fleet" output -json)"; then
 		die "couldn't read the tofu outputs from $fleet"
@@ -447,6 +583,12 @@ configure_fleet() {
 	configure_validate_targets "$nodes"
 	configure_resolve_targets "$nodes"
 
+	if ! fleet_hostvars="$(configure_fleet_hostvars "$nodes" "$fleet_name")"; then
+		die "couldn't build the fleet configuration from $fleet/keel.yaml"
+	fi
+	configure_plan_hindsight "$nodes" "$fleet_hostvars" "$@"
+	clear_fleet_secrets
+
 	# Both key lists are validated before the inventory or the playbook run,
 	# so a bad fleet never reaches a node's authorized_keys.
 	configure_load_login_keys
@@ -467,7 +609,8 @@ configure_fleet() {
 		"$nodes" \
 		"$fleet_name" \
 		"$configure_kache_bucket" \
-		"$configure_kache_region" >"$inventory_file"
+		"$configure_kache_region" \
+		"$fleet_hostvars" >"$inventory_file"
 
 	# Validate these before a full Ansible run, not after it.
 	configure_read_poll_settings
@@ -486,7 +629,8 @@ configure_fleet() {
 	configure_load_root_ssh_options
 
 	local index target mode backend_state verify_address joined remind=false
-	local -a joined_paseo_nodes=()
+	local primary_joined=false
+	local -a joined_nodes=()
 	for ((index = 0; index < ${#configure_target_nodes[@]}; index++)); do
 		target="${configure_target_nodes[$index]}"
 		mode="${configure_target_modes[$index]}"
@@ -519,24 +663,16 @@ configure_fleet() {
 			remind=true
 		fi
 
-		if [[ "$joined" == true ]] && configure_node_has_paseo "$inventory_file" "$target"; then
-			joined_paseo_nodes+=("$target")
+		if [[ "$joined" == true ]]; then
+			joined_nodes+=("$target")
+			if [[ "$target" == "$configure_primary_node" ]]; then
+				primary_joined=true
+			fi
 		fi
 	done
 
-	# The paseo role skipped nodes that had no Tailscale IPv4 during the first
-	# pass; configure Paseo on the nodes that just joined without forwarding
-	# the caller's --tags or --limit (D-086).
-	if ((${#joined_paseo_nodes[@]} > 0)); then
-		local paseo_limit
-		local IFS=,
-		paseo_limit="${joined_paseo_nodes[*]}"
-		configure_run_playbook "$inventory_file" --limit "$paseo_limit" --tags paseo ||
-			playbook_status=$?
-		if ((playbook_status != 0)); then
-			exit "$playbook_status"
-		fi
-	fi
+	configure_run_post_join_pass "$inventory_file" "$fleet_hostvars" \
+		"$primary_joined" "${joined_nodes[@]}"
 
 	if [[ "$remind" == true ]]; then
 		configure_print_close_port_reminder

@@ -22,6 +22,9 @@ verify_kache_bucket=""
 verify_kache_region=""
 # The playwright role's package list, read once per run in verify_fleet.
 verify_playwright_packages=""
+# The pinned hindsight-coding-agents version, read once per run from the
+# hindsight_client role's package.json so verify and configure can't drift.
+verify_hindsight_version=""
 # The Maple feed URL matches roles/maple/defaults/main.yaml. The probe's
 # check is informational, so it is a plain fetch without a signature check.
 verify_maple_feed_url="https://updates.maple.ai/agent/stable/linux/latest.json"
@@ -1439,6 +1442,231 @@ EOF
 	fi
 }
 
+# Hindsight checks for a node with hindsight: true. On the primary they cover
+# the Quadlet services, the private state files, and /health; on every
+# Hindsight node they cover the pinned client, coding-agent.json, harness
+# wiring, and an authenticated request. The API token is read from
+# coding-agent.json inside Python and never printed or put in argv.
+verify_run_hindsight_probe() {
+	local address="$1" exec_user="$2" node_role="$3" primary_ip="$4"
+	local enable_maple_proxy="$5" enable_claude="$6" enable_codex="$7"
+	local enable_agy="$8" pinned_version="$9"
+	local remote_cmd output="" argument
+
+	verify_load_ssh_options "$exec_user"
+	remote_cmd="bash -s --"
+	for argument in "$node_role" "$primary_ip" "$enable_maple_proxy" \
+		"$enable_claude" "$enable_codex" "$enable_agy" "$pinned_version"; do
+		remote_cmd+=" $(verify_shell_quote "$argument")"
+	done
+
+	# $remote_cmd is built client-side with every argument single-quoted.
+	# shellcheck disable=SC2029
+	if ! output="$(
+		ssh "${verify_ssh_options[@]}" "$exec_user@$address" "$remote_cmd" <<'EOF'
+set -u
+
+node_role="$1"
+primary_ip="$2"
+enable_maple_proxy="$3"
+enable_claude="$4"
+enable_codex="$5"
+enable_agy="$6"
+pinned_version="$7"
+port=8888
+
+case ":${PATH:-}:" in
+*":$HOME/.local/bin:"*) ;;
+*)
+	PATH="$HOME/.local/bin${PATH:+:$PATH}"
+	export PATH
+	;;
+esac
+
+emit() {
+	printf '%s\t%s\n' "$1" "$2"
+}
+
+join_by() {
+	local sep="$1" out="$2" item
+	shift 2
+	for item in "$@"; do
+		out+="$sep$item"
+	done
+	printf '%s' "$out"
+}
+
+# `health <url>` or `client <coding-agent.json> <apiUrl>`; prints probe lines.
+read -r -d '' hindsight_py <<'PY'
+import json, os, stat, sys, urllib.error, urllib.request
+
+def emit(kind, detail):
+    print(f"{kind}\t{detail}")
+
+def get(url, token=None):
+    request = urllib.request.Request(url)
+    if token is not None:
+        request.add_header("Authorization", "Bearer " + token)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            return str(response.status)
+    except urllib.error.HTTPError as error:
+        return str(error.code)
+    except (urllib.error.URLError, OSError):
+        return "no response"
+
+if sys.argv[1] == "health":
+    print(get(sys.argv[2] + "/health"))
+    sys.exit()
+
+path, api_url = sys.argv[2], sys.argv[3]
+try:
+    mode = stat.S_IMODE(os.stat(path).st_mode)
+    with open(path) as handle:
+        config = json.load(handle)
+except (OSError, ValueError):
+    emit("FAIL", "hindsight client: ~/.hindsight/coding-agent.json is missing or not JSON; run `keel configure`")
+    sys.exit()
+if not isinstance(config, dict):
+    config = {}
+token = config.get("apiToken")
+problems = []
+if mode != 0o600:
+    problems.append(f"mode is {mode:04o}, not 0600")
+if config.get("serverMode") != "self-hosted":
+    problems.append('serverMode is not "self-hosted"')
+if config.get("apiUrl") != api_url:
+    problems.append(f"apiUrl is not {api_url}")
+if config.get("autoUpdate") is not False:
+    problems.append("autoUpdate is not false")
+if not isinstance(token, str) or not token:
+    problems.append("apiToken is missing")
+if problems:
+    emit("FAIL", "hindsight client: coding-agent.json: " + "; ".join(problems) + "; run `keel configure`")
+    sys.exit()
+emit("OK", f"hindsight client: coding-agent.json -> {api_url}")
+status = get(api_url + "/v1/default/banks", token)
+if status == "200":
+    emit("OK", "hindsight client: authenticated GET /v1/default/banks returned 200")
+else:
+    emit("FAIL", f"hindsight client: authenticated GET /v1/default/banks returned {status}")
+PY
+
+if [[ -z "$primary_ip" && "$node_role" == "primary" ]]; then
+	primary_ip="$(tailscale ip -4 </dev/null 2>/dev/null | head -n 1 || true)"
+fi
+if [[ -z "$primary_ip" ]]; then
+	emit FAIL "hindsight: the primary's Tailscale IPv4 is unavailable"
+	exit 0
+fi
+api_url="http://$primary_ip:$port"
+
+if [[ "$node_role" == "primary" ]]; then
+	server_units=(keel-hindsight-db)
+	if [[ "$enable_maple_proxy" == "true" ]]; then
+		server_units+=(keel-hindsight-maple-proxy)
+	fi
+	server_units+=(keel-hindsight)
+	inactive_units=()
+	for unit in "${server_units[@]}"; do
+		if ! systemctl --user is-active --quiet "$unit.service" 2>/dev/null; then
+			inactive_units+=("$unit.service")
+		fi
+	done
+	if ((${#inactive_units[@]} == 0)); then
+		emit OK "hindsight server: $(join_by ', ' "${server_units[@]}") active"
+	else
+		emit FAIL "hindsight server: not active: $(join_by ', ' "${inactive_units[@]}")"
+	fi
+
+	# Only names and modes are read; the values stay on the node.
+	state_dir="$HOME/.local/state/keel/hindsight"
+	bad_files=()
+	for file in db-password api-token db.env server.env; do
+		if [[ ! -f "$state_dir/$file" || "$(stat -c %a "$state_dir/$file" 2>/dev/null)" != "600" ]]; then
+			bad_files+=("$file")
+		fi
+	done
+	if ((${#bad_files[@]} == 0)); then
+		emit OK "hindsight server: state files are 0600"
+	else
+		emit FAIL "hindsight server: missing or not 0600 in ~/.local/state/keel/hindsight: $(join_by ', ' "${bad_files[@]}")"
+	fi
+
+	health="$(python3 -I -c "$hindsight_py" health "$api_url" </dev/null 2>/dev/null || true)"
+	if [[ "$health" == "200" ]]; then
+		emit OK "hindsight server: $api_url/health returned 200"
+	else
+		emit FAIL "hindsight server: $api_url/health returned ${health:-nothing}"
+	fi
+fi
+
+if [[ -x "$HOME/.local/bin/node" ]] && node -e "require('node:sqlite')" </dev/null >/dev/null 2>&1; then
+	emit OK "hindsight client: node has node:sqlite"
+else
+	emit FAIL "hindsight client: ~/.local/bin/node is missing or lacks node:sqlite; run \`keel configure\`"
+fi
+
+installed_package="$HOME/.local/share/hindsight/versions/$pinned_version/node_modules/@vectorize-io/hindsight-coding-agents/package.json"
+installed_version="$(jq -r '.version // empty' "$installed_package" 2>/dev/null || true)"
+launcher="$HOME/.local/bin/hindsight-coding-agents"
+if [[ "$installed_version" == "$pinned_version" && -x "$launcher" ]] &&
+	grep -qF "/versions/$pinned_version/" "$launcher"; then
+	emit OK "hindsight client: hindsight-coding-agents $pinned_version"
+else
+	emit FAIL "hindsight client: hindsight-coding-agents $pinned_version is not installed and linked; run \`keel configure\`"
+fi
+
+python3 -I -c "$hindsight_py" client "$HOME/.hindsight/coding-agent.json" "$api_url" </dev/null 2>/dev/null ||
+	emit FAIL "hindsight client: couldn't check coding-agent.json"
+
+file_mentions_hindsight() {
+	grep -qs hindsight "$1"
+}
+wired=() unwired=()
+if [[ "$enable_claude" == "true" ]]; then
+	if file_mentions_hindsight "$HOME/.claude/settings.json" &&
+		[[ -d "$HOME/.claude/skills/hindsight-coding-agent" ]]; then
+		wired+=(claude-code)
+	else
+		unwired+=(claude-code)
+	fi
+fi
+if [[ "$enable_codex" == "true" ]]; then
+	if file_mentions_hindsight "$HOME/.codex/hooks.json" &&
+		grep -qsx '\[mcp_servers\.hindsight\]' "$HOME/.codex/config.toml"; then
+		wired+=(codex)
+	else
+		unwired+=(codex)
+	fi
+fi
+if [[ "$enable_agy" == "true" ]]; then
+	if file_mentions_hindsight "$HOME/.gemini/config/hooks.json" &&
+		file_mentions_hindsight "$HOME/.gemini/config/mcp_config.json"; then
+		wired+=(antigravity-cli)
+	else
+		unwired+=(antigravity-cli)
+	fi
+fi
+if ((${#unwired[@]} > 0)); then
+	emit FAIL "hindsight client: harnesses not wired: $(join_by ', ' "${unwired[@]}"); run \`keel configure\`"
+elif ((${#wired[@]} > 0)); then
+	emit OK "hindsight client: harnesses wired: $(join_by ', ' "${wired[@]}")"
+fi
+EOF
+	)"; then
+		printf '  [fail] ssh %s@%s failed for the Hindsight checks\n' "$exec_user" "$address"
+		verify_node_failed=true
+		return
+	fi
+
+	verify_parse_probe_output "$output"
+	if [[ "$verify_probe_had_result" != true ]]; then
+		printf '  [fail] Hindsight probe on %s returned no check results\n' "$address"
+		verify_node_failed=true
+	fi
+}
+
 verify_print_checklist() {
 	local target="$1" line
 	if ((verify_checklist_count == 0)); then
@@ -1457,6 +1685,7 @@ verify_one_node() {
 	local git_name git_email
 	local enable_git_signing enable_claude enable_codex enable_agy enable_pull_timer enable_maple
 	local enable_paseo enable_anytype capstan_backends enable_gui enable_playwright
+	local enable_hindsight enable_hindsight_maple_proxy primary_node primary_ip=""
 
 	exec_user="$(verify_node_field "$nodes_json" "$target" exec_user)"
 	node_role="$(verify_hostvar "$hostvars_json" "$target" keel_node_role)"
@@ -1477,6 +1706,9 @@ verify_one_node() {
 	capstan_backends="$(verify_hostvar "$hostvars_json" "$target" keel_capstan_backends)"
 	enable_gui="$(verify_hostvar "$hostvars_json" "$target" keel_enable_gui)"
 	enable_playwright="$(verify_hostvar "$hostvars_json" "$target" keel_enable_playwright)"
+	enable_hindsight="$(verify_hostvar "$hostvars_json" "$target" keel_enable_hindsight)"
+	enable_hindsight_maple_proxy="$(verify_hostvar "$hostvars_json" "$target" keel_enable_hindsight_maple_proxy)"
+	primary_node="$(verify_hostvar "$hostvars_json" "$target" keel_primary_node)"
 
 	verify_node_failed=false
 	verify_checklist_lines=()
@@ -1494,6 +1726,16 @@ verify_one_node() {
 		"$enable_playwright" "$verify_playwright_packages" \
 		"$enable_kache_remote" "$kache_remote_prefix" \
 		"$verify_kache_bucket" "$verify_kache_region"
+	if [[ "$enable_hindsight" == "true" ]]; then
+		# The primary reads its own Tailscale IPv4; other nodes compare
+		# against the address this workstation sees for the primary.
+		if [[ "$node_role" != "primary" ]]; then
+			primary_ip="$(tailscale_peer_ip "$primary_node" || true)"
+		fi
+		verify_run_hindsight_probe "$address" "$exec_user" "$node_role" \
+			"$primary_ip" "$enable_hindsight_maple_proxy" "$enable_claude" \
+			"$enable_codex" "$enable_agy" "$verify_hindsight_version"
+	fi
 	verify_print_checklist "$target"
 }
 
@@ -1523,6 +1765,11 @@ verify_fleet() {
 	fi
 	if ! verify_playwright_packages="$(verify_playwright_package_list)"; then
 		die "couldn't read the playwright package list from the playwright role"
+	fi
+	if ! verify_hindsight_version="$("$JQ" -er \
+		'.dependencies["@vectorize-io/hindsight-coding-agents"] | strings' \
+		"$(agentfiles_root)/keel/ansible/roles/hindsight_client/files/hindsight/package.json")"; then
+		die "couldn't read the pinned Hindsight version from the hindsight_client role"
 	fi
 	verify_select_targets "$nodes"
 	verify_validate_targets "$nodes"

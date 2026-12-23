@@ -31,7 +31,21 @@
         "keel_enable_codex": true,
         "keel_enable_agy": true,
         "keel_enable_capstan": true,
-        "keel_enable_agentfiles_pull_timer": true
+        "keel_enable_agentfiles_pull_timer": true,
+        "keel_node_role": "primary",
+        "keel_primary_node": "personal-1",
+        "keel_enable_hindsight": true,
+        "keel_enable_hindsight_maple_proxy": true,
+        "keel_hindsight_llm_provider": "openai",
+        "keel_hindsight_llm_model": "deepseek-v4-1-flash-1214",
+        "keel_hindsight_llm_base_url": ""
+      }
+    },
+    "children": {
+      "keel_targets": {
+        "hosts": {
+          "personal-1": {}
+        }
       }
     }
   }

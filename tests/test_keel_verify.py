@@ -9,6 +9,7 @@ node binaries (plus real git), so the real user-side checks run end to end.
 """
 
 import base64
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 import re
@@ -21,6 +22,7 @@ import sys
 import time
 import tempfile
 import textwrap
+import threading
 import unittest
 import zlib
 
@@ -2139,6 +2141,223 @@ class VerifyTestCase(unittest.TestCase):
             "[fail] playwright: missing nss, gtk4; run `keel configure`",
             result.stdout,
         )
+
+    HINDSIGHT_TOKEN = "fixture-hindsight-api-token"
+    HINDSIGHT_URL = "http://100.64.0.10:8888"
+
+    def hindsight_version(self):
+        package = ROOT / "keel/ansible/roles/hindsight_client/files/hindsight/package.json"
+        return json.loads(package.read_text())["dependencies"][
+            "@vectorize-io/hindsight-coding-agents"]
+
+    def start_hindsight_server(self, health=200, banks=200):
+        """Answer the probe's requests through an HTTP proxy, so the fixed
+        primary URL reaches this test without a hook in verify.sh."""
+        requests = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                requests.append((self.path, self.headers.get("Authorization")))
+                code = health if self.path.endswith("/health") else banks
+                self.send_response(code)
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{}")
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        proxy = f"http://127.0.0.1:{server.server_address[1]}"
+        write_exec(
+            self.node_bin / "python3",
+            textwrap.dedent(f"""\
+                #!{sys.executable}
+                import os, sys
+                os.environ["http_proxy"] = {proxy!r}
+                os.execv({str(sys.executable)!r}, [{str(sys.executable)!r}, *sys.argv[1:]])
+                """),
+        )
+        return requests
+
+    def install_hindsight_node(self):
+        (self.scratch / "keel.yaml").write_text("defaults:\n  hindsight: true\n")
+        home = self.node_home
+        version = self.hindsight_version()
+        write_exec(home / ".local/bin/node", "#!/bin/bash\nexit 0\n")
+        package = home / (
+            f".local/share/hindsight/versions/{version}/node_modules/"
+            "@vectorize-io/hindsight-coding-agents/package.json")
+        package.parent.mkdir(parents=True)
+        package.write_text(json.dumps({"version": version}))
+        write_exec(
+            home / ".local/bin/hindsight-coding-agents",
+            f"#!/bin/sh\nexec node {home}/.local/share/hindsight/versions/{version}/x.js\n",
+        )
+        self.write_coding_agent_config({
+            "serverMode": "self-hosted",
+            "apiUrl": self.HINDSIGHT_URL,
+            "apiToken": self.HINDSIGHT_TOKEN,
+            "autoUpdate": False,
+            "optInOnly": True,
+        })
+        for relative, text in (
+            (".claude/settings.json", '{"hooks": "node ~/.hindsight/hook.js"}'),
+            (".codex/hooks.json", '{"hooks": "hindsight"}'),
+            (".codex/config.toml", '[mcp_servers.hindsight]\ncommand = "node"\n'),
+            (".gemini/config/hooks.json", '{"hooks": "hindsight"}'),
+            (".gemini/config/mcp_config.json", '{"mcpServers": {"hindsight": {}}}'),
+        ):
+            (home / relative).parent.mkdir(parents=True, exist_ok=True)
+            (home / relative).write_text(text)
+        (home / ".claude/skills/hindsight-coding-agent").mkdir(parents=True)
+        state = home / ".local/state/keel/hindsight"
+        state.mkdir(parents=True)
+        for name in ("db-password", "api-token", "db.env", "server.env"):
+            (state / name).write_text("secret\n")
+            (state / name).chmod(0o600)
+
+    def write_coding_agent_config(self, config, mode=0o600):
+        path = self.node_home / ".hindsight/coding-agent.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(config))
+        path.chmod(mode)
+
+    def assert_token_never_leaves_the_node(self, result):
+        self.assertNotIn(self.HINDSIGHT_TOKEN, result.stdout + result.stderr)
+        for call in self.calls("ssh"):
+            self.assertNotIn(self.HINDSIGHT_TOKEN, json.dumps(call["args"]))
+
+    def test_hindsight_is_skipped_by_default(self):
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("hindsight", result.stdout)
+
+    def test_hindsight_primary_checks_server_and_client(self):
+        self.install_hindsight_node()
+        requests = self.start_hindsight_server()
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        for line in (
+            "[ok] hindsight server: keel-hindsight-db, keel-hindsight-maple-proxy, keel-hindsight active",
+            "[ok] hindsight server: state files are 0600",
+            f"[ok] hindsight server: {self.HINDSIGHT_URL}/health returned 200",
+            "[ok] hindsight client: node has node:sqlite",
+            f"[ok] hindsight client: hindsight-coding-agents {self.hindsight_version()}",
+            f"[ok] hindsight client: coding-agent.json -> {self.HINDSIGHT_URL}",
+            "[ok] hindsight client: authenticated GET /v1/default/banks returned 200",
+            "[ok] hindsight client: harnesses wired: claude-code, codex, antigravity-cli",
+        ):
+            self.assertIn(line, result.stdout)
+        self.assertEqual(requests, [
+            (f"{self.HINDSIGHT_URL}/health", None),
+            (f"{self.HINDSIGHT_URL}/v1/default/banks", f"Bearer {self.HINDSIGHT_TOKEN}"),
+        ])
+        self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_worker_checks_only_the_client_against_the_primary(self):
+        self.install_hindsight_node()
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            defaults:
+              hindsight: true
+              agy: false
+            """))
+        requests = self.start_hindsight_server()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotIn("hindsight server", result.stdout)
+        self.assertIn("[ok] hindsight client: harnesses wired: claude-code, codex", result.stdout)
+        self.assertEqual(requests, [
+            (f"{self.HINDSIGHT_URL}/v1/default/banks", f"Bearer {self.HINDSIGHT_TOKEN}"),
+        ])
+        self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_server_failures_fail_verify(self):
+        self.install_hindsight_node()
+        self.start_hindsight_server(health=503)
+        write_exec(self.node_bin / "systemctl", textwrap.dedent("""\
+            #!/bin/bash
+            [[ "$*" != *keel-hindsight.service* ]]
+            """))
+        (self.node_home / ".local/state/keel/hindsight/server.env").chmod(0o644)
+        (self.node_home / ".local/state/keel/hindsight/api-token").unlink()
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line in (
+            "[fail] hindsight server: not active: keel-hindsight.service",
+            "[fail] hindsight server: missing or not 0600 in ~/.local/state/keel/hindsight: api-token, server.env",
+            f"[fail] hindsight server: {self.HINDSIGHT_URL}/health returned 503",
+        ):
+            self.assertIn(line, result.stdout)
+
+    def test_hindsight_client_failures_fail_verify(self):
+        self.install_hindsight_node()
+        self.start_hindsight_server(banks=401)
+        (self.node_home / ".codex/config.toml").write_text("")
+        (self.node_home / ".local/bin/node").unlink()
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        for line in (
+            "[fail] hindsight client: ~/.local/bin/node is missing or lacks node:sqlite; run `keel configure`",
+            "[fail] hindsight client: authenticated GET /v1/default/banks returned 401",
+            "[fail] hindsight client: harnesses not wired: codex; run `keel configure`",
+        ):
+            self.assertIn(line, result.stdout)
+        self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_client_config_drift_fails_without_a_request(self):
+        self.install_hindsight_node()
+        requests = self.start_hindsight_server()
+        self.write_coding_agent_config({
+            "serverMode": "cloud",
+            "apiUrl": "http://100.64.0.99:8888",
+            "autoUpdate": True,
+        }, mode=0o644)
+        package = next((self.node_home / ".local/share/hindsight/versions").glob(
+            "*/node_modules/@vectorize-io/hindsight-coding-agents/package.json"))
+        package.write_text(json.dumps({"version": "0.0.1"}))
+
+        result = self.keel("verify", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] hindsight client: coding-agent.json: mode is 0644, not 0600; "
+            'serverMode is not "self-hosted"; apiUrl is not http://100.64.0.10:8888; '
+            "autoUpdate is not false; apiToken is missing; run `keel configure`",
+            result.stdout,
+        )
+        self.assertIn(
+            f"[fail] hindsight client: hindsight-coding-agents {self.hindsight_version()} "
+            "is not installed and linked; run `keel configure`",
+            result.stdout,
+        )
+        self.assertEqual(requests, [])
+
+    def test_hindsight_worker_without_a_primary_peer_fails(self):
+        self.install_hindsight_node()
+        self.write_local_tailscale([
+            {"HostName": "personal-2", "TailscaleIPs": ["100.64.0.11"], "Online": True},
+        ])
+        self.ssh_config["node_homes"] = {"198.51.100.11": str(self.node_home)}
+        self.save_ssh_config()
+
+        result = self.keel("verify", "--bootstrap", "personal-2")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] hindsight: the primary's Tailscale IPv4 is unavailable", result.stdout)
 
 
 if __name__ == "__main__":

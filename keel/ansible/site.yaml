@@ -1,6 +1,9 @@
 ---
+# keel configure lists the requested nodes in keel_targets and may add the
+# Hindsight primary to the inventory only so the client play can read its
+# Tailscale IPv4 and API token with delegate_to (D-116).
 - name: Configure Keel node
-  hosts: all
+  hosts: "{{ 'keel_targets' if 'keel_targets' in groups else 'all' }}"
   become: true
   roles:
     - role: base
@@ -39,3 +42,18 @@
       tags: [playwright]
     - role: agentfiles
       tags: [agentfiles]
+    - role: hindsight_server
+      when:
+        - keel_enable_hindsight | default(false) | bool
+        - keel_node_role | default('worker') == 'primary'
+      tags: [hindsight, hindsight_server]
+
+# A separate play, so every node's Play 1 (the primary's server included)
+# finishes before a client reads the primary's API token.
+- name: Configure Hindsight clients
+  hosts: "{{ 'keel_targets' if 'keel_targets' in groups else 'all' }}"
+  become: true
+  roles:
+    - role: hindsight_client
+      when: keel_enable_hindsight | default(false) | bool
+      tags: [hindsight, hindsight_client]
