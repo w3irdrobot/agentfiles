@@ -94,6 +94,9 @@ resource "aws_volume_attachment" "data" {
 resource "aws_iam_role" "kache" {
   count = local.manage_kache_profile ? 1 : 0
 
+  path                 = var.iam_path
+  permissions_boundary = var.iam_permissions_boundary
+
   assume_role_policy = jsonencode({
     Version = "2012-10-17"
     Statement = [{
@@ -145,6 +148,7 @@ resource "aws_iam_role_policy" "kache" {
 
 resource "aws_iam_instance_profile" "kache" {
   count = local.manage_kache_profile ? 1 : 0
+  path  = var.iam_path
   role  = aws_iam_role.kache[count.index].name
 
   tags = merge(local.node_tags, { Name = "${var.name}-kache" })

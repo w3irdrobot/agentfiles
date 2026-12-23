@@ -94,3 +94,53 @@ run "true_with_a_null_arn_is_rejected" {
     aws_iam_role.kache,
   ]
 }
+
+run "iam_path_and_boundary_default_to_root_and_none" {
+  command = plan
+
+  variables {
+    kache_bucket_arn     = "arn:aws:s3:::test-kache"
+    enable_kache_profile = true
+  }
+
+  assert {
+    condition = alltrue([
+      one(aws_iam_role.kache[*].path) == "/",
+      one(aws_iam_role.kache[*].permissions_boundary) == null,
+      one(aws_iam_instance_profile.kache[*].path) == "/",
+    ])
+    error_message = "Expected the Kache role and profile at the root path with no permissions boundary by default."
+  }
+}
+
+run "iam_path_and_boundary_reach_the_role_and_profile" {
+  command = plan
+
+  variables {
+    kache_bucket_arn         = "arn:aws:s3:::test-kache"
+    enable_kache_profile     = true
+    iam_path                 = "/sandbox/test/"
+    iam_permissions_boundary = "arn:aws:iam::123456789012:policy/guardrails/TestBoundary"
+  }
+
+  assert {
+    condition = alltrue([
+      one(aws_iam_role.kache[*].path) == "/sandbox/test/",
+      one(aws_iam_role.kache[*].permissions_boundary) == "arn:aws:iam::123456789012:policy/guardrails/TestBoundary",
+      one(aws_iam_instance_profile.kache[*].path) == "/sandbox/test/",
+    ])
+    error_message = "Expected iam_path on the role and profile, and the boundary on the role."
+  }
+}
+
+run "rejects_an_iam_path_without_slashes" {
+  command = plan
+
+  variables {
+    iam_path = "sandbox/test"
+  }
+
+  expect_failures = [
+    var.iam_path,
+  ]
+}

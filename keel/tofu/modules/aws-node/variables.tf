@@ -109,3 +109,20 @@ variable "enable_kache_profile" {
   type        = bool
   default     = null
 }
+
+variable "iam_path" {
+  description = "IAM path for the Kache role and instance profile. Restricted AWS accounts often only allow IAM creation under a path such as \"/sandbox/<user>/\"."
+  type        = string
+  default     = "/"
+
+  validation {
+    condition     = startswith(var.iam_path, "/") && endswith(var.iam_path, "/")
+    error_message = "iam_path must start and end with \"/\", such as \"/\" or \"/sandbox/alex/\"."
+  }
+}
+
+variable "iam_permissions_boundary" {
+  description = "ARN of a managed policy to set as the Kache role's permissions boundary, or null for none. Restricted AWS accounts may require one before they allow iam:CreateRole."
+  type        = string
+  default     = null
+}

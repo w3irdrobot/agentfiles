@@ -38,3 +38,9 @@ variable "abort_multipart_days" {
     error_message = "abort_multipart_days must be a positive whole number of days."
   }
 }
+
+variable "require_tls_policy" {
+  description = "Attach a bucket policy that denies any request not made over TLS. Set false only where the account forbids s3:PutBucketPolicy; the bucket stays private either way."
+  type        = bool
+  default     = true
+}

@@ -714,6 +714,33 @@ the plan shows an in-place update for each existing node before running
 `keel apply`, `keel configure`, and `keel verify`.
 See the [AWS guide to attaching an instance profile](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/attach-iam-role.html).
 
+### Restricted AWS accounts
+
+Some accounts only allow IAM roles under a fixed path with a permissions
+boundary, or forbid bucket policies. Pass these on each `aws-node` block and
+on `module "kache_bucket"` as needed:
+
+```hcl
+module "node_1" {
+  # ...
+  iam_path                 = "/sandbox/<you>/"
+  iam_permissions_boundary = "arn:aws:iam::<account>:policy/<boundary>"
+}
+
+module "kache_bucket" {
+  # ...
+  require_tls_policy = false
+}
+```
+
+`iam_path` (default `"/"`) applies to the Kache role and instance profile, and
+`iam_permissions_boundary` (default `null`) to the role. `require_tls_policy`
+(default `true`) controls the bucket policy that refuses non-TLS requests.
+Turn it off only where `s3:PutBucketPolicy` is denied; the bucket stays
+private behind its public access block either way. The bucket name follows
+the fleet name (`<fleet>-kache-…`), so an account that only allows a bucket
+prefix such as `maple-kache-*` needs that fleet name.
+
 ## Fleet files, keys, and state
 
 - **Keys (`keys/root/` and `keys/agent/`):** Each folder holds `<name>.pub`
@@ -738,7 +765,9 @@ See the [AWS guide to attaching an instance profile](https://docs.aws.amazon.com
   policy, and instance profile. It defaults to `null`, which creates them
   when `kache_bucket_arn` is set. New fleet templates set
   `enable_kache_profile = true` and pass the bucket ARN. Setting the flag to
-  `true` requires a non-null ARN.
+  `true` requires a non-null ARN. `iam_path` and `iam_permissions_boundary`
+  place the role and profile where a restricted account allows them (see
+  [Restricted AWS accounts](#restricted-aws-accounts)).
 - **`aws-node` image selection (`fedora_release` and `ami_id`):** `aws-node`
   accepts `fedora_release` (number, default `45`) and matches only stable
   `Fedora-Cloud-Base-AmazonEC2.<arch>-<release>-<date>.<n>` images, failing the
