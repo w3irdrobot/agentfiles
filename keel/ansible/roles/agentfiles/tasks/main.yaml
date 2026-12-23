@@ -104,3 +104,11 @@
 - name: Turn off the hourly agentfiles pull timer
   ansible.builtin.import_tasks: sync_timer_off.yaml
   when: not (keel_enable_agentfiles_pull_timer | bool)
+
+- name: Tag the primary host for Capstan
+  ansible.builtin.import_tasks: capstan_self.yaml
+  when:
+    - keel_node_role | default('worker') == 'primary'
+    - keel_enable_capstan | bool
+    - keel_enable_paseo | default(true) | bool
+  tags: [paseo]

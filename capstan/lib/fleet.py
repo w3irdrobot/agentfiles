@@ -70,7 +70,7 @@ def load_self_tags():
 
 
 def save_self_tags(tags):
-    SELF_TAGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    SELF_TAGS_PATH.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     SELF_TAGS_PATH.write_text(yaml.safe_dump(tags, sort_keys=False))
 
 

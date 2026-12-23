@@ -358,7 +358,12 @@ inventory group, which lists the nodes you asked to configure:
   (`force: false`). When `keel.yaml` sets `capstan_backends`, it also writes
   `~/.config/capstan/backends.yaml` from it (`~/.config/capstan` at `0700`,
   the file at `0644`), leaving any existing file alone when it doesn't
-  (D-080). When `agentfiles_pull_timer: true`, it installs
+  (D-080). On the fleet's `primary` node when both `capstan` and `paseo` are
+  enabled and `paseo.service` is active, it builds Capstan's tools if absent
+  and runs `capstan-host-add --self --yes` once to write
+  `~/.config/capstan/self.yaml` (preserving any existing file; tagged `paseo`
+  so the post-Tailscale-join pass picks it up right after Paseo starts). When
+  `agentfiles_pull_timer: true`, it installs
   the hourly `keel-agentfiles-sync.timer` (D-057). Its wrapper uses a
   non-blocking `flock` on `~/.local/state/keel/agentfiles-sync.lock` to
   serialize overlapping timer runs (`capstan-sync` does not take that lock, so
@@ -432,8 +437,9 @@ for execution-user checks) for every enabled component (D-058):
   needs, opt-in Playwright's browser runtime packages (`rpm -q` over the role's
   list, one line naming anything missing),
   `~/.config/capstan/backends.yaml` listing the same repositories as
-  `capstan_backends` when it's set, and the `agentfiles` checkout, instruction
-  links, `node.md`, and `keel-agentfiles-sync.timer`.
+  `capstan_backends` when it's set, `~/.config/capstan/self.yaml` on the
+  primary host when `capstan` and `paseo` are enabled, and the `agentfiles`
+  checkout, instruction links, `node.md`, and `keel-agentfiles-sync.timer`.
 
 For nodes using the S3 cache, `keel verify` checks `[cache.remote]` and runs
 `kache doctor --json` as the execution user. It requires `Remote` to match

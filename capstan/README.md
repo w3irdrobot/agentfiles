@@ -10,7 +10,8 @@ together.
   relink what this checkout provides, and remove stale skill and command links
   into it; `--pull` fast-forwards the checkout first.
 - `capstan-host-add` — tag a host for Capstan; prompt for its tags and save
-  them once you confirm.
+  them once you confirm. Pass `--self` to tag this node without naming its
+  Paseo label, and `--yes` to accept the proposed tags without prompting.
 
 ## Planning
 

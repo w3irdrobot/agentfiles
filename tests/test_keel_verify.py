@@ -371,7 +371,7 @@ class VerifyTestCase(unittest.TestCase):
             esac
             """))
         (home / "maple-remote-status.json").write_text(json.dumps({
-            "enabled": False, "ready": False, "error": None, "peers": [],
+            "enabled": False, "ready": False, "error": None, "peers": {},
         }))
         # The installed Maple version is 0.0.30, so an equal feed prints no
         # note. Removing the file makes the probe's fetch fail.
@@ -447,7 +447,9 @@ class VerifyTestCase(unittest.TestCase):
             local_bin / "agy",
             "#!/bin/bash\n"
             "export AGY_CLI_DISABLE_AUTO_UPDATE=true\n"
-            "echo '1.5.30'\n",
+            "if [[ \"$1\" == \"--version\" ]]; then echo '1.5.30'; exit 0; fi\n"
+            f"if [[ \"$1\" == \"usage\" ]]; then exit {auth_rc}; fi\n"
+            "exit 1\n",
         )
         write_exec(
             bin_dir / "systemctl",
@@ -517,6 +519,15 @@ class VerifyTestCase(unittest.TestCase):
         node_md = home / ".config/agent-config/node.md"
         node_md.parent.mkdir(parents=True, exist_ok=True)
         node_md.write_text("# This execution node\n")
+
+        self_yaml = home / ".config/capstan/self.yaml"
+        self_yaml.parent.mkdir(parents=True, exist_ok=True)
+        self_yaml.write_text(
+            "os: linux\n"
+            "arch: x86_64\n"
+            "max_heavy: '2'\n"
+            f"checkout_root: {home}/projects\n"
+        )
 
     def keel(self, *args):
         return subprocess.run(
@@ -1107,23 +1118,53 @@ class VerifyTestCase(unittest.TestCase):
 
     def test_maple_requires_enabled_ready_and_a_peer(self):
         cases = (
-            (False, True, 1, "[todo] Maple Agent: remote access not enabled"),
-            (True, False, 1, "[todo] Maple Agent: remote access not ready"),
-            (True, True, 0, "[todo] Maple Agent: no paired peers"),
-            (True, True, 2, "[done] Maple Agent: remote access ready, 2 paired"),
+            (False, True, 1, "object", "[todo] Maple Agent: remote access not enabled"),
+            (True, False, 1, "object", "[todo] Maple Agent: remote access not ready"),
+            (True, True, 0, "object", "[todo] Maple Agent: no paired peers"),
+            (True, True, 1, "object", "[done] Maple Agent: remote access ready, 1 paired"),
+            (True, True, 2, "object", "[done] Maple Agent: remote access ready, 2 paired"),
+            (True, True, 0, "array", "[todo] Maple Agent: no paired peers"),
+            (True, True, 2, "array", "[done] Maple Agent: remote access ready, 2 paired"),
         )
         status = self.node_home / "maple-remote-status.json"
-        for enabled, ready, count, expected in cases:
-            with self.subTest(enabled=enabled, ready=ready, count=count):
+        for enabled, ready, count, shape, expected in cases:
+            with self.subTest(enabled=enabled, ready=ready, count=count, shape=shape):
+                if shape == "object":
+                    peers = {
+                        f"private-peer-id-{i}": {
+                            "name": f"private-peer-name-{i}",
+                            "grant": f"private-peer-grant-{i}",
+                            "controls_this_computer": True,
+                            "can_connect": False,
+                            "pending_confirmation": None,
+                        }
+                        for i in range(count)
+                    }
+                else:
+                    peers = [{"name": "private-peer-name", "id": "private-peer-id"}] * count
                 status.write_text(json.dumps({
+                    "name": "personal-1",
+                    "endpoint": "private-endpoint-id",
                     "enabled": enabled, "ready": ready, "error": "private error detail",
-                    "peers": [{"name": "private peer name", "id": "private peer id"}] * count,
+                    "peers": peers,
                 }))
                 result = self.keel("verify", "personal-1")
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn(expected, result.stdout)
-                self.assertNotIn("private peer", result.stdout + result.stderr)
+                self.assertNotIn("private-peer", result.stdout + result.stderr)
+                self.assertNotIn("private-endpoint", result.stdout + result.stderr)
                 self.assertNotIn("private error", result.stdout + result.stderr)
+
+    def test_maple_unexpected_peers_type_stays_on_the_checklist(self):
+        status = self.node_home / "maple-remote-status.json"
+        for peers in (None, "unexpected", 1):
+            with self.subTest(peers=peers):
+                status.write_text(json.dumps({
+                    "enabled": True, "ready": True, "error": None, "peers": peers,
+                }))
+                result = self.keel("verify", "personal-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("[todo] Maple Agent: paired peer status unavailable", result.stdout)
 
     def test_maple_unavailable_remote_status_stays_on_the_checklist(self):
         status = self.node_home / "maple-remote-status.json"
@@ -1802,6 +1843,69 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[done] GitHub CLI: authenticated", result.stdout)
         self.assertIn("[done] Claude Code: authenticated", result.stdout)
         self.assertIn("[done] Codex: authenticated", result.stdout)
+        self.assertIn("[done] Antigravity: authenticated", result.stdout)
+
+    def test_agy_usage_timeout_falls_back_to_todo(self):
+        write_exec(self.node_bin / "timeout", '#!/bin/bash\nshift\nexec /usr/bin/timeout 0.2 "$@"\n')
+        write_exec(
+            self.node_home / ".local/bin/agy",
+            "#!/bin/bash\n"
+            "export AGY_CLI_DISABLE_AUTO_UPDATE=true\n"
+            "if [[ \"$1\" == \"--version\" ]]; then echo '1.5.30'; exit 0; fi\n"
+            "if [[ \"$1\" == \"usage\" ]]; then exec sleep 60; fi\n"
+            "exit 1\n",
+        )
+
+        start = time.monotonic()
+        result = self.keel("verify", "personal-1")
+        elapsed = time.monotonic() - start
+
+        self.assertLess(elapsed, 10, "verify should bound the agy usage probe")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] agy: 1.5.30 (auto-update disabled)", result.stdout)
+        self.assertIn(
+            "[todo] Antigravity: ssh to node and run `agy` to complete interactive sign-in",
+            result.stdout,
+        )
+
+    def test_capstan_self_yaml_checked_on_primary_only(self):
+        result = self.keel("verify", "personal-1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[ok] capstan self.yaml: os=linux, arch=x86_64, max_heavy=2", result.stdout)
+
+        (self.node_home / ".config/capstan/self.yaml").unlink()
+
+        primary = self.keel("verify", "personal-1")
+        self.assertEqual(primary.returncode, 1, primary.stdout + primary.stderr)
+        self.assertIn(
+            "[fail] capstan self.yaml: ~/.config/capstan/self.yaml missing; run `keel configure`",
+            primary.stdout,
+        )
+
+        worker = self.keel("verify", "personal-2")
+        self.assertEqual(worker.returncode, 0, worker.stdout + worker.stderr)
+        self.assertNotIn("capstan self.yaml", worker.stdout)
+
+    def test_capstan_self_yaml_skipped_when_capstan_or_paseo_disabled(self):
+        (self.node_home / ".config/capstan/self.yaml").unlink()
+        for keel_yaml in ("defaults:\n  capstan: false\n", "defaults:\n  paseo: false\n"):
+            with self.subTest(keel_yaml=keel_yaml):
+                (self.scratch / "keel.yaml").write_text(keel_yaml)
+                result = self.keel("verify", "personal-1")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertNotIn("capstan self.yaml", result.stdout)
+
+    def test_capstan_self_yaml_invalid_tags_fail_verify(self):
+        (self.node_home / ".config/capstan/self.yaml").write_text(
+            "os: windows\nmax_heavy: lots\n"
+        )
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] capstan self.yaml:", result.stdout)
+        self.assertIn("os must be one of linux, macos", result.stdout)
+        self.assertIn("max_heavy must be a whole number", result.stdout)
 
     def test_rejects_extra_args_after_double_dash(self):
         result = self.keel("verify", "--", "--extra")

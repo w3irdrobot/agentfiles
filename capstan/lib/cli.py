@@ -144,12 +144,42 @@ def ask(question, default):
     return answer or default
 
 
+def host_memory_gib():
+    """Total physical RAM in GiB (rounded up so kernel reservation doesn't drop
+    a 16 GiB VM below the 16 GiB tier), or None when unreadable."""
+    try:
+        pages = os.sysconf("SC_PHYS_PAGES")
+        page_size = os.sysconf("SC_PAGE_SIZE")
+    except (AttributeError, OSError, ValueError):
+        return None
+    if pages <= 0 or page_size <= 0:
+        return None
+    gib = 1024 ** 3
+    return (pages * page_size + gib - 1) // gib
+
+
+def estimate_max_heavy(cpus=None, ram_gib=None):
+    """Estimate concurrent heavy build slots (~4 vCPUs and ~8 GiB each, min 1)."""
+    if cpus is None:
+        cpus = os.cpu_count()
+    if ram_gib is None:
+        ram_gib = host_memory_gib()
+    limits = []
+    if cpus is not None and cpus > 0:
+        limits.append(cpus // 4)
+    if ram_gib is not None and ram_gib > 0:
+        limits.append(ram_gib // 8)
+    if not limits:
+        return 2
+    return max(1, min(limits))
+
+
 def guess_self_tags():
     machine = platform.machine()
     return {
         "os": "macos" if sys.platform == "darwin" else "linux",
         "arch": "arm64" if machine in ("arm64", "aarch64") else machine,
-        "max_heavy": "2",
+        "max_heavy": str(estimate_max_heavy()),
         "reserve_for": "",
         "checkout_root": str(Path.home() / "projects"),
     }
@@ -204,29 +234,46 @@ def save_tags(is_self, target, current, tags):
     fleet.paseo("set-meta", "--registration", target["registrationId"], *meta_args)
 
 
+def normalize_tags(raw):
+    return {key: raw[key] for key in fleet.TAG_KEYS if raw.get(key)}
+
+
 def host_add(argv):
     parser = argparse.ArgumentParser(
         prog="capstan-host-add",
         description="Tag a host for Capstan. Connect remote hosts with `paseo host add` first.")
-    parser.add_argument("label", help="host label from `paseo host ls`, or this node's label")
+    target_group = parser.add_mutually_exclusive_group(required=True)
+    target_group.add_argument(
+        "label", nargs="?",
+        help="host label from `paseo host ls`, or this node's label")
+    target_group.add_argument(
+        "--self", dest="is_self", action="store_true",
+        help="tag this node (reads its label from the local Paseo daemon)")
+    parser.add_argument(
+        "--yes", "-y", action="store_true",
+        help="accept the proposed tags and save without prompting")
     args = parser.parse_args(argv)
 
-    found = find_target(fleet.paseo("snapshot"), args.label)
-    if found is None:
-        print(f"capstan-host-add: no connected host labeled {args.label}; "
-              "connect it with `paseo host add` first", file=sys.stderr)
-        return 1
-    is_self, target = found
+    snapshot = fleet.paseo("snapshot")
+    if args.is_self:
+        is_self, target = True, snapshot["self"]
+    else:
+        found = find_target(snapshot, args.label)
+        if found is None:
+            print(f"capstan-host-add: no connected host labeled {args.label}; "
+                  "connect it with `paseo host add` first", file=sys.stderr)
+            return 1
+        is_self, target = found
 
     current = current_tags(is_self, target)
-    tags = edit_tags(current)
+    tags = normalize_tags(current) if args.yes else edit_tags(current)
     problems = hosts.tag_problems(tags)
     if problems:
         print("capstan-host-add: " + "; ".join(problems), file=sys.stderr)
         return 1
 
     print(json.dumps(tags, indent=2))
-    if input("Save these tags? [y/N]: ").strip().lower() != "y":
+    if not args.yes and input("Save these tags? [y/N]: ").strip().lower() != "y":
         print("Nothing saved.")
         return 1
     save_tags(is_self, target, current, tags)
