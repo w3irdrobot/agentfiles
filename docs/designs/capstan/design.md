@@ -137,8 +137,9 @@ a weakness outside that as a note
 When the main path runs through something workers can't reach, the first
 tickets build the thinnest path through it and the rest wait on my live trial
 of those ([D-034](decisions.md#d-034--plans-reach-the-real-thing-before-they-widen)).
-The plan also carries an expected size. Hamster measures the branch against it
-after every merge and asks me when it has doubled
+The plan also carries an expected size, excluding design docs. Hamster measures
+the branch against it after every merge (excluding design docs from the diff)
+and asks me when it has doubled
 ([D-036](decisions.md#d-036--plans-carry-a-size-estimate-and-hamster-watches-it)).
 
 A ticket stays on one node and one worktree from start to finish so the build

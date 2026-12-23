@@ -82,7 +82,7 @@ The ticket plan for [<feature>](../design.md). Each file's frontmatter is
 canonical over this list. Hamster starts every available ticket once the user
 approves the plan.
 
-Expected size: about <N> changed lines for the whole feature, tests included.
+Expected size: about <N> changed lines (tests included, excluding design docs).
 
 1. [001 — <Observable outcome>](001-<slug>.md) — planned.
 2. [002 — <Observable outcome>](002-<slug>.md) — planned; depends on 001.
