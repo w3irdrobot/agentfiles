@@ -92,8 +92,14 @@ STUB_NIX = textwrap.dedent("""\
     set -euo pipefail
     [[ "$2" == *#keel-node ]] || exit 2
     store="$STUB_NIX_STORE/keel-node-1"
-    mkdir -p "$store/bin"
-    cp "$STUB_NODE_BIN/node" "$STUB_NODE_BIN/npm" "$store/bin/"
+    # Hosts in one play build at the same time; like a real store path, the
+    # first finished build wins and the others reuse it.
+    if [[ ! -d "$store" ]]; then
+      staged="$(mktemp -d "$STUB_NIX_STORE/.keel-node.XXXXXX")"
+      mkdir "$staged/bin"
+      cp "$STUB_NODE_BIN/node" "$STUB_NODE_BIN/npm" "$staged/bin/"
+      mv -T "$staged" "$store" 2>/dev/null || rm -rf -- "$staged"
+    fi
     ln -sfn "$store" "$4"
     """)
 
