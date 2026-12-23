@@ -129,6 +129,18 @@ class AwsTofuTests(unittest.TestCase):
             r"iam_instance_profile\s*= one\(aws_iam_instance_profile.kache\[\*\].name\)",
         )
 
+    def test_kache_identity_takes_an_iam_path_and_boundary(self):
+        path = self.block(NODE, "variables.tf", 'variable "iam_path"')
+        self.assertRegex(path, r'(?m)^\s*default\s*= "/"$')
+        boundary = self.block(NODE, "variables.tf", 'variable "iam_permissions_boundary"')
+        self.assertRegex(boundary, r"(?m)^\s*default\s*= null$")
+
+        role = self.block(NODE, "main.tf", 'resource "aws_iam_role" "kache"')
+        self.assertRegex(role, r"(?m)^\s*path\s*= var\.iam_path$")
+        self.assertRegex(role, r"(?m)^\s*permissions_boundary = var\.iam_permissions_boundary$")
+        profile = self.block(NODE, "main.tf", 'resource "aws_iam_instance_profile" "kache"')
+        self.assertRegex(profile, r"(?m)^\s*path\s*= var\.iam_path$")
+
     def test_kache_policy_is_scoped_to_the_bucket(self):
         policy = self.block(NODE, "main.tf", 'resource "aws_iam_role_policy" "kache"')
         self.assertRegex(policy, r"(?m)^\s*Resource\s*= var.kache_bucket_arn$")
@@ -308,6 +320,7 @@ class AwsTofuTests(unittest.TestCase):
 
     def test_kache_bucket_policy_denies_non_tls_requests(self):
         policy = self.block(KACHE_BUCKET, "main.tf", 'resource "aws_s3_bucket_policy" "kache"')
+        self.assertIn("count  = var.require_tls_policy ? 1 : 0", policy)
         self.assertIn("depends_on = [aws_s3_bucket_public_access_block.kache]", policy)
         self.assertIn('Effect    = "Deny"', policy)
         self.assertIn('Action    = "s3:*"', policy)
@@ -317,6 +330,15 @@ class AwsTofuTests(unittest.TestCase):
             "Resource = [\n          aws_s3_bucket.kache.arn,\n          \"${aws_s3_bucket.kache.arn}/*\",\n        ]",
             policy,
         )
+
+    def test_kache_bucket_tls_policy_defaults_on_and_keeps_its_address(self):
+        switch = self.block(KACHE_BUCKET, "variables.tf", 'variable "require_tls_policy"')
+        self.assertRegex(switch, r"(?m)^\s*type\s*= bool$")
+        self.assertRegex(switch, r"(?m)^\s*default\s*= true$")
+
+        moved = self.block(KACHE_BUCKET, "main.tf", "moved")
+        self.assertIn("from = aws_s3_bucket_policy.kache\n", moved)
+        self.assertIn("to   = aws_s3_bucket_policy.kache[0]", moved)
 
     def test_kache_bucket_exports_its_coordinates(self):
         for output, attribute in (

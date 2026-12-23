@@ -52,21 +52,44 @@ run "defaults_create_a_locked_down_cache_bucket" {
   }
 
   assert {
-    condition     = jsondecode(aws_s3_bucket_policy.kache.policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false"
+    condition     = jsondecode(aws_s3_bucket_policy.kache[0].policy).Statement[0].Condition.Bool["aws:SecureTransport"] == "false"
     error_message = "Expected the bucket policy to deny non-TLS requests."
   }
 
   assert {
-    condition     = jsondecode(aws_s3_bucket_policy.kache.policy).Statement[0].Action == "s3:*"
+    condition     = jsondecode(aws_s3_bucket_policy.kache[0].policy).Statement[0].Action == "s3:*"
     error_message = "Expected the deny to cover every s3 action."
   }
 
   assert {
     condition = alltrue([
-      contains(jsondecode(aws_s3_bucket_policy.kache.policy).Statement[0].Resource, aws_s3_bucket.kache.arn),
-      contains(jsondecode(aws_s3_bucket_policy.kache.policy).Statement[0].Resource, "${aws_s3_bucket.kache.arn}/*"),
+      contains(jsondecode(aws_s3_bucket_policy.kache[0].policy).Statement[0].Resource, aws_s3_bucket.kache.arn),
+      contains(jsondecode(aws_s3_bucket_policy.kache[0].policy).Statement[0].Resource, "${aws_s3_bucket.kache.arn}/*"),
     ])
     error_message = "Expected the deny to cover the bucket and every object in it."
+  }
+}
+
+run "require_tls_policy_false_skips_the_bucket_policy" {
+  command = plan
+
+  variables {
+    require_tls_policy = false
+  }
+
+  assert {
+    condition     = length(aws_s3_bucket_policy.kache) == 0
+    error_message = "Expected require_tls_policy = false to skip the bucket policy."
+  }
+
+  assert {
+    condition = alltrue([
+      aws_s3_bucket_public_access_block.kache.block_public_acls,
+      aws_s3_bucket_public_access_block.kache.block_public_policy,
+      aws_s3_bucket_public_access_block.kache.ignore_public_acls,
+      aws_s3_bucket_public_access_block.kache.restrict_public_buckets,
+    ])
+    error_message = "Expected the public access block to stay fully on without the bucket policy."
   }
 }
 

@@ -65,6 +65,7 @@ resource "aws_s3_bucket_lifecycle_configuration" "kache" {
 }
 
 resource "aws_s3_bucket_policy" "kache" {
+  count  = var.require_tls_policy ? 1 : 0
   bucket = aws_s3_bucket.kache.id
 
   # The public access block must exist before a policy can attach.
@@ -89,4 +90,10 @@ resource "aws_s3_bucket_policy" "kache" {
       }
     ]
   })
+}
+
+# The policy gained a count; keep existing fleets' policy in place.
+moved {
+  from = aws_s3_bucket_policy.kache
+  to   = aws_s3_bucket_policy.kache[0]
 }
