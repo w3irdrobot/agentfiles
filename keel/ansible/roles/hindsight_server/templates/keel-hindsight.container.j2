@@ -1,0 +1,29 @@
+[Unit]
+After=keel-hindsight-db.service
+Requires=keel-hindsight-db.service
+{% if keel_enable_hindsight_maple_proxy | bool %}
+After=keel-hindsight-maple-proxy.service
+Requires=keel-hindsight-maple-proxy.service
+{% endif %}
+
+[Container]
+Image={{ keel_hindsight_api_image }}
+ContainerName=keel-hindsight
+# Prefer the routable bridge for the published port.
+Network=keel-hindsight-egress.network
+Network=keel-hindsight.network
+Volume=keel-hindsight-cache.volume:/home/hindsight/.cache
+PublishPort={{ keel_hindsight_tailscale_ipv4 | default('192.0.2.1', true) }}:{{ keel_hindsight_port }}:8888
+PodmanArgs=--shm-size=1g
+Environment=HINDSIGHT_ENABLE_CP=false
+EnvironmentFile=%h/.local/state/keel/hindsight/server.env
+StopTimeout=60
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=900
+TimeoutStopSec=75
+
+[Install]
+WantedBy=default.target

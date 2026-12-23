@@ -1,0 +1,16 @@
+[Container]
+Image={{ keel_hindsight_maple_proxy_image }}
+Network=keel-hindsight-egress.network
+# Give the API a name that resolves only to the private bridge address.
+Network=keel-hindsight.network:alias=keel-hindsight-maple-proxy
+Environment=MAPLE_HOST=0.0.0.0
+Environment=MAPLE_PORT=8080
+Environment=MAPLE_BACKEND_URL=https://enclave.trymaple.ai
+
+[Service]
+Restart=on-failure
+RestartSec=5s
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target
