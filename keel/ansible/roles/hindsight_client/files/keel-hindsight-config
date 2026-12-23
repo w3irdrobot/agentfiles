@@ -1,0 +1,169 @@
+#!/usr/bin/env -S python3 -I
+"""Set the Hindsight client config keys Keel owns and leave every other key alone.
+
+    keel-hindsight-config <coding-agent.json> \
+        --set serverMode='"self-hosted"' \
+        --set apiUrl='"http://100.64.0.1:8888"' \
+        --set autoUpdate=false \
+        --set-env apiToken=KEEL_HINDSIGHT_API_TOKEN
+
+Each --set takes a dotted key path and a JSON value. Each --set-env takes a
+dotted key path and the name of an environment variable holding a string value,
+so secrets stay off the command line. The file also holds operator-managed
+keys such as optInOnly, banks, and harnesses, so it is merged in place rather
+than templated. A changed file is replaced atomically with mode 0600 (creating
+its parent directory with mode 0700 if needed). Prints CHANGED or UNCHANGED,
+and never prints a value from the file, the command line, or the environment.
+"""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import sys
+import tempfile
+
+CONFIG_MODE = 0o600
+DIR_MODE = 0o700
+
+
+class ConfigError(Exception):
+    pass
+
+
+def parse_assignment(text):
+    """A --set argument as (key path, value)."""
+    key, separator, raw_value = text.partition("=")
+    path = key.split(".")
+    if not separator or not all(path):
+        raise argparse.ArgumentTypeError("expected key.path=<json>")
+    try:
+        value = json.loads(raw_value)
+    except json.JSONDecodeError:
+        raise argparse.ArgumentTypeError(f"value for {key} is not valid JSON") from None
+    return path, value
+
+
+def parse_env_assignment(text):
+    """A --set-env argument as (key path, env var name)."""
+    key, separator, env_var = text.partition("=")
+    path = key.split(".")
+    if not separator or not all(path) or not env_var:
+        raise argparse.ArgumentTypeError("expected key.path=<ENV_VAR>")
+    return path, env_var
+
+
+def resolve_env_assignments(env_assignments):
+    """Read string values from the process environment without echoing them."""
+    resolved = []
+    for path, env_var in env_assignments:
+        value = os.environ.get(env_var)
+        if not value:
+            dotted = ".".join(path)
+            raise ConfigError(f"environment variable {env_var} for {dotted} is unset or empty")
+        resolved.append((path, value))
+    return resolved
+
+
+def read_config(config_path):
+    try:
+        text = config_path.read_text()
+    except FileNotFoundError:
+        return {}
+    try:
+        config = json.loads(text)
+    except json.JSONDecodeError:
+        raise ConfigError(f"{config_path} is not valid JSON") from None
+    if not isinstance(config, dict):
+        raise ConfigError(f"{config_path} does not hold a JSON object")
+    return config
+
+
+def set_key(config, path, value):
+    """Set config[path...] to value, creating objects on the way. Returns
+    whether the stored value changed."""
+    parent = config
+    for depth, name in enumerate(path[:-1], start=1):
+        child = parent.setdefault(name, {})
+        if not isinstance(child, dict):
+            dotted = ".".join(path[:depth])
+            raise ConfigError(f"{dotted} is not a JSON object")
+        parent = child
+
+    name = path[-1]
+    missing = object()
+    current = parent.get(name, missing)
+    # Compare sorted JSON encodings so key order doesn't trigger a rewrite,
+    # while type changes (true vs 1, 1 vs 1.0) still count as different.
+    unchanged = (
+        current is not missing
+        and json.dumps(current, sort_keys=True) == json.dumps(value, sort_keys=True)
+    )
+    parent[name] = value
+    return not unchanged
+
+
+def write_config(config_path, config):
+    """Replace config_path in one rename, so hooks never read half a file."""
+    if not config_path.parent.exists():
+        config_path.parent.mkdir(mode=DIR_MODE, parents=True, exist_ok=True)
+        os.chmod(config_path.parent, DIR_MODE)
+
+    text = json.dumps(config, indent=2) + "\n"
+    descriptor, temp_name = tempfile.mkstemp(
+        dir=config_path.parent, prefix=f".{config_path.name}.")
+    try:
+        with os.fdopen(descriptor, "w") as temp:
+            os.fchmod(temp.fileno(), CONFIG_MODE)
+            temp.write(text)
+            temp.flush()
+            os.fsync(temp.fileno())
+        os.rename(temp_name, config_path)
+    except BaseException:
+        os.unlink(temp_name)
+        raise
+
+    directory = os.open(config_path.parent, os.O_RDONLY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def main():
+    parser = argparse.ArgumentParser(prog="keel-hindsight-config")
+    parser.add_argument("config", type=Path)
+    parser.add_argument("--set", dest="assignments", type=parse_assignment,
+                        action="append", default=[], metavar="KEY.PATH=JSON")
+    parser.add_argument("--set-env", dest="env_assignments", type=parse_env_assignment,
+                        action="append", default=[], metavar="KEY.PATH=ENV_VAR")
+    parser.add_argument("--check", action="store_true",
+                        help="report whether a run would change the file, without writing it")
+    args = parser.parse_args()
+
+    if not args.assignments and not args.env_assignments:
+        parser.error("at least one --set or --set-env argument is required")
+
+    try:
+        config = read_config(args.config)
+        all_assignments = list(args.assignments) + resolve_env_assignments(args.env_assignments)
+        changes = [set_key(config, path, value) for path, value in all_assignments]
+    except ConfigError as error:
+        print(f"keel-hindsight-config: {error}", file=sys.stderr)
+        return 1
+
+    mode_changed = (
+        args.config.exists()
+        and (args.config.stat().st_mode & 0o777) != CONFIG_MODE
+    )
+    if not any(changes) and not mode_changed:
+        print("UNCHANGED")
+        return 0
+    if not args.check:
+        write_config(args.config, config)
+    print("CHANGED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

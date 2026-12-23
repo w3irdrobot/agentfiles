@@ -1,0 +1,7 @@
+#!/bin/sh
+# Managed by keel: runs the Hindsight coding-agents version `keel configure`
+# last switched to, under Keel's Node.js.
+set -eu
+export PATH="{{ keel_node_out_link }}/bin${PATH:+:${PATH}}"
+exec "{{ keel_node_out_link }}/bin/node" \
+	"{{ keel_hindsight_versions_dir }}/{{ keel_hindsight_version }}/node_modules/@vectorize-io/hindsight-coding-agents/dist/installer.js" "$@"

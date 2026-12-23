@@ -1,0 +1,9 @@
+---
+# Fallbacks for the toggles fleet_config.py writes from keel.yaml; they match
+# its built-in defaults.
+keel_enable_hindsight: false
+keel_primary_node: ""
+keel_hindsight_port: 8888
+keel_enable_claude: true
+keel_enable_codex: true
+keel_enable_agy: true

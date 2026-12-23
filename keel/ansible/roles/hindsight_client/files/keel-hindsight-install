@@ -1,0 +1,117 @@
+#!/usr/bin/env bash
+# Install one pinned Hindsight coding-agents version with npm for the current user.
+#
+# Runs `npm ci --ignore-scripts` from the committed package.json and
+# package-lock.json in a staging directory beside the versions directory,
+# checks registry signatures, the CLI entrypoint, and node:sqlite support, then
+# renames the result to <versions-dir>/<version> and writes the
+# .keel-installed marker holding the lockfile's SHA-256, last. Prints CHANGED.
+# Any failure exits non-zero with the versions directory untouched.
+set -euo pipefail
+
+if [[ "${DEBUG:-0}" == "1" ]]; then
+	set -x
+fi
+
+readonly MARKER=".keel-installed"
+readonly ENTRYPOINT_REL="node_modules/@vectorize-io/hindsight-coding-agents/dist/installer.js"
+
+# Confirm Node.js ships the built-in node:sqlite module that Hindsight hooks
+# and its MCP server rely on.
+readonly SQLITE_CHECK='
+const { DatabaseSync } = require("node:sqlite");
+if (typeof DatabaseSync !== "function") {
+  process.exit(1);
+}
+'
+
+usage() {
+	echo "usage: keel-hindsight-install --pin-dir <dir> --versions-dir <dir> --node-bin <dir> --version <version> --lockfile-sha256 <hex>" >&2
+	exit 2
+}
+
+die() {
+	echo "keel-hindsight-install: $*" >&2
+	exit 1
+}
+
+# npm's progress and audit notes go to stderr so stdout carries only CHANGED.
+install_packages() {
+	local dir="$1"
+	local entrypoint="${dir}/${ENTRYPOINT_REL}"
+
+	cp -- "${pin_dir}/package.json" "${pin_dir}/package-lock.json" "$dir/"
+	# Keeps any later npm command in this directory from running scripts too.
+	echo "ignore-scripts=true" >"${dir}/.npmrc"
+
+	(cd "$dir" && npm ci --ignore-scripts >&2) || die "npm ci failed"
+	(cd "$dir" && npm audit signatures >&2) || die "npm audit signatures failed"
+	[[ -f "$entrypoint" ]] || die "Hindsight CLI entrypoint missing"
+	node --check "$entrypoint" >&2 || die "Hindsight CLI entrypoint failed syntax check"
+	node -e "$SQLITE_CHECK" >&2 || die "Node.js does not support node:sqlite"
+}
+
+# Same filesystem as versions/, so both renames stay atomic. Any staging left
+# behind is from an interrupted run, since only one configure runs at a time.
+clean_staging() {
+	rm -rf -- "${staging_root:?}"
+	mkdir -p "$staging_root"
+}
+
+# A lockfile refresh without a version bump replaces the same version: the old
+# directory moves aside into staging first and goes after the new one is in.
+move_into_place() {
+	local staged="$1"
+	local version_dir="${versions_dir}/${version}"
+	local replaced="${staging_root}/${version}.replaced"
+
+	if [[ -e "$version_dir" ]]; then
+		mv -- "$version_dir" "$replaced"
+	fi
+	mv -- "$staged" "$version_dir"
+	rm -rf -- "$replaced"
+}
+
+write_marker() {
+	local version_dir="${versions_dir}/${version}"
+	local partial="${version_dir}/${MARKER}.partial"
+
+	printf '%s\n' "$lockfile_sha256" >"$partial"
+	mv -- "$partial" "${version_dir}/${MARKER}"
+}
+
+main() {
+	pin_dir="" versions_dir="" node_bin="" version="" lockfile_sha256=""
+	while [[ $# -gt 0 ]]; do
+		[[ $# -ge 2 ]] || usage
+		case "$1" in
+		--pin-dir) pin_dir="$2" ;;
+		--versions-dir) versions_dir="$2" ;;
+		--node-bin) node_bin="$2" ;;
+		--version) version="$2" ;;
+		--lockfile-sha256) lockfile_sha256="$2" ;;
+		*) usage ;;
+		esac
+		shift 2
+	done
+	if [[ -z "$pin_dir" || -z "$versions_dir" || -z "$node_bin" || -z "$version" || -z "$lockfile_sha256" ]]; then
+		usage
+	fi
+
+	export PATH="${node_bin}:${PATH}"
+	staging_root="$(dirname -- "$versions_dir")/staging"
+
+	clean_staging
+	mkdir -p "$versions_dir"
+	local staged
+	staged="$(mktemp -d "${staging_root}/${version}.XXXXXX")"
+	chmod 0755 "$staged"
+	trap 'rm -rf -- "$staging_root"' EXIT
+
+	install_packages "$staged"
+	move_into_place "$staged"
+	write_marker
+	echo CHANGED
+}
+
+main "$@"

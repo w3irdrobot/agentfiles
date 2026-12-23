@@ -1,0 +1,8 @@
+{
+  "name": "keel-hindsight",
+  "private": true,
+  "description": "The Hindsight coding-agents CLI version Keel installs on nodes.",
+  "dependencies": {
+    "@vectorize-io/hindsight-coding-agents": "0.10.1"
+  }
+}

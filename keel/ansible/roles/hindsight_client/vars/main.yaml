@@ -1,0 +1,31 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+# Installed by the nix role: the helper and the flake it builds from.
+keel_nix_build_link: /usr/local/libexec/keel-nix-build-link
+keel_nix_flake_dir: "{{ keel_exec_home }}/.local/state/keel/flake"
+
+# Built from the synced flake's keel-node output and linked into ~/.local/bin/node.
+keel_node_out_link: "{{ keel_exec_home }}/.local/state/keel/node"
+keel_node_bin_link: "{{ keel_exec_home }}/.local/bin/node"
+
+# The committed pin (package.json and package-lock.json) and where it is
+# copied on the node for keel-hindsight-install. The version lives only in the
+# pin's package.json; the marker records the lockfile's SHA-256.
+keel_hindsight_pin_source: "{{ role_path }}/files/hindsight"
+keel_hindsight_pin_dir: "{{ keel_exec_home }}/.local/state/keel/hindsight-pin"
+keel_hindsight_version: "{{ (lookup('ansible.builtin.file', keel_hindsight_pin_source ~ '/package.json') | from_json).dependencies['@vectorize-io/hindsight-coding-agents'] }}"
+keel_hindsight_lockfile_sha256: "{{ lookup('ansible.builtin.file', keel_hindsight_pin_source ~ '/package-lock.json', rstrip=false) | hash('sha256') }}"
+
+keel_hindsight_install_helper: /usr/local/libexec/keel-hindsight-install
+keel_hindsight_versions_dir: "{{ keel_exec_home }}/.local/share/hindsight/versions"
+keel_hindsight_marker: "{{ keel_hindsight_versions_dir }}/{{ keel_hindsight_version }}/.keel-installed"
+keel_hindsight_launcher: "{{ keel_exec_home }}/.local/bin/hindsight-coding-agents"
+keel_hindsight_config_helper: /usr/local/libexec/keel-hindsight-config
+keel_hindsight_home: "{{ keel_exec_home }}/.hindsight"
+keel_hindsight_config_path: "{{ keel_hindsight_home }}/coding-agent.json"
+keel_hindsight_wired_dir: "{{ keel_hindsight_home }}/coding-agents"
+keel_hindsight_wired_marker: "{{ keel_hindsight_wired_dir }}/.keel-wired"
+keel_hindsight_primary_token_path: >-
+  {{ hostvars[keel_hindsight_lookup_primary | default(keel_primary_node, true)].keel_exec_home
+     | default('/home/' ~ hostvars[keel_hindsight_lookup_primary | default(keel_primary_node, true)].keel_exec_user) }}/.local/state/keel/hindsight/api-token
