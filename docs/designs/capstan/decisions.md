@@ -778,3 +778,42 @@ and preferring Linux left the Mac mini idle while `agent-node` stayed full, and
 **Tradeoff:** Until hooks also run on remote hosts, a hooked repo's `os: any`
 job that lands on another host gets a plain worktree without `agent-node`'s
 local hook setup.
+
+## D-039 — Subscribe to workers; keep only a slow safety heartbeat
+
+Accepted: 2026-12-23, by me.
+
+Amends: [D-014](#d-014--runtime-state-on-the-pm-node-a-heartbeat-only-while-busy)
+
+**Choice:** Right after every `capstan-dispatch`, Hamster calls Paseo's durable
+`subscribe_agent` (local or remote via `serverId`) and checks `targetStatus` to
+catch a worker that finished before the subscription landed. Workers wake
+Hamster directly when they settle, error, or need permission, carrying their
+final message (up to 4,000 chars); Hamster only falls back to
+`get_agent_activity` when truncated or needing fuller context. When all
+matching heavy slots are full and zero of Hamster's own workers are running,
+Hamster temporarily subscribes to the busy heavy agents on matching hosts from
+`capstan-status --json` and unsubscribes once dispatched (falling back to the
+heartbeat only if no busy heavy agent is observable). While busy, Hamster keeps
+one 30-minute Paseo heartbeat solely for time-budget and stall checks, and
+deletes it when idle. Before archiving an active worker, Hamster unsubscribes
+first so Paseo doesn't send a `"was archived"` wakeup.
+
+**Why:** Every 10-minute polling heartbeat ended with `waitingOn === 0`, which
+flipped Hamster to **Ready** in the Paseo UI and fired notifications even when
+nothing had changed, while burning tokens on no-op `capstan-status` turns.
+Paseo 0.22+ `subscribe_agent` only notifies on terminal/blocking events (not
+intermediate progress), keeps Hamster in Paseo's `waiting` bucket instead of
+**Ready**, and suppresses `"Agent finished"` notifications whenever
+`waitingOn > 0` — including across the 30-minute watchdog ticks. Dropping the
+watchdog altogether was rejected because subscriptions don't fire while a
+worker loops past its time budget; clearing attention after turns via a plugin
+or helper was rejected because Paseo broadcasts notifications before post-turn
+hooks run.
+
+**Tradeoff:** Depends on Paseo 0.22+ durable cross-host `subscribe_agent` and
+its `waiting` state bucket. While other workers stay subscribed (`waitingOn >
+0`), mid-pipeline user interrupts need a question card (`needs_input`) to break
+through `waiting` immediately; a plain-text ask stays masked under `waiting`
+until all subscribed workers settle. Slot-wait still falls back to a heartbeat
+if an offline or opaque host hides the busy heavy agents.

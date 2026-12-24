@@ -1,6 +1,6 @@
 ---
 name: capstan-hamster
-description: Coordinate one Capstan feature as Hamster, from an approved ticket plan to a pull request ready for the user. Create the feature branch, dispatch every available ticket through Implementer, Deslop, and Ticket QA on fleet hosts, merge passed tickets, run Linux and macOS QA with in-place Fixers and a cold Final Reviewer, and keep a heartbeat while workers run. Use when started by capstan-handoff or asked to resume Hamster for a feature. Not for designing the feature (use capstan-architect) or for building a ticket yourself. Opening the PR, deploying, and anything needing a secret still need the user.
+description: Coordinate one Capstan feature as Hamster, from an approved ticket plan to a pull request ready for the user. Create the feature branch, dispatch every available ticket through Implementer, Deslop, and Ticket QA on fleet hosts, merge passed tickets, run Linux and macOS QA with in-place Fixers and a cold Final Reviewer, subscribe to workers, and keep a slow safety heartbeat while busy. Use when started by capstan-handoff or asked to resume Hamster for a feature. Not for designing the feature (use capstan-architect) or for building a ticket yourself. Opening the PR, deploying, and anything needing a secret still need the user.
 ---
 
 # Capstan Hamster
@@ -44,7 +44,10 @@ checkout.
 ## What needs the user
 
 Interrupt them only for these, and ask with a question card when your provider
-has one, so it shows in Paseo:
+has one, so it shows in Paseo (while other subscribed workers are still running,
+a question card raises `needs_input` and breaks through Paseo's `waiting` state
+immediately, whereas a plain-text ask stays masked under `waiting` until all
+subscribed workers settle):
 
 - a blocker you can't clear: a plan error, a ticket that can't start, a host
   that stays down, a merge conflict a worker couldn't resolve
@@ -64,10 +67,12 @@ can step in at any time; what they say beats this skill.
 ## Start or resume
 
 1. Read `<state>/hamster.md`, `<state>/feature.yaml`, and
-   `<state>/tickets/*.yaml` if they exist, and
-   run `capstan-status`. Use them to see which agents run, which gates passed,
-   and what merged. If the record says retirement started, skip to Closing
-   out and check the feature branch and any existing PR.
+   `<state>/tickets/*.yaml` if they exist, and run `capstan-status --json` plus
+   `list_agent_subscriptions`. Use them to see which agents run, which gates
+   passed, and what merged. On resume, subscribe to every active worker of this
+   feature that isn't already subscribed, and process any worker already `idle`
+   without a saved report. If the record says retirement started, skip to
+   Closing out and check the feature branch and any existing PR.
 2. Read the design, the decisions, and every ticket while the plan is active
    (for an external backend: `capstan-ticket doc design --feature <feature>`,
    `capstan-ticket doc decisions --feature <feature>`, `capstan-ticket list
@@ -89,9 +94,9 @@ can step in at any time; what they say beats this skill.
    `git push origin HEAD:refs/heads/feat/<feature>`. Workers branch from it and
    read their ticket there, so it must exist before the first dispatch.
 
-Keep `<state>/hamster.md` current: the heartbeat's ID, each ticket's round and
-agents, every interrupt and its answer, and the evidence for the trial record.
-A new Hamster session resumes from it.
+Keep `<state>/hamster.md` current: the heartbeat's ID, any temporary slot-wait
+subscriptions, each ticket's round and agents, every interrupt and its answer,
+and the evidence for the trial record. A new Hamster session resumes from it.
 
 ## Ticket statuses
 
@@ -112,8 +117,9 @@ on a `repo-files` plan; an external backend omits it.
 1. `capstan-dispatch <feature> <id> --role implementer`.
    The first dispatch picks the host and sets up the workspace; every later
    role for the ticket runs in the same one. It prints JSON with the agent ID,
-   host, and server ID. "No free heavy slot" means try again on the next
-   heartbeat, not a blocker.
+   host, and server ID. Subscribe to every dispatched worker immediately with
+   `subscribe_agent` (see "Reading reports"). "No free heavy slot" is not a
+   blocker — see "Waiting and the safety heartbeat" for how to wait on a slot.
    A host's `OS` tag names the OS-specific tooling it has (`macos` for Xcode or
    macOS UI work, `linux` for Linux-only builds); it does not limit the host to
    that OS. Tickets with `os: any` can run on any online host, Linux or macOS,
@@ -141,7 +147,10 @@ on a `repo-files` plan; an external backend omits it.
 5. When QA reports `fail`, that's the next round, up to three. Send the
    findings to the same Implementer with the Paseo MCP `send_agent_prompt`
    tool (its `serverId` is the host's), and push back on findings that can't
-   happen with real inputs rather than passing them on. Both gates name the
+   happen with real inputs rather than passing them on. Durable subscriptions
+   stay active across turns; check `subscribed` in the response and call
+   `subscribe_agent` if it is `false` (for example after a fresh Hamster
+   session resumes). Both gates name the
    exact commit merged, so a new commit needs a Deslop pass too. After a large
    round, dispatch a fresh Deslop. After a small one, a few lines fixing QA's
    findings with no new files or rewritten history, carry the last pass
@@ -156,8 +165,10 @@ On a merge, mark the ticket `done` as under "Ticket statuses", archive its
 Implementer and QA, and look for newly available tickets. Archive each Deslop agent once its pass is recorded.
 Archive with `capstan-paseo archive-agent --agent <id>`, adding
 `--server <server ID>` for another host; the MCP `archive_agent` tool only
-reaches this one. Leave the workspace; `capstan-cleanup` removes it
-after the PR merges.
+reaches this one. Archiving an already-idle worker is silent in Paseo; before
+archiving an active worker (stuck or replaced), call `unsubscribe_agent` first
+so Paseo doesn't send a `"was archived"` wakeup. Leave the workspace;
+`capstan-cleanup` removes it after the PR merges.
 
 After each merge, record the branch's size next to the plan's estimate,
 excluding any design docs (such as the feature's design directory, its
@@ -196,11 +207,22 @@ or `needs-secret` goes to the user unless you can clear it from the plan.
 
 ### Reading reports
 
-Workers have no parent, so their finishes don't reach you on their own. The
-heartbeat shows them: an agent of yours that's idle in `capstan-status` has
-finished. Read its final message with `get_agent_activity` (with `serverId` for
-another host) and save it as `<state>/reports/<id>-<role>-r<round>.md`.
-Follow-up prompts you send with `notifyOnFinish` do notify you.
+Workers have no parent, so their finishes don't reach you on their own. Right
+after every `capstan-dispatch` (Implementer, Deslop, Ticket QA, Cross-OS QA,
+Fixer, and Final Reviewer), call Paseo's `subscribe_agent` with `agentId` and
+`serverId` (omit `serverId` when `server_id` is `null`). Check `targetStatus`
+in the response: if the worker is already `idle`, `error`, or `closed` (it
+finished before the subscription landed), read its report immediately with
+`get_agent_activity` instead of waiting for a notification.
+
+When a subscribed worker settles (`finished`), errors, needs permission, or
+closes while active, Paseo wakes you with its final message in
+`<agent-response>` (up to 4,000 chars). Read the report there and save it as
+`<state>/reports/<id>-<role>-r<round>.md`. Call `get_agent_activity` (with
+`serverId` for another host) when the notification was truncated or you need
+fuller context. Follow-up prompts sent with `send_agent_prompt` keep the
+durable subscription; check `subscribed` in the response and re-subscribe if it
+is `false`.
 
 A report's `Result:` and `Commit:` lines decide the next step; read the rest
 before trusting them. A gate records a commit only after `capstan-gate` checks
@@ -213,18 +235,38 @@ decision in the design), or drop it. Don't hold other tickets for it; keep the
 rest of the pipeline moving while you wait. Send what they chose to fix to
 the same Implementer; then it goes through Deslop and QA again before merging.
 
-## The heartbeat
+## Waiting and the safety heartbeat
 
-While any worker of yours runs or a ticket waits for a free slot, keep exactly
-one Paseo heartbeat:
-`create_heartbeat` with a cron of every ten minutes and a prompt like
-"Capstan heartbeat for <feature>: run capstan-status, read finished workers,
-and move tickets along". Record its ID. Delete it with `delete_heartbeat` only
-when nothing of yours is running or waiting to start, such as while you wait on
-the user or once the PR is open, so an idle Hamster costs nothing.
+`subscribe_agent` is your primary wakeup. While any subscribed worker is
+running, Paseo keeps Hamster in `waiting` instead of `Ready` and suppresses
+`"Agent finished"` notifications — including when the safety heartbeat ticks.
 
-On each tick, look for a worker that has gone idle without a report; nudge it
-once, then treat it as blocked.
+When `capstan-dispatch` reports "No free heavy slot":
+
+- If at least one subscribed worker of yours is already running, you're already
+  in `waiting`; retry dispatching when a worker settles or on a watchdog tick.
+- If zero of your own workers are running, run `capstan-status --json`, find
+  busy heavy agents (`labels.workload == "heavy"`, `status` in
+  `initializing`/`running`) on online hosts matching the ticket's `os`, and
+  call `subscribe_agent` on them as temporary slot-waiters. Record them in
+  `<state>/hamster.md`. When any settles, retry `capstan-dispatch`, and call
+  `unsubscribe_agent` on every slot-waiter as soon as a worker of yours is
+  running (or before stopping to ask the user). Fall back to the safety
+  heartbeat if no busy heavy agent is observable (for example a host is offline
+  or `agentsKnown` is false).
+
+While any worker of yours runs (or during heartbeat fallback for a slot-wait),
+keep exactly one Paseo safety heartbeat:
+`create_heartbeat` with a cron of every 30 minutes (`*/30 * * * *`) and a
+prompt like "Capstan watchdog for <feature>: check worker time budgets and
+stalled agents with capstan-status, and nudge or handle any stuck or missed
+worker". Record its ID. Delete it with `delete_heartbeat` (and unsubscribe any
+leftover slot-waiters) as soon as nothing of yours is running or waiting to
+start, such as while you wait on the user or once the PR is open, so an idle
+Hamster costs nothing.
+
+On each watchdog tick, check time budgets and look for any worker that went
+idle without a report; nudge it once, then treat it as blocked.
 
 ### Time budgets
 
@@ -369,8 +411,9 @@ the user, even if the PR is still waiting for review.
    `<state>/hamster.md`.
 5. After the PR merges, or the user closes it unmerged, run
    `capstan-cleanup <feature> --pr <number>` and bring the user anything it
-   kept. If the user drops the feature before it has a PR, delete the
-   heartbeat and run `capstan-cleanup <feature> --abandon` instead.
+   kept. If the user drops the feature before it has a PR, call
+   `unsubscribe_agent` on any active workers and slot-waiters, delete the
+   heartbeat, and run `capstan-cleanup <feature> --abandon` instead.
 
 On resume, use the saved close-out record and check for an existing PR. If
 it merged or closed, go straight to cleanup using the PR number from the

@@ -227,9 +227,16 @@ node under `~/.local/state/capstan/<repo>/<feature>/`. Remote workers return a
 structured Markdown report in their completion message, and Hamster saves it
 there.
 
-While any worker is active, Hamster keeps one Paseo heartbeat that runs
-`capstan-status`, so a stalled or idle worker gets noticed. It deletes the
-heartbeat when nothing is running.
+Hamster subscribes to every worker it dispatches with Paseo's
+`subscribe_agent` (including across hosts via `serverId`), so Paseo wakes
+Hamster as soon as a worker settles, errors, or needs permission and keeps
+Hamster in Paseo's `waiting` state instead of `Ready` while workers run
+([D-039](decisions.md#d-039--subscribe-to-workers-keep-only-a-slow-safety-heartbeat)).
+When all matching heavy slots are full and zero of Hamster's own workers are
+running, Hamster temporarily subscribes to the busy heavy agents on matching
+hosts until a slot opens. While busy, Hamster keeps one slower Paseo heartbeat
+(every 30 minutes) solely as a time-budget and stall watchdog, and deletes it
+when idle.
 
 ### Models
 
