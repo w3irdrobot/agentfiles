@@ -106,7 +106,10 @@ class ExecutablePreviewTests(unittest.TestCase):
 
     def test_running_executable_is_retained(self):
         path = self.executable()
-        process = subprocess.Popen([str(path), "30"])
+        # Pass argv[0]="sleep" so multicall coreutils (e.g. uutils-coreutils on
+        # newer Ubuntu runners) dispatches to sleep rather than failing on the
+        # hashed filename.
+        process = subprocess.Popen(["sleep", "30"], executable=str(path))
         try:
             proc_entry = Path("/proc") / str(process.pid)
             target = path.resolve()
