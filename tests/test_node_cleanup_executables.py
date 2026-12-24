@@ -47,9 +47,9 @@ class ExecutablePreviewTests(unittest.TestCase):
         process_scan.start()
         self.addCleanup(process_scan.stop)
 
-    def executable(self, name="probe-0123456789abcdef"):
+    def executable(self, name="probe-0123456789abcdef", source="/bin/sleep"):
         path = self.deps/name
-        shutil.copyfile("/bin/sleep", path)
+        shutil.copyfile(source, path)
         path.chmod(0o755)
         old = time.time_ns() - 10 * cleanup.DAY_NS
         os.utime(path, ns=(old, old))
@@ -105,11 +105,15 @@ class ExecutablePreviewTests(unittest.TestCase):
         self.assertEqual(report["kept"][0]["reason"], "running_mapped_or_open")
 
     def test_running_executable_is_retained(self):
-        path = self.executable()
-        # Pass argv[0]="sleep" so multicall coreutils (e.g. uutils-coreutils on
-        # newer Ubuntu runners) dispatches to sleep rather than failing on the
-        # hashed filename.
-        process = subprocess.Popen(["sleep", "30"], executable=str(path))
+        # Copy /bin/sh rather than /bin/sleep: uutils-coreutils (used on newer
+        # Ubuntu runners) inspects /proc/self/exe's basename and rejects the
+        # hashed filename even when argv[0] is "sleep".
+        path = self.executable(source="/bin/sh")
+        process = subprocess.Popen(
+            ["sh", "-c", "read _"],
+            executable=str(path),
+            stdin=subprocess.PIPE,
+        )
         try:
             proc_entry = Path("/proc") / str(process.pid)
             target = path.resolve()
@@ -121,12 +125,15 @@ class ExecutablePreviewTests(unittest.TestCase):
                 except OSError:
                     pass
                 time.sleep(0.01)
+            self.assertIsNone(process.poll(), "copied shell exited before preview")
             (self.proc/str(process.pid)).symlink_to(proc_entry)
             report = self.preview()
             self.assertTrue(report["checks_complete"], report["blocked_reasons"])
             self.assertFalse(report["candidates"])
             self.assertEqual(report["kept"][0]["reason"], "running_mapped_or_open")
         finally:
+            if process.stdin is not None:
+                process.stdin.close()
             process.terminate()
             process.wait(timeout=5)
 
