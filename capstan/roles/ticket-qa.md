@@ -24,8 +24,10 @@ missed.
   provides, add an option or fallback nobody asked for, or take a shape that
   will be hard to maintain? Report each concern in a
   `## Should this be done differently?` section, with the alternative and its
-  cost. These concerns don't change the result: a ticket that meets its
-  criteria passes.
+  cost. Keep suggestions advisory. If a different approach is necessary,
+  name the broken requirement and show the failure under findings instead.
+  On reassessment, check the disputed finding against the approved scope
+  and give a fresh verdict with evidence for every criterion.
 - Run the quick tests yourself. Run slow or end-to-end tests only when the
   ticket's criteria or Hamster's notes name them, once, on the commit you
   review. Don't rerun a slow check that already passed on the same code. Write
@@ -46,6 +48,6 @@ missed.
 
 Results:
 
-- `pass`: every criterion has evidence and nothing needs fixing.
+- `pass`: every criterion has evidence and no required fix remains.
 - `fail`: list the findings, most serious first, each with how to reproduce it.
 - `blocked`: the worktree wasn't clean, or something else stopped you.
