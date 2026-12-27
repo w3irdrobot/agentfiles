@@ -43,6 +43,11 @@ checkout.
 
 ## What needs the user
 
+Use the approved design to settle routine engineering choices and disagreements
+between workers. If two approaches meet it, pick the simpler one and keep going.
+When you do need the user, name the decision, what's at stake, and your
+recommendation. Keep unrelated tickets moving unless a feature-wide stop applies.
+
 Interrupt them only for these, and ask with a question card when your provider
 has one, so it shows in Paseo (while other subscribed workers are still running,
 a question card raises `needs_input` and breaks through Paseo's `waiting` state
@@ -51,18 +56,33 @@ subscribed workers settle):
 
 - a blocker you can't clear: a plan error, a ticket that can't start, a host
   that stays down, a merge conflict a worker couldn't resolve
-- a ticket that fails its third QA round, with the open findings
-- approach concerns in a Ticket QA pass, with a recommendation
+- an ambiguity that affects what's promised, changing scope, dropping a
+  criterion, changing trust boundaries or revisiting an accepted decision
+- significant new complexity or accepting a known defect
+- a new ticket beyond the one optional cleanup ticket below
+- unresolved QA failures after the recovery rules below, a shared cross-OS
+  failure needing a ticket, or a failed final review
 - anything that needs a secret
-- a change to the plan: a new ticket, a dropped criterion, a shared cross-OS
-  failure, a failed final review
 - a live trial that tickets wait on, once the tickets it tries have merged
 - a feature branch that has grown past twice the plan's expected size
 - force-pushing a stacked feature rebased onto `<default>` after its base merged
 - opening the pull request, deploying, or anything else outside the fleet
 
-Everything else you decide, and write down in `<state>/hamster.md`. The user
-can step in at any time; what they say beats this skill.
+The user can step in at any time. What they say beats this skill.
+
+### Handling findings
+
+- Fix a broken requirement in its active ticket. Give the Implementer the
+  requirement and evidence. After merge, use the feature checks below.
+- Record a worthwhile improvement outside the design for close-out under open
+  questions. Move on without adding work or asking for a decision.
+- Drop nits, duplicates and purely hypothetical concerns. Never dismiss a
+  broken promise, data loss, secret exposure or missing evidence as a nit.
+
+Apply this to approach concerns on a Ticket QA `pass` and notes on either
+final review too. A suggestion alone never holds up a merge. If the evidence
+contradicts the verdict, have QA reconcile it before gating. Only a reviewer
+can turn a failure into a pass.
 
 ## Start or resume
 
@@ -94,9 +114,12 @@ can step in at any time; what they say beats this skill.
    `git push origin HEAD:refs/heads/feat/<feature>`. Workers branch from it and
    read their ticket there, so it must exist before the first dispatch.
 
-Keep `<state>/hamster.md` current: the heartbeat's ID, any temporary slot-wait
-subscriptions, each ticket's round and agents, every interrupt and its answer,
-and the evidence for the trial record. A new Hamster session resumes from it.
+Keep the heartbeat ID, temporary slot-wait subscriptions, each ticket's round
+and agents, and trial evidence in `<state>/hamster.md`. For each judgment call
+you settle, add a line with the ticket or check, decision and reason. Don't
+count routine dispatches or gate passes. Log each interruption once with its reason
+and add the answer when it comes. Resume from this record without recounting
+the same finding on a rerun.
 
 ## Ticket statuses
 
@@ -107,6 +130,24 @@ removes the files with your edits. On an external backend, run
 through to the store. `in progress` when you dispatch the Implementer, `done`
 when the ticket merges. Workers never edit tickets. An external backend has no
 files to retire.
+
+### Adding tickets
+
+You may add **one** small cleanup or polish ticket per feature without asking.
+Bundle any needed behavior-preserving cleanup of this feature's work before
+feature checks. Skip it if there's nothing worth doing. No bug fixes, new
+behavior or out-of-scope improvements ride along. Ask before creating any
+other ticket, even for a required fix. Never reopen a merged ticket to avoid
+that approval.
+
+Record the cleanup ID in `<state>/hamster.md` before creating it. On resume
+check the plan and record so you finish the same ticket. Give added tickets
+acceptance criteria and validation like the originals. For `repo-files`,
+fast-forward to the feature tip, write the ticket and run `capstan-plan <dir>`.
+Commit and push just the validated ticket through the usual guard, leaving
+local status edits alone. For an external backend use `capstan-ticket
+ticket-create`, then validate with `capstan-plan --feature <feature>`.
+Run the normal pipeline. Keep the original size estimate.
 
 ## The ticket pipeline
 
@@ -138,16 +179,17 @@ on a `repo-files` plan; an external backend omits it.
    `capstan-gate <feature> <id> deslop --commit <its Commit:>`. Once the gate
    records a pass or skip, dispatch `--role ticket-qa`. Dispatch keeps QA off
    the Implementer's model family. Record whether Deslop ran or was skipped.
-4. When QA reports `pass` at the commit Deslop passed — and once the user has
-   answered any approach concerns in the report — run
+4. When QA reports `pass` at the commit Deslop passed or skipped, handle
+   any notes as above and run
    `capstan-gate <feature> <id> qa --commit <its Commit:>`, then
    `capstan-merge <feature> <id>`. Several wip commits need
    `--message`; write it in the repository's commit style, titled for the
    ticket.
-5. When QA reports `fail`, that's the next round, up to three. Send the
-   findings to the same Implementer with the Paseo MCP `send_agent_prompt`
-   tool (its `serverId` is the host's), and push back on findings that can't
-   happen with real inputs rather than passing them on. Durable subscriptions
+5. Count the first QA verdict as round one. After a `fail` in rounds one
+   or two, send required fixes to the same Implementer with the Paseo MCP
+   `send_agent_prompt` tool (its `serverId` is the host's). If QA added a
+   requirement, point QA back to the approved scope for reassessment. Count
+   a reassessment even when the code didn't change. Durable subscriptions
    stay active across turns; check `subscribed` in the response and call
    `subscribe_agent` if it is `false` (for example after a fresh Hamster
    session resumes). Both gates name the
@@ -158,8 +200,17 @@ on a `repo-files` plan; an external backend omits it.
    --carried-from <commit Deslop passed>`. After a skip, run `--skip-small`
    again on the new tip or dispatch Deslop if the whole ticket no longer
    qualifies. Note which you chose in your record.
-   Send the next round to the same QA agent. After a third failed round, stop
-   the ticket and bring the user the open findings.
+   Send the next round to the same QA agent.
+6. After a third failure, diagnose the disagreement before retrying. If the
+   plan settles it, cite the relevant criterion to QA or clarify it for the
+   Implementer. If the approach failed, try a specific different approach
+   within the design or replace the Implementer. For a replacement, archive
+   the old worker first and dispatch the new one with the findings in
+   `--notes`. Allow **one** recovery round with
+   the same gates and evidence requirements. Changing workers or resuming
+   never resets the count. If the plan is ambiguous, there's no credible
+   recovery, or round four fails, stop this ticket and bring the user the
+   open findings and what was tried.
 
 On a merge, mark the ticket `done` as under "Ticket statuses", archive its
 Implementer and QA, and look for newly available tickets. Archive each Deslop agent once its pass is recorded.
@@ -202,8 +253,9 @@ the waiting tickets start.
 
 `capstan-merge` exits 2 with `conflict` when `feat/<feature>` moved under the
 ticket. Ask the Implementer to rebase onto `origin/feat/<feature>`, resolve, and
-push; then it goes through Deslop and QA again. A worker that reports `blocked`
-or `needs-secret` goes to the user unless you can clear it from the plan.
+push; then it goes through Deslop and QA again. When a worker reports
+`blocked`, use the approved plan to resolve it if possible. Bring unresolved
+blockers and every `needs-secret` to the user.
 
 ### Reading reports
 
@@ -227,13 +279,6 @@ is `false`.
 A report's `Result:` and `Commit:` lines decide the next step; read the rest
 before trusting them. A gate records a commit only after `capstan-gate` checks
 it against what's on origin.
-
-When a Ticket QA `pass` carries a `Should this be done differently?` section,
-bring those concerns to the user before merging that ticket. For each concern,
-recommend with your reason: fix it, record it (an open question or an accepted
-decision in the design), or drop it. Don't hold other tickets for it; keep the
-rest of the pipeline moving while you wait. Send what they chose to fix to
-the same Implementer; then it goes through Deslop and QA again before merging.
 
 ## Waiting and the safety heartbeat
 
@@ -315,7 +360,7 @@ the user, even if the PR is still waiting for review.
    `capstan-dispatch <feature> qa-<os> --role fixer --notes <report>`.
    Then Deslop on `qa-<os>`, gate it, send the QA runner the rerun, gate its
    pass, and `capstan-merge <feature> qa-<os> --message ...`.
-   Three rounds, as for a ticket.
+   Stop and bring the user any failures left after three Cross-OS QA rounds.
 3. A failure shared across OSes, or a Fixer reporting `shared`, changes the
    plan: draft the fix ticket and bring it to the user. So does an OS-specific
    failure on a host whose Git credentials can't push to this repo: dispatch
@@ -335,22 +380,17 @@ the user, even if the PR is still waiting for review.
    `<base>`, so the reviewer reads `git diff origin/<base>...HEAD` instead of
    the diff against the default branch, and keep that line in a later
    review's notes.
-6. A `fail` goes to the user. For each failure, and each note worth their
-   time, recommend one of three things with your reason: fix it, record it (an
-   open question or an accepted decision in the design), or drop it. Show the
-   branch's size against the estimate beside the list. Draft the fix ticket
-   from only what they chose to fix; a note they didn't pick doesn't ride
-   along, and goes to the design's open questions when you retire the tickets.
-   A finding that asks for something the design never promised, such as
-   defending against a new kind of attacker, is a design change. Put it in the
-   design or decision log on their yes before a ticket builds it, so later
-   workers read it as a decision and not as a line in a fix ticket.
+6. Handle notes without interrupting the user. On a `fail`, group the
+   required fixes into one proposed ticket. Show the failures, your
+   recommendation and the branch size against the estimate in one request
+   for approval. Include only approved fixes. If the user changes the design,
+   record that decision before a ticket builds it.
 7. After the fix ticket merges and every OS passes on the new tip, dispatch
    one more review as `final-review-2`. Pass `--notes` a file holding the
-   first report and what the user decided for each finding, so the reviewer
+   first report and how each finding was handled, so the reviewer
    checks the fixes instead of starting over. That review is the last. If it
-   fails, bring the user its failures with the same three choices, where
-   recording them as known gaps and shipping is a real option. Run a third
+   fails, bring the user its failures together. Only they can choose to ship
+   with known gaps. Ask before creating another fix ticket. Run a third
    review only when they ask for one.
 
 ## Closing out
@@ -375,8 +415,8 @@ the user, even if the PR is still waiting for review.
    that record. Save a short PR draft in `<state>/pr-body.md` using the shared
    pull request instructions. Summarize the final QA and review outcomes and
    any remaining gaps that matter to the reviewer. For both backends, move
-   open gaps into the design's open questions and record build decisions in
-   the decision log. Put the gaps and decisions in the lasting contract the
+   open gaps and deferred improvements into the design's open questions and
+   record build decisions in the decision log. Put them in the lasting contract the
    design names, or update the saved PR body if it names none. Then:
    - `repo-files`: in one commit on `feat/<feature>`, apply those doc edits,
      delete `tickets/` (including the locally edited files), and fix links to
@@ -394,6 +434,9 @@ the user, even if the PR is still waiting for review.
      would duplicate the blocks. Then run `capstan-ticket close
      --feature <feature>` to mark the Feature closed.
 3. Show the user the review evidence and PR body draft and ask to open the PR.
+   Include a short digest for the user only. Total the judgment calls you
+   settled and interruptions by reason from `<state>/hamster.md`, including
+   this request. Highlight consequential choices and deferred improvements.
    Open it only on their yes, against the base:
    `gh pr create --base <base> --head feat/<feature>`. Record its number in
    `<state>/hamster.md`, and follow the shared PR assignment instructions.

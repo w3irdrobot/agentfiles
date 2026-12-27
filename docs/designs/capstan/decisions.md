@@ -817,3 +817,28 @@ its `waiting` state bucket. While other workers stay subscribed (`waitingOn >
 through `waiting` immediately; a plain-text ask stays masked under `waiting`
 until all subscribed workers settle. Slot-wait still falls back to a heartbeat
 if an offline or opaque host hides the busy heavy agents.
+
+## D-040 — Hamster settles routine decisions within the plan
+
+Accepted: 2026-12-27
+
+Amends D-006, D-009, D-023 and D-035.
+
+**Choice:** Hamster resolves engineering disagreements within the approved
+design. It fixes broken requirements in active tickets, records worthwhile
+out-of-scope improvements for later and drops nits. A passing ticket can
+merge with advisory notes. After three Ticket QA failures Hamster may try
+one targeted recovery with the same gates. Ambiguity, persistent failures,
+substantial complexity, design changes and accepting known defects need me.
+
+Hamster may add one small, behavior-preserving cleanup or polish ticket per
+feature. Every other new ticket needs my approval, including a fix after
+final review. On file plans Hamster pushes the added ticket alone before
+dispatch so workers can read it. The original size limit still applies.
+
+**Why:** Most routine choices have little downside. Asking about each one
+holds up work, and turning every suggestion into a ticket grows the plan.
+
+**Tradeoff:** I may see a choice I'd have made differently only at close-out.
+Hamster includes a short digest with the PR draft, counting decisions it
+settled and interruptions by reason so I can judge how well this works.

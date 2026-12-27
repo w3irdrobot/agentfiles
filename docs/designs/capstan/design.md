@@ -39,8 +39,8 @@ assume one machine and a PM that babysits every slice team. In practice:
    free heavy slot and `capstan-dispatch` sets up a worktree there and starts the
    Implementer.
 4. Each ticket runs Implementer, then a fresh Deslop agent, then Ticket QA on a
-   different model family, all on the same node and worktree, for up to three QA
-   rounds. The worker pushes `wip/<feature>/<ticket>`.
+   different model family, all on the same node and worktree. The worker
+   pushes `wip/<feature>/<ticket>`.
 5. Hamster merges each accepted ticket with `capstan-merge`: one squashed commit
    per ticket onto `feat/<feature>`, pushed, `wip/` branch deleted.
 6. When every ticket is merged, Linux and macOS QA runners pull `feat/<feature>`
@@ -49,11 +49,14 @@ assume one machine and a PM that babysits every slice team. In practice:
    merges or closes, `capstan-cleanup <feature> --pr <number>` removes
    worktrees and archives agents.
 
-I can step in at any point: pause a ticket, swap a model, reorder work. Hamster
-only interrupts me for a blocker, a ticket that fails its third QA round, a
-failed final review, a live trial the plan waits on, a branch that has outgrown
-its plan, anything that needs a secret, and outward-facing steps like opening a
-PR or deploying.
+I can step in at any point. Hamster settles routine engineering choices,
+records worthwhile improvements for later and drops nits. It asks me about
+scope changes, significant complexity, known defects, unresolved failures,
+blockers and extra tickets beyond one optional cleanup ticket. Live trials,
+the size limit, secrets, force-pushing a rebased stack, opening a PR and
+deploying still need me. With the PR draft I get a short summary of the
+decisions Hamster made and how often and why it interrupted me
+([D-040](decisions.md#d-040--hamster-settles-routine-decisions-within-the-plan)).
 
 ## Goals and boundaries
 
@@ -150,12 +153,15 @@ cache stays warm:
 2. **Deslop**, a fresh agent on a cheap model, runs the `de-slop` skill over the
    diff and history. It's mandatory, every ticket.
 3. **Ticket QA**, on a different model family from the Implementer, checks every
-   acceptance criterion against a file, test, or command result. Up to three
-   rounds. On round two and later the Implementer squashes as it fixes, QA judges
+   acceptance criterion against a file, test, or command result. On round two
+   and later the Implementer squashes as it fixes, QA judges
    readability alongside correctness, and a large fix round gets another Deslop.
 
-The Implementer and QA agents stay alive across rounds so they keep context, and
-are archived once the ticket merges. Worktrees stay until `capstan-cleanup`.
+The Implementer and QA agents normally stay alive across rounds and are
+archived once the ticket merges. After three failed rounds Hamster can try
+one targeted recovery, including replacing a worker, if the plan is clear.
+A fourth failure comes to me. Every merge still needs a QA pass. Worktrees
+stay until `capstan-cleanup`.
 
 Workers run unattended inside their isolated worktrees. The gates that matter
 (merge, pre-push guard, PR, deploy) are enforced by Capstan's scripts and by
@@ -197,7 +203,7 @@ or shared.
 For an OS-specific failure, Hamster spawns a Fixer inside that QA runner's exact
 Paseo workspace, where the reproducer and the warm cache already are. The Fixer
 pushes its fix through the normal merge path and QA reruns. Shared failures go
-back through a regular ticket.
+back through a regular ticket with my approval.
 
 The Final Reviewer starts cold on `feat/<feature>` and excludes whichever model
 family did most of the ticket work. That review has caught things in-team review
@@ -205,9 +211,9 @@ passed before, so it always runs.
 
 It fails the feature only for a broken acceptance criterion or design promise,
 lost data, a leaked secret, or a described path that doesn't work. Everything
-else it finds is a note. On a failure Hamster brings me each finding with a
-recommendation to fix it, record it, or drop it, and the fix ticket carries
-only what I chose to fix. One more review then checks the fixes, with the first
+else it finds is a note. Hamster handles notes independently and brings me
+the required fixes together for approval. The fix ticket carries only what
+I chose to fix. One more review then checks the fixes, with the first
 report in hand, and that one is the last unless I ask for another
 ([D-035](decisions.md#d-035--final-review-fails-only-on-broken-promises-and-runs-twice)).
 
