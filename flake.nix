@@ -7,12 +7,10 @@
     # Ansible on its own input so bumping it does not move the other pinned
     # tools; fold it back into nixpkgs once that pin carries ansible-core >= 2.22.
     nixpkgs-ansible.url = "github:NixOS/nixpkgs/1e69be93f90631933f1b6cb823bc985c152d2575";
-    # Keep the cache correctness fixes isolated until the shared pin has Kache >= 2.6.1.
-    nixpkgs-kache.url = "github:NixOS/nixpkgs/367777000ea318f99ba3a17bc1617d918ad5ddb7";
   };
 
   outputs =
-    { nixpkgs, nixpkgs-ansible, nixpkgs-kache, ... }:
+    { nixpkgs, nixpkgs-ansible, ... }:
     let
       systems = [
         "x86_64-linux"
@@ -131,7 +129,15 @@
         capstan-tools = capstanTools pkgs;
         keel-tools = keelTools pkgs (ansiblePkgsFor pkgs.stdenv.hostPlatform.system);
         keel-node-tools = keelNodeTools pkgs;
-        keel-kache = nixpkgs-kache.legacyPackages.${pkgs.stdenv.hostPlatform.system}.kache;
+        # Drop the override once the shared pin includes Kache >= 2.6.1.
+        keel-kache = pkgs.kache.overrideAttrs (finalAttrs: prevAttrs: {
+          version = "2.6.1";
+          src = prevAttrs.src.override {
+            tag = "v${finalAttrs.version}";
+            hash = "sha256-lXT4HrCpHvrSz6TfVaKp1UIj/AARs06t/RpBD23UtKc=";
+          };
+          cargoHash = "sha256-o9OomJRRttSUsrwz3Q7N6YAQkUJg9tZ0HQiw18Hv95c=";
+        });
         keel-claude-code = pkgs.claude-code;
         keel-codex = pkgs.codex;
         # Node.js and npm for the Paseo install the paseo role runs with npm.

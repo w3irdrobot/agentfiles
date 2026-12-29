@@ -634,9 +634,9 @@ restart; when busy, restart `paseo.service` yourself once the agents are done.
 
 #### Upgrading Kache from 2.5.0 to 2.6.1
 
-Keel pins `keel-kache` through the `nixpkgs-kache` input in `flake.nix` so
-the other tools stay put. You can upgrade directly with Keel's existing
-Cargo and Kache configs.
+Keel overrides Kache's version and hashes in `flake.nix` using the existing
+Nixpkgs pin. You can upgrade directly with Keel's existing Cargo and Kache
+configs.
 
 Keel disables `auto_clean_outdated_units` so a lockfile change won't delete
 build outputs. It enables `seed_new_targets` so Cargo can reuse compatible

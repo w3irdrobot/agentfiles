@@ -32,27 +32,10 @@
         "type": "github"
       }
     },
-    "nixpkgs-kache": {
-      "locked": {
-        "lastModified": 1798540079,
-        "narHash": "sha256-CJGxWgWxmnUg8QNsbVIuonQX7nX3/HeDZaayLGhSzOM=",
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "367777000ea318f99ba3a17bc1617d918ad5ddb7",
-        "type": "github"
-      },
-      "original": {
-        "owner": "NixOS",
-        "repo": "nixpkgs",
-        "rev": "367777000ea318f99ba3a17bc1617d918ad5ddb7",
-        "type": "github"
-      }
-    },
     "root": {
       "inputs": {
         "nixpkgs": "nixpkgs",
-        "nixpkgs-ansible": "nixpkgs-ansible",
-        "nixpkgs-kache": "nixpkgs-kache"
+        "nixpkgs-ansible": "nixpkgs-ansible"
       }
     }
   },
