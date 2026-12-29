@@ -1,10 +1,19 @@
 ---
 keel_hindsight_db_image: docker.io/pgvector/pgvector:pg18@sha256:63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d
-keel_hindsight_maple_proxy_image: ghcr.io/mapleprivacylabs/maple-proxy:0.6.4@sha256:febcc6918cbf702401576878928d5e5b9e63e281e6dda4873e0945994d564fce
 keel_hindsight_api_image: ghcr.io/vectorize-io/hindsight-api:1.4.1@sha256:1725126377c91ae634eb2cdac6056f9344402780e89bbbc1b05b9df11b2b70fc
+# Removed on migration from the old standalone Maple Proxy container.
+keel_hindsight_legacy_maple_proxy_image_ref: ghcr.io/mapleprivacylabs/maple-proxy
 
+keel_hindsight_maple_proxy_host: 127.0.0.1
+keel_hindsight_pasta_loopback_ip: 169.254.1.3
+keel_hindsight_maple_binary: "/home/{{ keel_exec_user }}/.local/bin/maple-agent"
 keel_hindsight_state_dir: "/home/{{ keel_exec_user }}/.local/state/keel/hindsight"
 keel_hindsight_quadlet_dir: "/home/{{ keel_exec_user }}/.config/containers/systemd"
+keel_hindsight_systemd_user_dir: "/home/{{ keel_exec_user }}/.config/systemd/user"
+keel_hindsight_containers_conf_dir: "/home/{{ keel_exec_user }}/.config/containers/containers.conf.d"
+keel_hindsight_pasta_conf_file: "{{ keel_hindsight_containers_conf_dir }}/50-keel-hindsight.conf"
+keel_hindsight_proxy_unit_file: "{{ keel_hindsight_systemd_user_dir }}/keel-hindsight-maple-proxy.service"
+keel_hindsight_legacy_proxy_quadlet: "{{ keel_hindsight_quadlet_dir }}/keel-hindsight-maple-proxy.container"
 keel_hindsight_env_helper: /usr/local/libexec/keel-hindsight-env
 
 # A become session has no login session of its own.

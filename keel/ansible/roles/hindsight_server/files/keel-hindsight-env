@@ -15,7 +15,8 @@ from urllib.parse import quote
 
 PRIVATE_MODE = 0o600
 SECRET_BYTES = 32
-MAPLE_PROXY_URL = "http://keel-hindsight-maple-proxy:8080/v1"
+MAPLE_PROXY_HOST = "keel-hindsight-maple-proxy"
+DEFAULT_MAPLE_PROXY_PORT = "8889"
 TENANT_EXTENSION = "hindsight_api.extensions.builtin.tenant:ApiKeyTenantExtension"
 
 
@@ -115,7 +116,10 @@ def configure(state_dir, llm_key, *, check):
     }
     base_url = os.environ.get("KEEL_HINDSIGHT_LLM_BASE_URL", "")
     if os.environ.get("KEEL_HINDSIGHT_MAPLE_PROXY", "1") == "1":
-        base_url = MAPLE_PROXY_URL
+        proxy_port = os.environ.get("KEEL_HINDSIGHT_MAPLE_PROXY_PORT", DEFAULT_MAPLE_PROXY_PORT)
+        if not proxy_port.isdigit() or not 1 <= int(proxy_port) <= 65535:
+            raise ValueError("invalid Maple Proxy port")
+        base_url = f"http://{MAPLE_PROXY_HOST}:{proxy_port}/v1"
     if base_url:
         server["HINDSIGHT_API_LLM_BASE_URL"] = base_url
     server["HINDSIGHT_API_LLM_API_KEY"] = llm_key

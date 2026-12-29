@@ -1,0 +1,16 @@
+[Unit]
+Description=Maple Proxy for Hindsight (via maple-agent)
+# Order after maple-agent.service so a boot-time staged Maple Agent upgrade
+# finishes swapping before the proxy starts, without coupling their lifecycles.
+After=maple-agent.service
+
+[Service]
+# Bind strictly to host loopback with no fallback key or CORS: Hindsight sends
+# its own Authorization header on every request.
+ExecStart=%h/.local/bin/maple-agent proxy --host {{ keel_hindsight_maple_proxy_host }} --port {{ keel_hindsight_maple_proxy_port }}
+UMask=0077
+Restart=on-failure
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

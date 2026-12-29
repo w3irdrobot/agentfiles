@@ -2283,21 +2283,28 @@ class VerifyTestCase(unittest.TestCase):
 
     HINDSIGHT_TOKEN = "fixture-hindsight-api-token"
     HINDSIGHT_URL = "http://100.64.0.10:8888"
+    MAPLE_PROXY_URL = "http://127.0.0.1:8889"
 
     def hindsight_version(self):
         package = ROOT / "keel/ansible/roles/hindsight_client/files/hindsight/package.json"
         return json.loads(package.read_text())["dependencies"][
             "@vectorize-io/hindsight-coding-agents"]
 
-    def start_hindsight_server(self, health=200, banks=200):
+    def start_hindsight_server(self, health=200, proxy_health=200, banks=200):
         """Answer the probe's requests through an HTTP proxy, so the fixed
         primary URL reaches this test without a hook in verify.sh."""
         requests = []
+        proxy_health_url = f"{self.MAPLE_PROXY_URL}/health"
 
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):
                 requests.append((self.path, self.headers.get("Authorization")))
-                code = health if self.path.endswith("/health") else banks
+                if self.path == proxy_health_url:
+                    code = proxy_health
+                elif self.path.endswith("/health"):
+                    code = health
+                else:
+                    code = banks
                 self.send_response(code)
                 self.send_header("Content-Length", "2")
                 self.end_headers()
@@ -2387,6 +2394,7 @@ class VerifyTestCase(unittest.TestCase):
             "[ok] hindsight server: keel-hindsight-db, keel-hindsight-maple-proxy, keel-hindsight active",
             "[ok] hindsight server: state files are 0600",
             f"[ok] hindsight server: {self.HINDSIGHT_URL}/health returned 200",
+            f"[ok] hindsight server: {self.MAPLE_PROXY_URL}/health returned 200",
             "[ok] hindsight client: node has node:sqlite",
             f"[ok] hindsight client: hindsight-coding-agents {self.hindsight_version()}",
             f"[ok] hindsight client: coding-agent.json -> {self.HINDSIGHT_URL}",
@@ -2396,9 +2404,33 @@ class VerifyTestCase(unittest.TestCase):
             self.assertIn(line, result.stdout)
         self.assertEqual(requests, [
             (f"{self.HINDSIGHT_URL}/health", None),
+            (f"{self.MAPLE_PROXY_URL}/health", None),
             (f"{self.HINDSIGHT_URL}/v1/default/banks", f"Bearer {self.HINDSIGHT_TOKEN}"),
         ])
         self.assert_token_never_leaves_the_node(result)
+
+    def test_hindsight_primary_skips_maple_proxy_checks_when_disabled(self):
+        self.install_hindsight_node()
+        (self.scratch / "keel.yaml").write_text(textwrap.dedent("""\
+            defaults:
+              hindsight: true
+              hindsight_maple_proxy: false
+            """))
+        requests = self.start_hindsight_server()
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[ok] hindsight server: keel-hindsight-db, keel-hindsight active",
+            result.stdout,
+        )
+        self.assertNotIn("keel-hindsight-maple-proxy", result.stdout)
+        self.assertNotIn(self.MAPLE_PROXY_URL, result.stdout)
+        self.assertEqual(requests, [
+            (f"{self.HINDSIGHT_URL}/health", None),
+            (f"{self.HINDSIGHT_URL}/v1/default/banks", f"Bearer {self.HINDSIGHT_TOKEN}"),
+        ])
 
     def test_hindsight_worker_checks_only_the_client_against_the_primary(self):
         self.install_hindsight_node()
@@ -2421,7 +2453,7 @@ class VerifyTestCase(unittest.TestCase):
 
     def test_hindsight_server_failures_fail_verify(self):
         self.install_hindsight_node()
-        self.start_hindsight_server(health=503)
+        self.start_hindsight_server(health=503, proxy_health=502)
         write_exec(self.node_bin / "systemctl", textwrap.dedent("""\
             #!/bin/bash
             [[ "$*" != *keel-hindsight.service* ]]
@@ -2436,6 +2468,7 @@ class VerifyTestCase(unittest.TestCase):
             "[fail] hindsight server: not active: keel-hindsight.service",
             "[fail] hindsight server: missing or not 0600 in ~/.local/state/keel/hindsight: api-token, server.env",
             f"[fail] hindsight server: {self.HINDSIGHT_URL}/health returned 503",
+            f"[fail] hindsight server: {self.MAPLE_PROXY_URL}/health returned 502",
         ):
             self.assertIn(line, result.stdout)
 
