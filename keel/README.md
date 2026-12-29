@@ -36,12 +36,21 @@ does not move the other pinned tools (D-102). Nixpkgs
 marks `bws` and `claude-code` as unfree; `flake.nix` allows only those two in
 `allowUnfreePredicate` (D-054).
 
-Create one age identity in a YubiKey PIV slot per YubiKey and reuse it across
-fleets. `age-plugin-yubikey` uses `touch=always` and `pin=once` by default.
+Keel requires a hybrid post-quantum (PQ) YubiKey identity for new and
+replacement tokens. Check `keel version` for age 1.4.0 and age-plugin-yubikey
+0.6.0. If you have older tools, rebuild `keel-tools` as shown above.
+Create one identity in a free PIV slot per YubiKey and reuse it across fleets.
+Keep any old slots until you've migrated every fleet that uses them.
 
 ```bash
-~/.local/state/keel/tools/bin/age-plugin-yubikey --generate --name keel
+~/.local/state/keel/tools/bin/age-plugin-yubikey --generate --type tagpq --name keel
 ```
+
+Keep the defaults of `touch=always` and `pin=once`. The YubiKey handles the
+P-256 part of decryption. The plugin reads the ML-KEM seed from PIN-protected
+storage on the key. Touch protects the P-256 operation, but someone with the
+YubiKey and PIN can extract the seed without a touch. See
+[age's YubiKey guidance](https://age-encryption.org/pq-warning).
 
 In Bitwarden Secrets Manager, create a project and a dedicated machine account
 for each fleet. Give the account access to the fleet's project, with exactly one
@@ -53,6 +62,30 @@ Keel runs `bws` with its own config at `~/.local/state/keel/bws.toml` (pinned
 to the Bitwarden US cloud, with `bws`'s state cache turned off), so it never
 writes `~/.config/bws/state`. If an earlier run left that directory behind,
 remove it once: `rm -rf ~/.config/bws/state`.
+
+### Migrate an existing workstation
+
+Existing tokens still decrypt with their saved identity under age's default
+policy. Upgrading the tools leaves those files unchanged. To check a token
+without decrypting it, substitute your fleet name for `personal` below.
+Look for `mlkem768p256tagv2` in the output for a hybrid YubiKey token.
+
+```bash
+~/.local/state/keel/tools/bin/age-inspect ~/.local/state/keel/tokens/personal.age
+```
+
+1. Create the hybrid identity above if you don't already have one. The
+   `age1tagpq1...` recipient identifies it. The old `age1yubikey1...` and
+   `age1tag1...` recipients are both non-PQ.
+2. For each fleet on this workstation, create a fresh Bitwarden access token
+   for the same machine account. Leave `tofu_state_passphrase` unchanged.
+3. In the fleet directory, run `keel onboard --force` and enter the new token
+   at the hidden prompt. Keel verifies decryption and Bitwarden access before
+   replacing the saved files. The `--force` flag here belongs to Keel.
+   Never overwrite a YubiKey slot you still need.
+4. Check the new file with `age-inspect`, then revoke the old Bitwarden token
+   once no workstation needs it. This protects against future use of a token
+   recovered from an old copy. No OpenTofu state migration is needed.
 
 ## Stand up a node
 
@@ -95,10 +128,12 @@ keel verify                        # verify provisioned state + manual login che
   Reach for it directly to replace a saved token (`--force`), to read the
   token from stdin in a script (`--token-stdin`), or to finish an
   interrupted onboarding. It prompts silently for the fleet's Bitwarden
-  access token. With one YubiKey identity it selects that one; with several
-  it prompts you to choose, or `--recipient <age1yubikey1...>` picks one
-  (required with several identities and no terminal). Touch the YubiKey when
-  prompted. Keel saves the encrypted token and identity only after checking
+  access token. Keel skips non-PQ identities and selects a single hybrid
+  identity automatically. With several hybrid identities, choose from the
+  menu or pass the full `--recipient <age1tagpq1...>` from
+  `~/.local/state/keel/tools/bin/age-plugin-yubikey --list` (required without
+  a terminal). Touch the YubiKey when prompted. Keel saves the encrypted
+  token and identity only after checking
   that the YubiKey can decrypt the token and Bitwarden returns a usable state
   passphrase.
 - `keel plan --bootstrap-ssh` looks up this machine's public IPv4, opens port 22
