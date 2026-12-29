@@ -1522,6 +1522,7 @@ fi
 
 # 13. GNOME Keyring
 keyring_errors=()
+keyring_service_active=false
 if ! command -v gnome-keyring-daemon >/dev/null 2>&1; then
 	keyring_errors+=("gnome-keyring-daemon missing")
 fi
@@ -1542,13 +1543,26 @@ fi
 if ! systemctl --user is-active --quiet gnome-keyring-daemon.socket 2>/dev/null; then
 	keyring_errors+=("gnome-keyring-daemon.socket not active")
 fi
-if ! systemctl --user is-active --quiet gnome-keyring-daemon.service 2>/dev/null; then
+if systemctl --user is-active --quiet gnome-keyring-daemon.service 2>/dev/null; then
+	keyring_service_active=true
+else
 	keyring_errors+=("gnome-keyring-daemon.service not active")
 fi
 if ((${#keyring_errors[@]} == 0)); then
 	emit OK "keyring: gnome-keyring-daemon active, secret-tool and keel-keyring-unlock installed"
 else
 	emit FAIL "keyring: $(join_by '; ' "${keyring_errors[@]}"); run \`keel configure\`"
+fi
+if [[ "$keyring_service_active" == true ]]; then
+	keyring_locked="$(busctl --user --timeout=10 get-property org.freedesktop.secrets \
+		/org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked 2>/dev/null || true)"
+	if [[ "$keyring_locked" == "b false" ]]; then
+		emit DONE "Keyring: unlocked"
+	elif [[ "$keyring_locked" == "b true" ]]; then
+		emit TODO "Keyring: locked; ssh to node and run \`keel-keyring-unlock\`"
+	else
+		emit TODO "Keyring: locked or not initialized; ssh to node and run \`keel-keyring-unlock\`"
+	fi
 fi
 EOF
 	)"; then

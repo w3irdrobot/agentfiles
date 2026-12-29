@@ -462,7 +462,8 @@ value is null), or the node sets `kache_remote: false`, verify checks for
 `keel verify` exits `0` when all provisioned checks pass and non-zero if any
 provisioned check or SSH connection fails. It ends each node with a manual
 checklist (Tailscale status, `gh auth status`, `~/.ssh/id_ed25519_signing.pub`
-when signing is enabled, login status/commands for enabled `claude`,
+when signing is enabled, whether the GNOME login keyring is unlocked, login
+status/commands for enabled `claude`,
 `codex`, `agy`, and Maple Agent, whether the Paseo password is set, and whether
 `~/.config/capstan/anytype.yaml` exists when Anytype is enabled)
 without failing on pending logins and without ever printing private keys,
