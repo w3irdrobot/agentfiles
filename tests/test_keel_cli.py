@@ -607,7 +607,7 @@ class InitScaffoldTests(KeelTestCase):
             "#      Created: Sat, 12 Dec 2026 12:00:00 +0000\n"
             "#   PIN policy: Once   (A PIN is required once per session, if set)\n"
             "# Touch policy: Always (A physical touch is required for every decryption)\n"
-            "#    Recipient: age1yubikey1qkeelone\n"
+            "#    Recipient: age1tagpq1qkeelone\n"
             "AGE-PLUGIN-YUBIKEY-1QKEELONE\n"
         )
 

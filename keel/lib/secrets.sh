@@ -25,7 +25,7 @@ server_base = "https://vault.bitwarden.com"
 state_opt_out = "true"
 '
 
-# Filled in by load_yubikey_identities, one entry per identity on a connected
+# Filled in by load_yubikey_identities, one entry per hybrid identity on a connected
 # YubiKey: the comment block and AGE-PLUGIN-YUBIKEY line as the plugin printed
 # them, the recipient from that block, and a label for prompts.
 yubikey_identities=()
@@ -143,14 +143,13 @@ resolve_fleet_name() {
 	printf '%s' "$name"
 }
 
-# age-plugin-yubikey --identity prints each identity as a block of comments,
-# one of them "#    Recipient: age1yubikey1...", ending in its
-# AGE-PLUGIN-YUBIKEY-... line. The identity line is a stub naming the YubiKey
-# slot, not key material.
+# Keep each --identity block intact, including the plugin's slot and type
+# information. For older slots, 0.6 also prints a "Legacy recipient" comment.
+# Only the primary Recipient line determines eligibility for onboarding.
 load_yubikey_identities() {
 	local listing line
 	local block="" recipient="" serial="" name=""
-	local recipient_line='^#[[:space:]]*Recipient:[[:space:]]*(age1yubikey1[0-9a-z]+)'
+	local recipient_line='^#[[:space:]]*Recipient:[[:space:]]*(age1(tagpq|tag|yubikey)1[0-9a-z]+)$'
 	local serial_line='^#[[:space:]]*(Serial:.*)$'
 	local name_line='^#[[:space:]]*Name:[[:space:]]*(.*)$'
 
@@ -173,9 +172,13 @@ load_yubikey_identities() {
 			if [[ -z "$recipient" ]]; then
 				die "age-plugin-yubikey printed an identity without a recipient"
 			fi
-			yubikey_identities+=("$block")
-			yubikey_recipients+=("$recipient")
-			yubikey_labels+=("$name ($serial)")
+			if [[ "$recipient" == age1tagpq1* ]]; then
+				yubikey_identities+=("$block")
+				yubikey_recipients+=("$recipient")
+				yubikey_labels+=("$name ($serial) [hybrid PQ]")
+			else
+				printf 'keel: skipping %s (%s) [non-PQ, decrypt only]\n' "$name" "$serial" >&2
+			fi
 			block=""
 			recipient=""
 			serial=""
@@ -193,8 +196,11 @@ select_yubikey_identity() {
 choose_yubikey_identity() {
 	local count="${#yubikey_identities[@]}" index choice
 
+	if [[ -n "$onboard_recipient" && "$onboard_recipient" != age1tagpq1* ]]; then
+		die "onboarding requires a hybrid PQ YubiKey recipient (age1tagpq1...)"
+	fi
 	if ((count == 0)); then
-		die "no age identity on a connected YubiKey; create one with: $AGE_PLUGIN_YUBIKEY --generate --name keel"
+		die "no hybrid PQ identity on a connected YubiKey; use age-plugin-yubikey 0.6.0 or newer to create one in a free slot: $AGE_PLUGIN_YUBIKEY --generate --type tagpq --name keel"
 	fi
 
 	if [[ -n "$onboard_recipient" ]]; then
@@ -204,7 +210,7 @@ choose_yubikey_identity() {
 				return
 			fi
 		done
-		die "no connected YubiKey has the recipient $onboard_recipient"
+		die "no connected YubiKey has the recipient specified by --recipient"
 	fi
 
 	if ((count == 1)); then
@@ -214,11 +220,12 @@ choose_yubikey_identity() {
 	fi
 
 	if [[ ! -t 0 ]]; then
-		die "$count YubiKey identities are connected; pick one with --recipient <age1yubikey1...>"
+		die "$count hybrid PQ YubiKey identities are connected; pick one with --recipient <age1tagpq1...>"
 	fi
 	printf 'YubiKey identities from age-plugin-yubikey --identity:\n' >&2
 	for ((index = 0; index < count; index++)); do
-		printf '  %d) %s %s\n' "$((index + 1))" "${yubikey_labels[$index]}" \
+		# A full hybrid public key is about 2,000 characters long.
+		printf '  %d) %s %.18s...\n' "$((index + 1))" "${yubikey_labels[$index]}" \
 			"${yubikey_recipients[$index]}" >&2
 	done
 	while true; do
@@ -434,8 +441,10 @@ encrypt_and_verify_token() {
 
 	(umask 077 && printf '%s' "$selected_identity" >"$work/identity.txt")
 
-	if ! printf '%s' "$bws_token" | "$AGE" --encrypt -r "$selected_recipient" -o "$work/token.age"; then
-		die "age couldn't encrypt the token to $selected_recipient"
+	# Have age enforce PQ on writes. Existing tokens still use the caller's
+	# decryption policy until the operator replaces them with onboard --force.
+	if ! printf '%s' "$bws_token" | AGE_PQC_REQUIRED=YES "$AGE" --encrypt -r "$selected_recipient" -o "$work/token.age"; then
+		die "age couldn't encrypt the token to the selected hybrid PQ YubiKey"
 	fi
 
 	printf 'keel: touch the YubiKey to check that it decrypts the token\n' >&2
@@ -485,24 +494,32 @@ install_private_file() {
 	fi
 }
 
-# Installs the identity and token where onboard_fleet saves them, the token
-# last because it marks the fleet as onboarded. When the token install fails,
-# an identity this install just created is removed with it, so a failed
-# onboarding leaves nothing behind; an identity that predates the run, like
-# the one a --force replacement overwrites, is left alone.
+# Save the token last. A key migration needs the old identity if the token
+# install fails. Stage it alongside the target so rollback is just a rename.
 install_onboard_files() {
 	local work="$1" identity_file="$2" token_file="$3"
-	local identity_is_new=false
-	if [[ ! -e "$identity_file" ]]; then
-		identity_is_new=true
+	local previous=""
+	if [[ -f "$identity_file" ]]; then
+		previous="$(mktemp "$identity_file.XXXXXX")" || return 1
+		if ! cp "$identity_file" "$previous"; then
+			rm -f -- "$previous"
+			return 1
+		fi
 	fi
-	install_private_file "$work/identity.txt" "$identity_file" || return 1
+	if ! install_private_file "$work/identity.txt" "$identity_file"; then
+		[[ -z "$previous" ]] || rm -f -- "$previous"
+		return 1
+	fi
 	if ! install_private_file "$work/token.age" "$token_file"; then
-		if [[ "$identity_is_new" == true ]]; then
+		if [[ -n "$previous" ]]; then
+			mv -f "$previous" "$identity_file" ||
+				die "couldn't restore the previous identity for $token_file; it is saved at $previous"
+		else
 			rm -f -- "$identity_file"
 		fi
 		return 1
 	fi
+	[[ -z "$previous" ]] || rm -f -- "$previous"
 }
 
 onboard_fleet() {

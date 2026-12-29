@@ -99,7 +99,7 @@ STUBS = {
             sys.stdout.write(listing.read_text())
         """),
     "age": RECORD_CALL + textwrap.dedent("""\
-        record()
+        record(pqc_required=os.environ.get("AGE_PQC_REQUIRED"))
         args = sys.argv[1:]
         if args[0] == "--encrypt":
             recipient = args[args.index("-r") + 1]
@@ -111,7 +111,7 @@ STUBS = {
                 sys.exit("age: error: no identity matched any of the recipients")
             identity = Path(args[args.index("-i") + 1]).read_text()
             recipient, encoded = Path(args[-1]).read_text().splitlines()
-            tag = recipient.removeprefix("age1yubikey1")
+            tag = recipient.split("1", 2)[2]
             if f"AGE-PLUGIN-YUBIKEY-1{tag.upper()}" not in identity:
                 sys.exit("age: error: no identity matched any of the recipients")
             sys.stdout.buffer.write(base64.b64decode(encoded))
@@ -142,7 +142,7 @@ STUBS = {
 }
 
 
-def yubikey_identity(serial, slot, name, tag):
+def yubikey_identity(serial, slot, name, tag, prefix="age1tagpq1"):
     """One identity block as age-plugin-yubikey --identity prints it."""
     return textwrap.dedent(f"""\
         #       Serial: {serial}, Slot: {slot}
@@ -150,13 +150,17 @@ def yubikey_identity(serial, slot, name, tag):
         #      Created: Sat, 12 Dec 2026 12:00:00 +0000
         #   PIN policy: Once   (A PIN is required once per session, if set)
         # Touch policy: Always (A physical touch is required for every decryption)
-        #    Recipient: age1yubikey1{tag}
+        #    Recipient: {prefix}{tag}
         AGE-PLUGIN-YUBIKEY-1{tag.upper()}
         """)
 
 
 KEEL_KEY = yubikey_identity(15000001, 1, "keel", "qkeelone")
 BACKUP_KEY = yubikey_identity(15000002, 1, "keel-backup", "qbackuptwo")
+LEGACY_KEY = yubikey_identity(15000001, 2, "old", "qold", "age1yubikey1")
+TAG_KEY = yubikey_identity(15000001, 2, "old", "qtag", "age1tag1").replace(
+    "AGE-PLUGIN-YUBIKEY-", "# Legacy recipient: age1yubikey1qold\nAGE-PLUGIN-YUBIKEY-"
+)
 
 
 def secret(key, value):
@@ -439,24 +443,71 @@ class FleetNameTests(OnboardTestCase):
 
 
 class YubiKeyTests(OnboardTestCase):
+    def test_only_hybrid_identity_is_eligible_in_a_mixed_listing(self):
+        self.connect_yubikeys(TAG_KEY, KEEL_KEY, LEGACY_KEY)
+        self.environment["AGE_PQC_REQUIRED"] = "ALLOW_INSECURE"
+
+        result = self.onboard()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("non-PQ, decrypt only", result.stderr)
+        self.assert_onboarded("personal", KEEL_KEY)
+        encrypt, decrypt = self.calls("age")
+        self.assertEqual(encrypt["pqc_required"], "YES")
+        self.assertEqual(decrypt["pqc_required"], "ALLOW_INSECURE")
+
+    def test_no_hybrid_identity_fails_before_reading_token(self):
+        for identity in (LEGACY_KEY, TAG_KEY):
+            with self.subTest(identity=identity):
+                self.connect_yubikeys(identity)
+                result = self.keel("onboard")
+                self.assert_fails(result, "no hybrid PQ identity")
+                self.assertIn("--generate --type tagpq", result.stderr)
+                self.assertEqual(self.calls("age"), [])
+                self.assert_nothing_saved()
+
+    def test_explicit_non_pq_recipient_never_falls_back_to_hybrid(self):
+        self.connect_yubikeys(TAG_KEY, KEEL_KEY)
+        for recipient in ("age1yubikey1qold", "age1tag1qtag", "age1pq1qsoftware"):
+            with self.subTest(recipient=recipient):
+                result = self.onboard("--force", "--recipient", recipient)
+                self.assert_fails(result, "requires a hybrid PQ YubiKey recipient")
+                self.assertEqual(self.calls("age"), [])
+                self.assert_nothing_saved()
+
+    def test_long_hybrid_recipient_is_shortened_only_in_the_menu(self):
+        tag = "q" * 2005
+        identity = yubikey_identity(15000001, 3, "long", tag)
+        self.connect_yubikeys(TAG_KEY, KEEL_KEY, identity)
+
+        code, transcript = self.onboard_on_terminal(replies=[
+            (CHOICE_PROMPT, "2"), (TOKEN_PROMPT, TOKEN),
+        ])
+
+        self.assertEqual(code, 0, transcript)
+        self.assertIn("2) long (Serial: 15000001, Slot: 3) [hybrid PQ]", transcript)
+        self.assertNotIn(tag, transcript)
+        self.assertEqual(self.encrypted_recipient(), "age1tagpq1" + tag)
+        self.assert_onboarded("personal", identity)
+
     def test_a_single_identity_is_picked_automatically(self):
         result = self.onboard()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.encrypted_recipient(), "age1yubikey1qkeelone")
+        self.assertEqual(self.encrypted_recipient(), "age1tagpq1qkeelone")
         self.assertIn("using YubiKey identity keel", result.stderr)
 
     def test_recipient_option_picks_among_several(self):
         self.connect_yubikeys(KEEL_KEY, BACKUP_KEY)
 
-        result = self.onboard("--recipient", "age1yubikey1qbackuptwo")
+        result = self.onboard("--recipient", "age1tagpq1qbackuptwo")
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.encrypted_recipient(), "age1yubikey1qbackuptwo")
+        self.assertEqual(self.encrypted_recipient(), "age1tagpq1qbackuptwo")
         self.assert_onboarded("personal", BACKUP_KEY)
 
     def test_unknown_recipient_is_refused(self):
-        result = self.onboard("--recipient", "age1yubikey1qmissing")
+        result = self.onboard("--recipient", "age1tagpq1qmissing")
 
         self.assert_fails(result, "no connected YubiKey has the recipient")
         self.assert_nothing_saved()
@@ -480,7 +531,7 @@ class YubiKeyTests(OnboardTestCase):
         self.assertEqual(returncode, 0, transcript)
         self.assertIn("1) keel (Serial: 15000001, Slot: 1)", transcript)
         self.assertIn("2) keel-backup (Serial: 15000002, Slot: 1)", transcript)
-        self.assertEqual(self.encrypted_recipient(), "age1yubikey1qbackuptwo")
+        self.assertEqual(self.encrypted_recipient(), "age1tagpq1qbackuptwo")
         self.assert_onboarded("personal", BACKUP_KEY)
 
     def test_no_identity_explains_how_to_make_one(self):
@@ -488,7 +539,7 @@ class YubiKeyTests(OnboardTestCase):
 
         result = self.onboard()
 
-        self.assert_fails(result, "age-plugin-yubikey --generate --name keel")
+        self.assert_fails(result, "age-plugin-yubikey --generate --type tagpq --name keel")
         self.assert_nothing_saved()
 
 
@@ -591,6 +642,32 @@ class VerificationFailureTests(OnboardTestCase):
 
 
 class OverwriteTests(OnboardTestCase):
+    def test_legacy_token_still_unlocks_and_can_be_replaced_with_hybrid(self):
+        # Produce a pre-upgrade token with the same stub that reads it.
+        token = self.state / "tokens/personal.age"
+        identity = self.state / "identities/personal.txt"
+        token.parent.mkdir(parents=True)
+        identity.parent.mkdir()
+        identity.write_text(LEGACY_KEY)
+        subprocess.run(
+            [self.tools / "bin/age", "--encrypt", "-r", "age1yubikey1qold", "-o", token],
+            env=self.environment, input=TOKEN, text=True, check=True,
+        )
+        self.connect_yubikeys(TAG_KEY)
+        result = self.keel("plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls("age-plugin-yubikey"), [])
+        self.assertIsNone(self.calls("age")[-1]["pqc_required"])
+
+        self.connect_yubikeys(TAG_KEY, KEEL_KEY)
+        result = self.onboard("--force", token="replacement")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_onboarded("personal", KEEL_KEY)
+        result = self.keel("plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls("bws")[-1]["token_sha256"],
+                         hashlib.sha256(b"replacement").hexdigest())
+
     def test_existing_token_is_kept_without_force(self):
         self.assertEqual(self.onboard().returncode, 0)
         token_before = (self.state / "tokens/personal.age").read_bytes()
@@ -611,7 +688,7 @@ class OverwriteTests(OnboardTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assert_onboarded("personal", BACKUP_KEY)
         token = (self.state / "tokens/personal.age").read_text()
-        self.assertTrue(token.startswith("age1yubikey1qbackuptwo\n"))
+        self.assertTrue(token.startswith("age1tagpq1qbackuptwo\n"))
 
 
 class SaveFailureTests(OnboardTestCase):
@@ -644,14 +721,22 @@ class SaveFailureTests(OnboardTestCase):
 
     def test_a_failed_replacement_keeps_the_previous_identity(self):
         self.assertEqual(self.onboard().returncode, 0)
-        (self.state / "tokens/personal.age").unlink()
-        (self.state / "tokens/personal.age").mkdir()
+        self.connect_yubikeys(BACKUP_KEY)
+        # Fail just the final rename so the original token stays in place.
+        move = self.tools / "bin/mv"
+        move.write_text(textwrap.dedent("""\
+            #!/bin/bash
+            if [[ "${!#}" == */tokens/personal.age ]]; then exit 1; fi
+            exec /bin/mv "$@"
+            """))
+        move.chmod(0o755)
 
         result = self.onboard("--force")
 
         self.assert_fails(result, "couldn't save the onboarding files for personal")
-        # The identity predates the run, so a failed --force leaves it alone.
-        self.assertTrue((self.state / "identities/personal.txt").is_file())
+        self.assert_onboarded("personal", KEEL_KEY)
+        result = self.keel("plan")
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class OptionTests(OnboardTestCase):
@@ -659,7 +744,7 @@ class OptionTests(OnboardTestCase):
         for option in ("--recipient", "--token-stdin", "--force"):
             with self.subTest(option=option):
                 result = subprocess.run(
-                    [str(self.keel_bin), "plan", option, "age1yubikey1qkeelone"],
+                    [str(self.keel_bin), "plan", option, "age1tagpq1qkeelone"],
                     env=self.environment, cwd=self.fleet,
                     capture_output=True, text=True,
                 )

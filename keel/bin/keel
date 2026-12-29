@@ -79,8 +79,8 @@ Commands:
   onboard [--fleet <dir>] [--recipient <recipient>] [--token-stdin] [--force]
                                       Save this workstation's Bitwarden Secrets
                                       Manager access token for the fleet,
-                                      encrypted to a YubiKey, after checking
-                                      it can read tofu_state_passphrase.
+                                      encrypted to a hybrid PQ YubiKey, after
+                                      checking it can read tofu_state_passphrase.
   plan [--fleet <dir>] [ssh option] [-- <tofu args>]
                                       Run tofu plan and save it to tfplan.
   apply [--fleet <dir>] [-- <tofu args>]
@@ -137,8 +137,8 @@ Init options for a new fleet:
                        branch.
 
 Onboard options:
-  --recipient <r>    YubiKey age recipient (age1yubikey1...) to encrypt to,
-                     when more than one is connected.
+  --recipient <r>    Select a hybrid PQ YubiKey recipient (full age1tagpq1...
+                     key). Required without a terminal if several match.
   --token-stdin      Read the access token from stdin instead of prompting.
   --force            Replace the fleet's saved token.
 
