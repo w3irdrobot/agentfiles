@@ -16,6 +16,8 @@
       tags: [runtime]
     - role: git
       tags: [git]
+    - role: keyring
+      tags: [keyring]
     - role: claude
       when: keel_enable_claude | default(true) | bool
       tags: [claude]

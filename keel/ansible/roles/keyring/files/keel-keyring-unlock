@@ -1,0 +1,200 @@
+#!/usr/bin/env python3
+"""Unlock the systemd-managed GNOME Keyring daemon over its control socket.
+
+Uses the same binary unlock request as GNOME Keyring's PAM client
+(GKD_CONTROL_OP_UNLOCK). No second daemon is spawned, and no password is
+passed through arguments, environment variables, or files.
+"""
+
+import getpass
+import os
+from pathlib import Path
+import socket
+import stat
+import struct
+import subprocess
+import sys
+
+USAGE = """\
+Usage: keel-keyring-unlock [--status | --help]
+
+Unlock this user's GNOME login keyring over the systemd-managed daemon's
+control socket after a reboot. Prompts privately and never saves the password.
+--status checks only whether gnome-keyring-daemon.service is active, without
+starting services or prompting for a password.
+"""
+
+CONTROL_OP_UNLOCK = 1
+CONTROL_RESULT_OK = 0
+CONTROL_RESULT_DENIED = 1
+MAX_PASSWORD_BYTES = 8192
+
+
+def receive_exact(connection, length):
+    data = bytearray()
+    while len(data) < length:
+        chunk = connection.recv(length - len(data))
+        if not chunk:
+            raise RuntimeError("Keyring control socket closed unexpectedly")
+        data.extend(chunk)
+    return bytes(data)
+
+
+def runtime_env():
+    runtime_str = os.environ.get("XDG_RUNTIME_DIR", "")
+    if not runtime_str:
+        raise RuntimeError(
+            "No owned user runtime directory; reconnect with a normal SSH login."
+        )
+    runtime = Path(runtime_str)
+    try:
+        info = runtime.lstat()
+    except OSError as error:
+        raise RuntimeError(
+            "No owned user runtime directory; reconnect with a normal SSH login."
+        ) from error
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid():
+        raise RuntimeError(
+            "No owned user runtime directory; reconnect with a normal SSH login."
+        )
+    bus = runtime / "bus"
+    try:
+        bus_info = bus.lstat()
+    except OSError as error:
+        raise RuntimeError("User D-Bus socket is unavailable.") from error
+    if not stat.S_ISSOCK(bus_info.st_mode):
+        raise RuntimeError("User D-Bus socket is unavailable.")
+    env = dict(os.environ)
+    env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path={bus}"
+    return runtime, env
+
+
+def check_status(env):
+    # Avoid D-Bus auto-activation in status-only mode.
+    result = subprocess.run(
+        ["systemctl", "--user", "is-active", "--quiet",
+         "gnome-keyring-daemon.service"],
+        env=env,
+        check=False,
+    )
+    if result.returncode == 0:
+        print("Keyring: service active (unlock status not checked)")
+        return 0
+    print("Keyring: service inactive")
+    return 1
+
+
+def peer_is_systemd(peer_pid):
+    if peer_pid <= 0:
+        return False
+    try:
+        return Path(f"/proc/{peer_pid}/comm").read_text().strip() == "systemd"
+    except OSError:
+        return False
+
+
+def unlock_keyring(runtime, env):
+    if not sys.stdin.isatty():
+        raise RuntimeError(
+            "Unlock requires an interactive terminal (connect with `keel ssh` or `ssh -t`)."
+        )
+    subprocess.run(
+        ["systemctl", "--user", "start", "gnome-keyring-daemon.service"],
+        env=env,
+        check=True,
+    )
+    path = runtime / "keyring/control"
+    info = path.lstat()
+    if not stat.S_ISSOCK(info.st_mode) or info.st_uid != os.getuid():
+        raise RuntimeError("Keyring control socket has unexpected type or ownership")
+    pid = int(
+        subprocess.check_output(
+            [
+                "systemctl", "--user", "show", "gnome-keyring-daemon.service",
+                "--property=MainPID", "--value",
+            ],
+            env=env,
+            text=True,
+        ).strip()
+    )
+    if pid <= 0:
+        raise RuntimeError("The systemd-managed keyring daemon is not running")
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(15)
+        connection.connect(str(path))
+        peer_pid, peer_uid, _ = struct.unpack(
+            "3i",
+            connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12),
+        )
+        # Socket activation reports the creating user manager as the peer,
+        # whereas a directly bound socket reports the daemon itself.
+        if peer_uid != os.getuid() or (peer_pid != pid and not peer_is_systemd(peer_pid)):
+            raise RuntimeError(
+                "Control socket does not belong to the systemd-managed keyring. "
+                "The duplicate-daemon/socket setup needs repair before retrying"
+            )
+        # GNOME's server authenticates the peer using this NUL byte + SO_PEERCRED.
+        connection.sendall(b"\0")
+        print("Enter the keyring password (first unlock creates the login keyring).",
+              file=sys.stderr)
+        password = getpass.getpass("Keyring password: ")
+        if not password:
+            raise RuntimeError("Refusing an empty keyring password")
+        encoded = password.encode("utf-8")
+        del password
+        if len(encoded) > MAX_PASSWORD_BYTES:
+            raise RuntimeError("Keyring password exceeds the supported length")
+        # Network-order: packet length, UNLOCK opcode (1), string byte length.
+        request = (
+            struct.pack("!III", 12 + len(encoded), CONTROL_OP_UNLOCK, len(encoded))
+            + encoded
+        )
+        connection.sendall(request)
+        del request, encoded
+        length, result = struct.unpack("!II", receive_exact(connection, 8))
+        if length != 8:
+            raise RuntimeError("Unexpected keyring control response")
+        if result == CONTROL_RESULT_DENIED:
+            raise RuntimeError(
+                "GNOME Keyring rejected that password; existing keyring preserved"
+            )
+        if result != CONTROL_RESULT_OK:
+            raise RuntimeError("GNOME Keyring could not complete the unlock request")
+    print("Keyring: unlocked")
+    return 0
+
+
+def main(argv):
+    status_only = False
+    if len(argv) == 1:
+        if argv[0] in ("--help", "-h"):
+            sys.stdout.write(USAGE)
+            return 0
+        if argv[0] == "--status":
+            status_only = True
+        else:
+            sys.stderr.write(USAGE)
+            return 2
+    elif len(argv) > 1:
+        sys.stderr.write(USAGE)
+        return 2
+
+    if os.geteuid() == 0:
+        print("Run as the normal execution user, not root.", file=sys.stderr)
+        return 1
+
+    runtime, env = runtime_env()
+    if status_only:
+        return check_status(env)
+    return unlock_keyring(runtime, env)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+        print(f"Keyring unlock failed: {error}", file=sys.stderr)
+        sys.exit(1)
+    except (KeyboardInterrupt, EOFError):
+        print("\nKeyring unlock cancelled.", file=sys.stderr)
+        sys.exit(1)

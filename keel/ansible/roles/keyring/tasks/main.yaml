@@ -1,0 +1,128 @@
+---
+# Headless GNOME Keyring setup providing org.freedesktop.secrets over the
+# execution user's persistent D-Bus session bus, plus an interactive control-
+# socket unlock helper for SSH-key logins after a reboot.
+
+- name: Install GNOME Keyring and libsecret
+  ansible.builtin.dnf:
+    name: "{{ keel_keyring_packages }}"
+    state: present
+  register: keel_keyring_packages_install
+
+# Manage each parent directory so Ansible never leaves ~/.local or
+# ~/.local/share owned by root when this role runs standalone.
+- name: Ensure the execution user's local directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "{{ keel_exec_home }}/.local"
+    - "{{ keel_exec_home }}/.local/bin"
+    - "{{ keel_exec_home }}/.local/share"
+
+- name: Ensure the execution user's D-Bus service directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0700"
+  loop:
+    - "{{ keel_exec_home }}/.local/share/dbus-1"
+    - "{{ keel_keyring_dbus_dir }}"
+
+# The packaged /usr/share/dbus-1/services/org.freedesktop.secrets.service omits
+# SystemdService=, so D-Bus activation can spawn a second unmanaged daemon.
+# Overriding it in the user's session dir routes activation to the systemd unit.
+- name: Route org.freedesktop.secrets D-Bus activation to systemd
+  ansible.builtin.copy:
+    src: org.freedesktop.secrets.service
+    dest: "{{ keel_keyring_dbus_service }}"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0600"
+
+- name: Install keel-keyring-unlock
+  ansible.builtin.copy:
+    src: keel-keyring-unlock
+    dest: "{{ keel_keyring_unlock_helper }}"
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+
+- name: Ensure the execution user's systemd user directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    mode: "0755"
+  loop:
+    - "{{ keel_exec_home }}/.config"
+    - "{{ keel_exec_home }}/.config/systemd"
+    - "{{ keel_keyring_unit_dir }}"
+    - "{{ keel_keyring_default_wants_dir }}"
+
+# Upstream gnome-keyring-daemon.service only sets WantedBy=graphical-session-pre.target,
+# which never activates on a headless lingering user session (and distro presets
+# already mark it enabled there, so plain `systemd_service: enabled: true` won't
+# add a default.target link). Wire it into default.target.wants explicitly.
+- name: Wire gnome-keyring-daemon.service into default.target
+  ansible.builtin.file:
+    src: "{{ keel_keyring_unit_source }}"
+    dest: "{{ keel_keyring_default_wants_link }}"
+    state: link
+    owner: "{{ keel_exec_user }}"
+    group: "{{ keel_exec_user }}"
+    follow: false
+    force: true
+  register: keel_keyring_wants
+
+- name: Look up the execution user's UID
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ keel_exec_user }}"
+
+- name: Wait for the execution user's systemd bus
+  ansible.builtin.wait_for:
+    path: "{{ keel_keyring_bus }}"
+    timeout: 30
+  when: not ansible_check_mode
+
+- name: Check for the execution user's systemd bus
+  ansible.builtin.stat:
+    path: "{{ keel_keyring_bus }}"
+  register: keel_keyring_user_bus
+  when: ansible_check_mode
+
+# In --check, systemd can't inspect units that aren't installed yet or reach a
+# bus that doesn't exist yet, so this waits for a real run. Never restart the
+# daemon on reruns: restarting locks an already-unlocked keyring.
+- name: Manage the GNOME Keyring user units
+  become: true
+  become_user: "{{ keel_exec_user }}"
+  environment: "{{ keel_keyring_systemd_env }}"
+  when: >-
+    not (ansible_check_mode
+         and ((keel_keyring_packages_install is defined
+               and keel_keyring_packages_install is changed)
+              or keel_keyring_wants is changed
+              or not keel_keyring_user_bus.stat.exists))
+  block:
+    - name: Enable and start gnome-keyring-daemon.socket
+      ansible.builtin.systemd_service:
+        name: gnome-keyring-daemon.socket
+        scope: user
+        enabled: true
+        state: started
+        daemon_reload: "{{ keel_keyring_wants is changed }}"
+
+    - name: Enable and start gnome-keyring-daemon.service
+      ansible.builtin.systemd_service:
+        name: gnome-keyring-daemon.service
+        scope: user
+        enabled: true
+        state: started

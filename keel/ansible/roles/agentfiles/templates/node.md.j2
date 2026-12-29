@@ -62,6 +62,9 @@ file alone, so edit it here when the node changes.
 {% endif %}
 - Keel pins the provider CLIs and node tools and turns off their self-updates.
   Upgrades come from the operator's `keel configure`, not from the node.
+- GNOME Keyring (`gnome-keyring` + `secret-tool`) provides the freedesktop
+  Secret Service (`org.freedesktop.secrets`) via `gnome-keyring-daemon.service`;
+  after a reboot, unlock it interactively with `~/.local/bin/keel-keyring-unlock`.
 
 ## Git
 

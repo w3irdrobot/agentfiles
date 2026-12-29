@@ -78,7 +78,7 @@ class SitePlaybookTest(unittest.TestCase):
             )
         roles = plays[0]["roles"]
         expected_order = [
-            "base", "tailscale", "nix", "runtime", "git",
+            "base", "tailscale", "nix", "runtime", "git", "keyring",
             "claude", "codex", "agy", "maple", "paseo", "anytype", "gui",
             "playwright", "agentfiles", "hindsight_server",
         ]

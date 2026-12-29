@@ -455,6 +455,25 @@ class VerifyTestCase(unittest.TestCase):
             bin_dir / "systemctl",
             "#!/bin/bash\nexit 0\n",
         )
+        write_exec(bin_dir / "gnome-keyring-daemon", "#!/bin/bash\nexit 0\n")
+        write_exec(bin_dir / "secret-tool", "#!/bin/bash\nexit 0\n")
+        write_exec(local_bin / "keel-keyring-unlock", "#!/bin/bash\nexit 0\n")
+        dbus_override = (
+            home / ".local/share/dbus-1/services/org.freedesktop.secrets.service"
+        )
+        dbus_override.parent.mkdir(parents=True, exist_ok=True)
+        dbus_override.write_text(
+            "[D-BUS Service]\n"
+            "Name=org.freedesktop.secrets\n"
+            "Exec=/usr/bin/gnome-keyring-daemon --start --foreground --components=secrets\n"
+            "SystemdService=gnome-keyring-daemon.service\n"
+        )
+        wants_link = (
+            home / ".config/systemd/user/default.target.wants/gnome-keyring-daemon.service"
+        )
+        wants_link.parent.mkdir(parents=True, exist_ok=True)
+        wants_link.unlink(missing_ok=True)
+        wants_link.symlink_to("/usr/lib/systemd/user/gnome-keyring-daemon.service")
 
         # Real git config using include.path, matching roles/git.
         git_dir = home / ".config/git"
@@ -1082,7 +1101,12 @@ class VerifyTestCase(unittest.TestCase):
             self.node_home / ".gemini/config/AGENTS.md",
         ):
             path.unlink()
-        write_exec(self.node_bin / "systemctl", "#!/bin/bash\nexit 3\n")
+        write_exec(
+            self.node_bin / "systemctl",
+            "#!/bin/bash\n"
+            'if [[ "$*" == *gnome-keyring-daemon.* ]]; then exit 0; fi\n'
+            "exit 3\n",
+        )
 
         result = self.keel("verify", "personal-1")
         self.assertEqual(result.returncode, 0, msg=result.stdout + result.stderr)
@@ -2480,6 +2504,41 @@ class VerifyTestCase(unittest.TestCase):
 
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("[fail] hindsight: the primary's Tailscale IPv4 is unavailable", result.stdout)
+
+    def test_keyring_verify_reports_ok_on_healthy_node(self):
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(
+            "[ok] keyring: gnome-keyring-daemon active, secret-tool and keel-keyring-unlock installed",
+            result.stdout,
+        )
+
+    def test_keyring_verify_reports_missing_override_wants_and_inactive_service(self):
+        (
+            self.node_home
+            / ".local/share/dbus-1/services/org.freedesktop.secrets.service"
+        ).unlink()
+        (
+            self.node_home
+            / ".config/systemd/user/default.target.wants/gnome-keyring-daemon.service"
+        ).unlink()
+        write_exec(
+            self.node_bin / "systemctl",
+            "#!/bin/bash\n"
+            'if [[ "$*" == *gnome-keyring-daemon.service* ]]; then exit 3; fi\n'
+            "exit 0\n",
+        )
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn(
+            "[fail] keyring: org.freedesktop.secrets D-Bus systemd override missing; "
+            "default.target.wants/gnome-keyring-daemon.service link missing; "
+            "gnome-keyring-daemon.service not active; run `keel configure`",
+            result.stdout,
+        )
 
 
 if __name__ == "__main__":
