@@ -30,8 +30,8 @@ PASEO_CONFIG = ROLES_DIR / "paseo/files/keel-paseo-config"
 PASEO_INSTALL = ROLES_DIR / "paseo/files/keel-paseo-install"
 PIN_DIR = ROLES_DIR / "paseo/files/paseo"
 PASEO_PACKAGE = "@getpaseo/cli"
-PINNED_VERSION = "0.22.4"
-NEW_VERSION = "0.22.5"
+PINNED_VERSION = "0.23.0"
+NEW_VERSION = "0.23.1"
 MARKER = ".keel-installed"
 TAILSCALE_IP = "100.70.1.5"
 LISTEN = f"{TAILSCALE_IP}:6767"
@@ -341,6 +341,7 @@ def expected_providers(home, claude=True, codex=True, agy=True, maple=True):
         "copilot": disabled,
         "opencode": disabled,
         "muse": disabled,
+        "mistral-vibe": disabled,
         "pi": disabled,
         "omp": disabled,
         "maple": (

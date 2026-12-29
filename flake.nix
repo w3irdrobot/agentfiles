@@ -34,19 +34,19 @@
       capstanPnpm =
         pkgs:
         let
-          version = "12.10.0";
+          version = "12.31.0";
           asset = {
             x86_64-linux = {
               platform = "linux-x64";
-              hash = "sha256-VPcWfh1dA1zdg+zRqPTQbue7YsrwRjA8gRD7En+IEgc=";
+              hash = "sha256-2USwHl/XYv7zK3Do/8+/Uv9Z08TWjzwLASKk0kygfGo=";
             };
             aarch64-linux = {
               platform = "linux-arm64";
-              hash = "sha256-W32pQGwGBO8/YnInjZESWa5gTXlSKvl+37uYuVRxbZk=";
+              hash = "sha256-W8K1S0hAUnqUkERZU8c8FWEwQvkKF6BGqoDQHqdncyc=";
             };
             aarch64-darwin = {
               platform = "darwin-arm64";
-              hash = "sha256-s20q8nJC4ZCzDJv2IfunjkjxDMgw4gA+1dw+xuAQCvA=";
+              hash = "sha256-yBY9SFZxanvUDABIkB1iA+E52mK8ETM5GC/f3u2ScPk=";
             };
           }.${pkgs.stdenv.hostPlatform.system};
         in
