@@ -7,8 +7,9 @@ local_store = "/home/{{ keel_exec_user }}/.cache/kache"
 local_only = {{ 'false' if kache_remote_active else 'true' }}
 local_max_size = "{{ keel_kache_max_size }}"
 
-# Cache-internal GC is allowed; project build outputs stay untouched.
+# Allow cache GC but never clean a project's build outputs.
 auto_gc = true
+auto_clean_outdated_units = false
 auto_clean_orphaned_targets = false
 auto_clean_idle_targets_days = 0
 auto_clean_unused_units_days = 0
@@ -16,10 +17,11 @@ auto_clean_superseded_executables = 0
 auto_recover_targets = false
 auto_share_target_files = false
 
-# Keep Kache focused on artifact caching, not scheduling or seeding.
+# Seed fresh targets with dependencies. Keep compiler state private.
 scheduler = false
-seed_new_targets = false
+seed_new_targets = true
 seed_incremental = false
+build_script_omit_checkout_mtime = false
 {% if kache_remote_active %}
 
 [cache.remote]
