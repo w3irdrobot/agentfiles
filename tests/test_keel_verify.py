@@ -458,6 +458,16 @@ class VerifyTestCase(unittest.TestCase):
         write_exec(bin_dir / "gnome-keyring-daemon", "#!/bin/bash\nexit 0\n")
         write_exec(bin_dir / "secret-tool", "#!/bin/bash\nexit 0\n")
         write_exec(local_bin / "keel-keyring-unlock", "#!/bin/bash\nexit 0\n")
+        keyring_locked = "false" if logged_in else "true"
+        write_exec(
+            bin_dir / "busctl",
+            "#!/bin/bash\n"
+            'if [[ "$*" == *"org.freedesktop.secrets"* && "$*" == *" Locked" ]]; then\n'
+            f'  echo "b {keyring_locked}"\n'
+            "  exit 0\n"
+            "fi\n"
+            "exit 1\n",
+        )
         dbus_override = (
             home / ".local/share/dbus-1/services/org.freedesktop.secrets.service"
         )
@@ -2513,6 +2523,31 @@ class VerifyTestCase(unittest.TestCase):
             "[ok] keyring: gnome-keyring-daemon active, secret-tool and keel-keyring-unlock installed",
             result.stdout,
         )
+        self.assertIn(
+            "[todo] Keyring: locked; ssh to node and run `keel-keyring-unlock`",
+            result.stdout,
+        )
+
+    def test_keyring_verify_checklist_reports_unlocked_and_uninitialized(self):
+        write_exec(
+            self.node_bin / "busctl",
+            "#!/bin/bash\n"
+            '[[ "$*" == *"org.freedesktop.secrets /org/freedesktop/secrets/aliases/default org.freedesktop.Secret.Collection Locked" ]] && echo "b false"\n',
+        )
+        unlocked = self.keel("verify", "personal-1")
+        self.assertEqual(unlocked.returncode, 0, unlocked.stdout + unlocked.stderr)
+        self.assertIn("[done] Keyring: unlocked", unlocked.stdout)
+        self.assertNotIn("[todo] Keyring:", unlocked.stdout)
+
+        write_exec(self.node_bin / "busctl", "#!/bin/bash\nexit 1\n")
+        uninitialized = self.keel("verify", "personal-1")
+        self.assertEqual(
+            uninitialized.returncode, 0, uninitialized.stdout + uninitialized.stderr
+        )
+        self.assertIn(
+            "[todo] Keyring: locked or not initialized; ssh to node and run `keel-keyring-unlock`",
+            uninitialized.stdout,
+        )
 
     def test_keyring_verify_reports_missing_override_wants_and_inactive_service(self):
         (
@@ -2529,6 +2564,12 @@ class VerifyTestCase(unittest.TestCase):
             'if [[ "$*" == *gnome-keyring-daemon.service* ]]; then exit 3; fi\n'
             "exit 0\n",
         )
+        write_exec(
+            self.node_bin / "busctl",
+            "#!/bin/bash\n"
+            'touch "$HOME/busctl-called"\n'
+            "exit 1\n",
+        )
 
         result = self.keel("verify", "personal-1")
 
@@ -2539,6 +2580,7 @@ class VerifyTestCase(unittest.TestCase):
             "gnome-keyring-daemon.service not active; run `keel configure`",
             result.stdout,
         )
+        self.assertFalse((self.node_home / "busctl-called").exists())
 
 
 if __name__ == "__main__":
