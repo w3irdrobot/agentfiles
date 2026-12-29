@@ -1,0 +1,26 @@
+---
+keel_exec_home: "/home/{{ keel_exec_user }}"
+
+# Fedora packages for the freedesktop Secret Service (org.freedesktop.secrets).
+# Fedora ships `secret-tool` inside `libsecret` (Debian splits it into
+# `libsecret-tools`).
+keel_keyring_packages:
+  - gnome-keyring
+  - libsecret
+
+keel_keyring_dbus_dir: "{{ keel_exec_home }}/.local/share/dbus-1/services"
+keel_keyring_dbus_service: "{{ keel_keyring_dbus_dir }}/org.freedesktop.secrets.service"
+
+keel_keyring_unit_dir: "{{ keel_exec_home }}/.config/systemd/user"
+keel_keyring_default_wants_dir: "{{ keel_keyring_unit_dir }}/default.target.wants"
+keel_keyring_unit_source: /usr/lib/systemd/user/gnome-keyring-daemon.service
+keel_keyring_default_wants_link: "{{ keel_keyring_default_wants_dir }}/gnome-keyring-daemon.service"
+
+keel_keyring_unlock_helper: "{{ keel_exec_home }}/.local/bin/keel-keyring-unlock"
+
+# A become session has no login session of its own.
+keel_keyring_runtime_dir: "/run/user/{{ ansible_facts.getent_passwd[keel_exec_user][1] }}"
+keel_keyring_bus: "{{ keel_keyring_runtime_dir }}/bus"
+keel_keyring_systemd_env:
+  XDG_RUNTIME_DIR: "{{ keel_keyring_runtime_dir }}"
+  DBUS_SESSION_BUS_ADDRESS: "unix:path={{ keel_keyring_bus }}"

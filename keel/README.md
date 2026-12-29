@@ -219,7 +219,7 @@ folders must hold a valid public key, or the run stops before Ansible), writes
 the pinned `ansible-playbook` against `keel/ansible/site.yaml` from this
 checkout.
 
-`site.yaml` runs two plays. The first runs fourteen roles in order (each
+`site.yaml` runs two plays. The first runs fifteen roles in order (each
 tagged with its role name), then `hindsight_server` on a `hindsight: true`
 primary; the second runs `hindsight_client` on every `hindsight: true` node
 once the first play has finished everywhere (both tagged `hindsight`, see
@@ -263,6 +263,13 @@ inventory group, which lists the nodes you asked to configure:
   in, and when `git_signing: true` generates a node-local
   `~/.ssh/id_ed25519_signing` key (`0600`, never overwritten), enables SSH
   signing, and writes `~/.config/git/allowed_signers` (D-056).
+- **`keyring`:** Installs `gnome-keyring` and `libsecret` (`secret-tool`),
+  overrides `~/.local/share/dbus-1/services/org.freedesktop.secrets.service` so
+  D-Bus activation uses `gnome-keyring-daemon.service`, wires
+  `gnome-keyring-daemon.service` into `default.target.wants` so it starts on a
+  headless lingering session, enables and starts both the socket and service,
+  and installs `~/.local/bin/keel-keyring-unlock` to unlock (or initialize) the
+  login keyring over the control socket after a reboot.
 - **`claude`, `codex`, `agy`:** Run when enabled in `keel.yaml`. `claude` and
   `codex` build `keel-claude-code` and `keel-codex` from the synced flake
   (linking every executable in `codex`'s `bin/`, including
@@ -422,6 +429,9 @@ for execution-user checks) for every enabled component (D-058):
   (D-066).
 - `keel-node-tools`, rootless `podman` + `podman-compose`, `kache` + Cargo
   config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
+  GNOME Keyring (`gnome-keyring-daemon`, `secret-tool`,
+  `keel-keyring-unlock`, D-Bus systemd override, `default.target.wants` link,
+  and active socket/service),
   enabled agent CLIs (`claude`, `codex`, `agy` with auto-update disabled),
   Maple Agent's version and user service on x86_64 (with a `[note]` when the
   feed has a newer version and a `[note]` when an upgrade is staged and

@@ -1010,10 +1010,8 @@ verify_maple_remote() {
 	fi
 }
 
-if [[ "$enable_pull_timer" == "true" || "$enable_maple" == "true" || "$enable_paseo" == "true" || "$enable_anytype" == "true" ]]; then
-	export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
-	export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
-fi
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+export DBUS_SESSION_BUS_ADDRESS="${DBUS_SESSION_BUS_ADDRESS:-unix:path=$XDG_RUNTIME_DIR/bus}"
 
 if [[ "$enable_maple" == "true" ]]; then
 	maple_arch="$(uname -m)"
@@ -1520,6 +1518,37 @@ if [[ "$enable_playwright" == "true" ]]; then
 	else
 		emit FAIL "playwright: missing $(join_by ', ' "${missing_playwright[@]}"); run \`keel configure\`"
 	fi
+fi
+
+# 13. GNOME Keyring
+keyring_errors=()
+if ! command -v gnome-keyring-daemon >/dev/null 2>&1; then
+	keyring_errors+=("gnome-keyring-daemon missing")
+fi
+if ! command -v secret-tool >/dev/null 2>&1; then
+	keyring_errors+=("secret-tool missing")
+fi
+if [[ ! -x "$HOME/.local/bin/keel-keyring-unlock" ]]; then
+	keyring_errors+=("~/.local/bin/keel-keyring-unlock missing")
+fi
+keyring_dbus_override="$HOME/.local/share/dbus-1/services/org.freedesktop.secrets.service"
+if [[ ! -r "$keyring_dbus_override" ]] ||
+	! grep -Eq '^[[:space:]]*SystemdService=gnome-keyring-daemon\.service[[:space:]]*$' "$keyring_dbus_override"; then
+	keyring_errors+=("org.freedesktop.secrets D-Bus systemd override missing")
+fi
+if [[ ! -L "$HOME/.config/systemd/user/default.target.wants/gnome-keyring-daemon.service" ]]; then
+	keyring_errors+=("default.target.wants/gnome-keyring-daemon.service link missing")
+fi
+if ! systemctl --user is-active --quiet gnome-keyring-daemon.socket 2>/dev/null; then
+	keyring_errors+=("gnome-keyring-daemon.socket not active")
+fi
+if ! systemctl --user is-active --quiet gnome-keyring-daemon.service 2>/dev/null; then
+	keyring_errors+=("gnome-keyring-daemon.service not active")
+fi
+if ((${#keyring_errors[@]} == 0)); then
+	emit OK "keyring: gnome-keyring-daemon active, secret-tool and keel-keyring-unlock installed"
+else
+	emit FAIL "keyring: $(join_by '; ' "${keyring_errors[@]}"); run \`keel configure\`"
 fi
 EOF
 	)"; then
