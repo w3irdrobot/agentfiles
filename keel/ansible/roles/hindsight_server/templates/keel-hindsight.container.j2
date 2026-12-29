@@ -12,6 +12,10 @@ ContainerName=keel-hindsight
 # Prefer the routable bridge for the published port.
 Network=keel-hindsight-egress.network
 Network=keel-hindsight.network
+{% if keel_enable_hindsight_maple_proxy | bool %}
+# Reach the host-side maple-agent proxy through pasta's loopback mapping.
+AddHost=keel-hindsight-maple-proxy:{{ keel_hindsight_pasta_loopback_ip }}
+{% endif %}
 Volume=keel-hindsight-cache.volume:/home/hindsight/.cache
 PublishPort={{ keel_hindsight_tailscale_ipv4 | default('192.0.2.1', true) }}:{{ keel_hindsight_port }}:8888
 PodmanArgs=--shm-size=1g

@@ -1579,10 +1579,11 @@ EOF
 }
 
 # Hindsight checks for a node with hindsight: true. On the primary they cover
-# the Quadlet services, the private state files, and /health; on every
-# Hindsight node they cover the pinned client, coding-agent.json, harness
-# wiring, and an authenticated request. The API token is read from
-# coding-agent.json inside Python and never printed or put in argv.
+# the Hindsight services (Quadlets plus host maple-agent proxy when enabled),
+# the private state files, and /health; on every Hindsight node they cover the
+# pinned client, coding-agent.json, harness wiring, and an authenticated
+# request. The API token is read from coding-agent.json inside Python and never
+# printed or put in argv.
 verify_run_hindsight_probe() {
 	local address="$1" exec_user="$2" node_role="$3" primary_ip="$4"
 	local enable_maple_proxy="$5" enable_claude="$6" enable_codex="$7"
@@ -1610,6 +1611,7 @@ enable_codex="$5"
 enable_agy="$6"
 pinned_version="$7"
 port=8888
+proxy_port=8889
 
 case ":${PATH:-}:" in
 *":$HOME/.local/bin:"*) ;;
@@ -1734,6 +1736,16 @@ if [[ "$node_role" == "primary" ]]; then
 		emit OK "hindsight server: $api_url/health returned 200"
 	else
 		emit FAIL "hindsight server: $api_url/health returned ${health:-nothing}"
+	fi
+
+	if [[ "$enable_maple_proxy" == "true" ]]; then
+		proxy_url="http://127.0.0.1:$proxy_port"
+		proxy_health="$(python3 -I -c "$hindsight_py" health "$proxy_url" </dev/null 2>/dev/null || true)"
+		if [[ "$proxy_health" == "200" ]]; then
+			emit OK "hindsight server: $proxy_url/health returned 200"
+		else
+			emit FAIL "hindsight server: $proxy_url/health returned ${proxy_health:-nothing}"
+		fi
 	fi
 fi
 

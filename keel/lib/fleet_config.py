@@ -363,6 +363,11 @@ def validate_fleet_invariants(nodes, values_by_node, primary_node, config_path):
             "requires podman: true on the primary"
         )
     uses_maple_proxy = primary_values["hindsight_maple_proxy"]
+    if uses_maple_proxy and not primary_values["maple"]:
+        raise ConfigError(
+            f"{config_path}: {primary_node} has hindsight_maple_proxy: true, "
+            "which requires maple: true on the primary"
+        )
     has_base_url = bool(primary_values["hindsight_llm_base_url"])
     if uses_maple_proxy and has_base_url:
         raise ConfigError(

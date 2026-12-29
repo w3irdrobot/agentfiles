@@ -493,14 +493,33 @@ which is off until `hindsight: true` (D-114):
   and passes it only in `ansible-playbook`'s environment as
   `KEEL_HINDSIGHT_LLM_API_KEY`. The primary generates its Postgres password
   and fleet API token once (`0600` under `~/.local/state/keel/hindsight/`).
-- **Server (D-115):** `hindsight_server` runs on the primary as rootless
-  Podman Quadlets: seven files for two networks, two volumes, and three
-  containers. `keel-hindsight.network` is `Internal=true` and is the only
-  network Postgres joins; the `keel-hindsight-egress.network` bridge carries
-  Maple Proxy and the API out. Postgres's health check uses `pg_isready -h
-  127.0.0.1`. The API publishes only `<primary Tailscale IPv4>:8888`, has
-  `StopTimeout=60` inside `TimeoutStopSec=75`, and requires the API token.
-  Images are pinned by tag and digest in the role's `vars/main.yaml`.
+- **Server (D-115, amended for `maple-agent proxy`):** `hindsight_server` runs
+  Postgres and the Hindsight API on the primary as rootless Podman Quadlets
+  (six files for two networks, two volumes, and two containers) plus, when
+  `hindsight_maple_proxy: true` (the default, requiring `maple: true`), a
+  host-side `keel-hindsight-maple-proxy.service` running
+  `~/.local/bin/maple-agent proxy --host 127.0.0.1 --port 8889` with no
+  fallback key and no CORS. `keel-hindsight.network` is `Internal=true` and is
+  the only network Postgres joins; `keel-hindsight-egress.network` carries the
+  API container out for `PublishPort`, model downloads, custom endpoints, and
+  host loopback access. A Podman drop-in at
+  `~/.config/containers/containers.conf.d/50-keel-hindsight.conf` adds
+  `pasta_options = ["--map-gw", "--map-host-loopback", "169.254.1.3", {append = true}]`,
+  and `keel-hindsight.container` maps `keel-hindsight-maple-proxy` to
+  `169.254.1.3` via `AddHost=`, so the API reaches host `127.0.0.1:8889`
+  without binding the proxy to Tailscale or the LAN.
+  `keel-hindsight-maple-proxy.service` orders `After=maple-agent.service`
+  (without `Requires=`/`PartOf=`) so a boot-time staged Maple Agent upgrade
+  swaps before the proxy starts while keeping their lifecycles independent;
+  `maple-agent.service` remains the sole owner of `keel-activate-maple-agent`,
+  and after a manual `maple-agent.service` restart the proxy picks up the new
+  binary when restarted or on reboot. Existing primaries automatically stop and
+  remove the old `keel-hindsight-maple-proxy.container` Quadlet and
+  `ghcr.io/mapleprivacylabs/maple-proxy` image. Postgres's health check uses
+  `pg_isready -h 127.0.0.1`. The API publishes only
+  `<primary Tailscale IPv4>:8888`, has `StopTimeout=60` inside
+  `TimeoutStopSec=75`, and requires the API token. Remaining container images
+  are pinned by tag and digest in the role's `vars/main.yaml`.
 - **Client (D-117):** `hindsight_client` installs the pinned
   `@vectorize-io/hindsight-coding-agents` the `keel-paseo-npm` way, links
   `keel-node` to `~/.local/bin/node`, wires the enabled harnesses, and merges
@@ -512,9 +531,11 @@ which is off until `hindsight: true` (D-114):
   the primary to the inventory outside that group so the lookup still works.
   Fresh nodes finish Hindsight in the post-join pass alongside Paseo.
 - **Verify:** `keel verify` checks the primary's services, state-file modes,
-  and `/health`, and every Hindsight node's `node:sqlite`, pinned client,
-  `coding-agent.json`, harness wiring, and an authenticated
-  `GET /v1/default/banks`, reading the token only inside Python on the node.
+  `/health` on `<primary Tailscale IPv4>:8888`, and (with
+  `hindsight_maple_proxy: true`) `/health` on `127.0.0.1:8889`, and every
+  Hindsight node's `node:sqlite`, pinned client, `coding-agent.json`, harness
+  wiring, and an authenticated `GET /v1/default/banks`, reading the token only
+  inside Python on the node.
 
 Linux only, with a post-merge live trial instead of a mid-plan gate (D-118).
 
@@ -560,6 +581,21 @@ run.
 Applying only a saved plan adds a step, and `--bootstrap-ssh` moves to `plan`.
 In return, what I reviewed is exactly what gets applied, and `apply` needs no
 prompt.
+
+Running Hindsight's Maple Proxy as host-side `maple-agent proxy` bound to
+`127.0.0.1:8889` drops a separately pinned container image and reuses the
+Minisign-verified Maple Agent install Keel already manages, without exposing
+the proxy on Tailscale or the LAN (which binding `0.0.0.0`, the VPC/LAN IP for
+default `host.containers.internal`, or the Tailscale IP would do). Reaching
+host loopback from the bridge-networked API container uses a user-level Podman
+drop-in (`pasta_options = ["--map-gw", "--map-host-loopback", "169.254.1.3", {append = true}]`),
+avoiding root dummy interfaces and host firewall rules, `podman unshare
+--rootless-netns` lifecycle fragility, or breaking Postgres's `Internal=true`
+bridge isolation. In return, any non-internal rootless Podman container run by
+`agent` can reach host `127.0.0.1` at `169.254.1.3` (acceptable under D-020's
+single-user trust boundary, and `maple-agent proxy` carries no fallback key),
+and container-to-proxy reachability depends on Podman's `pasta` backend
+(default on Fedora 45).
 
 ## Open questions
 

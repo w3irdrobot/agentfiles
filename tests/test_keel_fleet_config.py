@@ -794,6 +794,38 @@ class HindsightTests(FleetConfigTestCase):
             "https://inference.example.com/v1",
         )
 
+    def test_primary_hindsight_maple_proxy_requires_maple_on_the_primary(self):
+        for section in ("defaults", "nodes"):
+            with self.subTest(section=section):
+                if section == "defaults":
+                    config = "defaults:\n  hindsight: true\n  maple: false\n"
+                else:
+                    config = """
+                        defaults:
+                          hindsight: true
+                        nodes:
+                          fleet-1:
+                            maple: false
+                    """
+                result = self.run_config(config=config)
+
+                self.assert_invalid(
+                    result,
+                    "fleet-1 has hindsight_maple_proxy: true, which requires "
+                    "maple: true on the primary",
+                )
+
+    def test_primary_hindsight_allows_maple_off_when_maple_proxy_is_off(self):
+        hostvars = self.assert_hostvars(self.run_config(config="""
+            defaults:
+              hindsight: true
+              hindsight_maple_proxy: false
+              maple: false
+        """))
+
+        self.assertFalse(hostvars["fleet-1"]["keel_enable_maple"])
+        self.assertFalse(hostvars["fleet-1"]["keel_enable_hindsight_maple_proxy"])
+
 
 if __name__ == "__main__":
     unittest.main()

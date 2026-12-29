@@ -6,3 +6,4 @@ keel_hindsight_llm_provider: openai
 keel_hindsight_llm_model: deepseek-v4-1-flash-1214
 keel_hindsight_llm_base_url: ""
 keel_hindsight_port: 8888
+keel_hindsight_maple_proxy_port: 8889

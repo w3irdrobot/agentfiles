@@ -1,0 +1,5 @@
+# Map {{ keel_hindsight_pasta_loopback_ip }} in rootless Podman's shared pasta namespace to
+# host loopback so Hindsight reaches maple-agent proxy on {{ keel_hindsight_maple_proxy_host }}
+# without binding the proxy to Tailscale or the LAN.
+[network]
+pasta_options = ["--map-gw", "--map-host-loopback", "{{ keel_hindsight_pasta_loopback_ip }}", {append = true}]

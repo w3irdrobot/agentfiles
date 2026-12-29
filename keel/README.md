@@ -213,9 +213,10 @@ counts, an integer or a digit string; Nix rejects size suffixes such as
 (`"deepseek-v4-1-flash-1214"`, used through Maple Proxy), and
 `hindsight_llm_base_url` (`""`, for your own OpenAI-compatible endpoint with
 `hindsight_maple_proxy: false`). A worker with `hindsight: true` also requires
-it on the primary, a `hindsight: true` primary requires `podman: true`, and
-on a `hindsight: true` primary `hindsight_maple_proxy: true` together with a
-non-empty `hindsight_llm_base_url` is rejected. `capstan_backends` is absent by default:
+it on the primary, a `hindsight: true` primary requires `podman: true`,
+`hindsight_maple_proxy: true` on a `hindsight: true` primary requires
+`maple: true`, and on a `hindsight: true` primary `hindsight_maple_proxy: true`
+together with a non-empty `hindsight_llm_base_url` is rejected. `capstan_backends` is absent by default:
 a mapping in the shape of `~/.config/capstan/backends.yaml`'s `repos:` stanza
 (each key a repository path, each value a mapping with a non-empty string
 `backend` and only string values). When set, `keel configure` writes it to
@@ -516,7 +517,8 @@ Tailscale (D-114). It's off by default. To turn it on:
    `tofu_state_passphrase`). With `hindsight_maple_proxy: false` and your own
    `hindsight_llm_base_url`, use that endpoint's key instead.
 2. Set `hindsight: true` under `defaults` (or on the primary and the workers
-   you want) in `keel.yaml`. The primary needs `podman: true`.
+   you want) in `keel.yaml`. The primary needs `podman: true` and, with the
+   default `hindsight_maple_proxy: true`, `maple: true` (x86_64 Linux).
 3. Run `keel configure`. The YubiKey touch that unlocks state also reads
    `hindsight_llm_api_key`; Keel hands it to `ansible-playbook` only in its
    environment, never in `inventory.json`, arguments, or SSH (D-116). Runs
@@ -525,20 +527,34 @@ Tailscale (D-114). It's off by default. To turn it on:
 
 On the primary, `hindsight_server` generates a Postgres password and a fleet
 API token once under `~/.local/state/keel/hindsight/` (`0600`, never
-overwritten), renders `db.env` and `server.env` there, and runs three rootless
-Podman Quadlet user services from seven files in `~/.config/containers/systemd/`
-(D-115):
+overwritten), renders `db.env` and `server.env` there, and runs two rootless
+Podman Quadlet containers from six files in `~/.config/containers/systemd/`
+plus, by default, a host-side Maple Proxy user service (D-115):
 
 - `keel-hindsight-db` (`pgvector/pgvector:pg18`), attached only to
   `keel-hindsight.network`, which is `Internal=true`: Postgres has no route
   out and no published port.
-- `keel-hindsight-maple-proxy` (`hindsight_maple_proxy: true`, the default),
-  on the internal network and on the `keel-hindsight-egress.network` bridge
-  so it can reach `https://enclave.trymaple.ai`.
-- `keel-hindsight` (the API-only `hindsight-api` image), on both networks,
-  published only on `<primary Tailscale IPv4>:8888` and requiring the fleet
-  API token. Its data lives in the `keel-hindsight-pgdata` and
-  `keel-hindsight-cache` volumes on `@containers`.
+- `keel-hindsight-maple-proxy.service` (`hindsight_maple_proxy: true`, the
+  default), a systemd user unit running `~/.local/bin/maple-agent proxy` on
+  host loopback (`127.0.0.1:8889`) with no fallback API key and no CORS. It
+  needs no display, login, or unlocked store, and forwards the caller's
+  `Authorization` header to `https://enclave.trymaple.ai`. A Podman drop-in at
+  `~/.config/containers/containers.conf.d/50-keel-hindsight.conf` configures
+  `pasta` with `--map-gw` and `--map-host-loopback 169.254.1.3` so the API
+  container reaches the loopback proxy through
+  `AddHost=keel-hindsight-maple-proxy:169.254.1.3` without exposing the proxy
+  on Tailscale or the LAN.
+- `keel-hindsight` (the API-only `hindsight-api` image), on
+  `keel-hindsight-egress.network` (for `PublishPort`, model downloads, custom
+  LLM endpoints, and reaching `169.254.1.3` through `pasta`) and
+  `keel-hindsight.network`, published only on `<primary Tailscale IPv4>:8888`
+  and requiring the fleet API token. Its data lives in the
+  `keel-hindsight-pgdata` and `keel-hindsight-cache` volumes on `@containers`.
+
+Existing primaries that ran the older standalone `maple-proxy` container are
+migrated automatically on the next `keel configure`: the old Quadlet and
+`ghcr.io/mapleprivacylabs/maple-proxy` image are stopped and removed before the
+host unit starts.
 
 On every Hindsight node, `hindsight_client` installs the pinned
 `@vectorize-io/hindsight-coding-agents`, links Keel's Node 22 to
@@ -553,13 +569,14 @@ Tailscale IPv4 and token without configuring it. The primary must be online
 and already configured for Hindsight. Like Paseo, Hindsight waits for
 Tailscale on a fresh node and finishes in `keel configure`'s post-join pass.
 
-`keel verify` checks, on the primary, that the three services are active, the
-four state files are `0600`, and `/health` answers `200`; and on every
-Hindsight node, that `node` loads `node:sqlite`, the pinned client version is
-installed and linked, `coding-agent.json` is `0600` and points at the primary,
-each enabled harness is wired, and an authenticated `GET /v1/default/banks`
-answers `200`. The token is read inside Python on the node and never printed
-or passed on a command line.
+`keel verify` checks, on the primary, that the services are active, the four
+state files are `0600`, `<primary Tailscale IPv4>:8888/health` answers `200`,
+and (with `hindsight_maple_proxy: true`) `http://127.0.0.1:8889/health` answers
+`200`; and on every Hindsight node, that `node` loads `node:sqlite`, the pinned
+client version is installed and linked, `coding-agent.json` is `0600` and
+points at the primary, each enabled harness is wired, and an authenticated
+`GET /v1/default/banks` answers `200`. The token is read inside Python on the
+node and never printed or passed on a command line.
 
 **Rotating the API token:** delete `~/.local/state/keel/hindsight/api-token`
 on the primary, then run `keel configure` for the whole fleet. The primary
@@ -569,11 +586,16 @@ generates a new token and restarts the API, and every client picks it up.
 
 #### Upgrading Hindsight
 
-The server images are pinned by tag and digest in
+The Postgres and Hindsight API images are pinned by tag and digest in
 `keel/ansible/roles/hindsight_server/vars/main.yaml`. To bump one, set the new
 tag and its multi-arch index digest (`podman manifest inspect` or the
 registry's page), then run `keel configure <primary>`; the role restarts only
-the containers whose unit changed.
+the containers whose unit changed. Maple Proxy comes from the installed
+`maple-agent` binary and upgrades with Maple Agent (see
+[Upgrade components](#upgrade-components)): `keel-hindsight-maple-proxy.service`
+orders `After=maple-agent.service` so a reboot activates the staged bundle
+first, and after a manual `systemctl --user restart maple-agent.service`,
+restart `keel-hindsight-maple-proxy.service` too to pick up the new binary.
 
 The client is pinned in `keel/ansible/roles/hindsight_client/files/hindsight/`
 the same way as Paseo, and `keel verify` reads its version from there. With
@@ -1055,8 +1077,8 @@ Run on a disposable two-node AWS fleet after the feature merges (D-118):
    (also with `DEBUG=1`).
 2. On the primary, check `systemctl --user status keel-hindsight-db
    keel-hindsight-maple-proxy keel-hindsight`, that `ss -ltn` shows `:8888`
-   only on the Tailscale IPv4, and that `podman network inspect
-   keel-hindsight` reports `internal: true`.
+   only on the Tailscale IPv4 and `:8889` only on `127.0.0.1`, and that
+   `podman network inspect keel-hindsight` reports `internal: true`.
 3. Run `keel verify` and confirm every `hindsight server` and `hindsight
    client` line is `[ok]` on both nodes.
 4. Start a Claude Code or Codex session on the worker, do a little work, end

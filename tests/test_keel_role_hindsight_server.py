@@ -47,12 +47,21 @@ SYSTEMCTL = textwrap.dedent("""\
             if [ -f "$HOME/$3.active" ]; then state=active; fi
             printf 'LoadState=loaded\\nActiveState=%s\\n' "$state"
             ;;
+        is-enabled)
+            if [ -f "$HOME/$3.enabled" ]; then
+                echo enabled
+            else
+                echo disabled
+                exit 1
+            fi
+            ;;
+        enable) touch "$HOME/$3.enabled" ;;
+        disable) rm -f "$HOME/$3.enabled" ;;
         start|restart) touch "$HOME/$3.active" ;;
         stop)
             rm -f "$HOME/$3.active"
             if [ "$3" = keel-hindsight-network.service ]; then
                 rm -f "$HOME/keel-hindsight-db.service.active" \
-                    "$HOME/keel-hindsight-maple-proxy.service.active" \
                     "$HOME/keel-hindsight.service.active"
             fi
             ;;
@@ -89,6 +98,15 @@ PODMAN = textwrap.dedent("""\
             [ ! -f "$HOME/keel-hindsight-db.service.active" ]
             rm "$HOME/legacy-network"
             ;;
+        'images --quiet --filter reference=ghcr.io/mapleprivacylabs/maple-proxy')
+            if [ -f "$HOME/legacy-proxy-images" ]; then
+                cat "$HOME/legacy-proxy-images"
+            fi
+            ;;
+        'image rm --force '*)
+            echo "podman $*" >> "$HOME/systemctl.log"
+            rm -f "$HOME/legacy-proxy-images"
+            ;;
         *) exit 2 ;;
     esac
     """)
@@ -104,7 +122,9 @@ class HindsightEnvTest(unittest.TestCase):
         self.addCleanup(scratch.cleanup)
         self.state = Path(scratch.name) / "hindsight"
 
-    def run_helper(self, *, check=False, key=FAKE_LLM_KEY, proxy=True, base_url=""):
+    def run_helper(
+        self, *, check=False, key=FAKE_LLM_KEY, proxy=True, proxy_port=None, base_url=""
+    ):
         env = dict(
             os.environ,
             KEEL_HINDSIGHT_LLM_PROVIDER="openai",
@@ -112,6 +132,10 @@ class HindsightEnvTest(unittest.TestCase):
             KEEL_HINDSIGHT_MAPLE_PROXY="1" if proxy else "0",
             KEEL_HINDSIGHT_LLM_BASE_URL=base_url,
         )
+        if proxy_port is not None:
+            env["KEEL_HINDSIGHT_MAPLE_PROXY_PORT"] = str(proxy_port)
+        else:
+            env.pop("KEEL_HINDSIGHT_MAPLE_PROXY_PORT", None)
         command = [sys.executable, "-I", str(HELPER), "--state-dir", str(self.state)]
         if check:
             command.append("--check")
@@ -162,11 +186,22 @@ class HindsightEnvTest(unittest.TestCase):
         self.assertEqual(server["HINDSIGHT_API_TENANT_API_KEY"], token)
         self.assertEqual(server["HINDSIGHT_API_LLM_API_KEY"], FAKE_LLM_KEY)
         self.assertEqual(server["HINDSIGHT_API_LLM_BASE_URL"],
-                         "http://keel-hindsight-maple-proxy:8080/v1")
+                         "http://keel-hindsight-maple-proxy:8889/v1")
         self.assert_helper_status("UNCHANGED")
         self.assert_helper_status("UNCHANGED", check=True)
         for name, content in before.items():
             self.assertEqual((self.state / name).read_bytes(), content, f"{name} changed")
+
+    def test_custom_proxy_port_updates_server_url_and_invalid_port_fails(self):
+        self.assert_helper_status("CHANGED:db,server", proxy_port=18889)
+        self.assertEqual(
+            read_env(self.state / "server.env")["HINDSIGHT_API_LLM_BASE_URL"],
+            "http://keel-hindsight-maple-proxy:18889/v1",
+        )
+        for bad_port in ("0", "65536", "not-a-port"):
+            with self.subTest(bad_port=bad_port):
+                result = self.run_helper(proxy_port=bad_port)
+                self.assertNotEqual(result.returncode, 0)
 
     def test_check_without_a_key_creates_nothing(self):
         self.assert_helper_status("CHANGED:db,server", check=True, key="")
@@ -237,6 +272,9 @@ class HindsightServerRoleTest(unittest.TestCase):
         self.home = Path(scratch.name)
         self.state = self.home / ".local/state/keel/hindsight"
         self.quadlets = self.home / ".config/containers/systemd"
+        self.systemd_user = self.home / ".config/systemd/user"
+        self.containers_conf_d = self.home / ".config/containers/containers.conf.d"
+        self.maple_binary = self.home / ".local/bin/maple-agent"
         self.runtime = self.home / "run"
         self.runtime.mkdir()
         self.helper = self.home / HELPER.name
@@ -248,6 +286,11 @@ class HindsightServerRoleTest(unittest.TestCase):
             path.write_text(script)
             path.chmod(0o755)
 
+    def install_maple_binary(self, *, executable=True):
+        self.maple_binary.parent.mkdir(parents=True, exist_ok=True)
+        self.maple_binary.write_text("#!/bin/sh\nexit 0\n")
+        self.maple_binary.chmod(0o755 if executable else 0o644)
+
     def run_role(self, *, check=False, key=FAKE_LLM_KEY, expected_rc=0, **overrides):
         play = role_play("hindsight_server", drop_tasks=("Ensure /usr/local/libexec exists",))
         redirect_helper_copy(play["tasks"])
@@ -256,8 +299,11 @@ class HindsightServerRoleTest(unittest.TestCase):
             "keel_exec_user": getpass.getuser(),
             "keel_enable_hindsight": True,
             "keel_node_role": "primary",
+            "keel_hindsight_maple_binary": str(self.maple_binary),
             "keel_hindsight_state_dir": str(self.state),
             "keel_hindsight_quadlet_dir": str(self.quadlets),
+            "keel_hindsight_systemd_user_dir": str(self.systemd_user),
+            "keel_hindsight_containers_conf_dir": str(self.containers_conf_d),
             "keel_hindsight_runtime_dir": str(self.runtime),
             "keel_hindsight_env_helper": str(self.helper),
         }
@@ -278,16 +324,18 @@ class HindsightServerRoleTest(unittest.TestCase):
         self.assertEqual(result.returncode, expected_rc, result.stdout + result.stderr)
         return result
 
-    def prepare_node(self):
+    def prepare_node(self, *, with_maple=True):
         (self.home / "tailscale-ip").write_text(f"{TAILSCALE_IP}\n")
         (self.runtime / "bus").touch()
+        if with_maple:
+            self.install_maple_binary()
 
     def service_actions(self):
         log = self.home / "systemctl.log"
         if not log.exists():
             return []
         return [line for line in log.read_text().splitlines()
-                if not line.startswith("--user show ")]
+                if not line.startswith(("--user show ", "--user is-enabled "))]
 
     def clear_service_log(self):
         (self.home / "systemctl.log").unlink(missing_ok=True)
@@ -302,26 +350,25 @@ class HindsightServerRoleTest(unittest.TestCase):
             "keel-hindsight.network", "keel-hindsight-egress.network",
             "keel-hindsight-pgdata.volume",
             "keel-hindsight-cache.volume", "keel-hindsight-db.container",
-            "keel-hindsight-maple-proxy.container", "keel-hindsight.container",
+            "keel-hindsight.container",
         })
         internal = (self.quadlets / "keel-hindsight.network").read_text()
         egress = (self.quadlets / "keel-hindsight-egress.network").read_text()
         db = (self.quadlets / "keel-hindsight-db.container").read_text()
-        proxy = (self.quadlets / "keel-hindsight-maple-proxy.container").read_text()
         api = (self.quadlets / "keel-hindsight.container").read_text()
+        proxy_unit = (self.systemd_user / "keel-hindsight-maple-proxy.service").read_text()
+        pasta_conf = (self.containers_conf_d / "50-keel-hindsight.conf").read_text()
         self.assertIn("Image=docker.io/pgvector/pgvector:pg18@sha256:"
                       "63e9cea029fb69c2afb405eadc3e39e40d0619028d7745d203c04fd3352d3f2d", db)
-        self.assertIn("Image=ghcr.io/mapleprivacylabs/maple-proxy:0.6.4@sha256:"
-                      "febcc6918cbf702401576878928d5e5b9e63e281e6dda4873e0945994d564fce", proxy)
         self.assertIn("Image=ghcr.io/vectorize-io/hindsight-api:1.4.1@sha256:"
                       "1725126377c91ae634eb2cdac6056f9344402780e89bbbc1b05b9df11b2b70fc", api)
         self.assertIn("Volume=keel-hindsight-pgdata.volume:/var/lib/postgresql\n", db)
         self.assertIn("HealthCmd=pg_isready -U hindsight -d hindsight -h 127.0.0.1\n", db)
         self.assertIn("Volume=keel-hindsight-cache.volume:/home/hindsight/.cache\n", api)
         self.assertNotIn("PublishPort", db)
-        self.assertNotIn("PublishPort", proxy)
         self.assertIn(f"PublishPort={TAILSCALE_IP}:8888:8888\n", api)
         self.assertEqual(api.count("PublishPort="), 1)
+        self.assertIn("AddHost=keel-hindsight-maple-proxy:169.254.1.3\n", api)
         self.assertIn("Environment=HINDSIGHT_ENABLE_CP=false\n", api)
         self.assertIn("PodmanArgs=--shm-size=1g\n", api)
         self.assertIn("StopTimeout=60\n", api)
@@ -334,15 +381,27 @@ class HindsightServerRoleTest(unittest.TestCase):
         self.assertEqual([line for line in db.splitlines() if line.startswith("Network=")],
                          ["Network=keel-hindsight.network"])
         self.assertIn("ContainerName=keel-hindsight-db\n", db)
-        self.assertEqual([line for line in proxy.splitlines() if line.startswith("Network=")], [
-            "Network=keel-hindsight-egress.network",
-            "Network=keel-hindsight.network:alias=keel-hindsight-maple-proxy",
-        ])
         self.assertEqual([line for line in api.splitlines() if line.startswith("Network=")], [
             "Network=keel-hindsight-egress.network",
             "Network=keel-hindsight.network",
         ])
-        for unit in (db, proxy, api):
+        self.assertIn(
+            "ExecStart=%h/.local/bin/maple-agent proxy --host 127.0.0.1 --port 8889\n",
+            proxy_unit,
+        )
+        self.assertIn("After=maple-agent.service\n", proxy_unit)
+        self.assertIn("UMask=0077\n", proxy_unit)
+        proxy_directives = "\n".join(
+            line for line in proxy_unit.splitlines() if not line.startswith("#")
+        )
+        for forbidden in ("--api-key", "MAPLE_API_KEY", "--cors", "MAPLE_ENABLE_CORS",
+                          "PartOf=", "Requires=maple-agent", "keel-activate-maple-agent"):
+            self.assertNotIn(forbidden, proxy_directives)
+        self.assertIn(
+            'pasta_options = ["--map-gw", "--map-host-loopback", "169.254.1.3", {append = true}]\n',
+            pasta_conf,
+        )
+        for unit in (db, proxy_unit, api):
             self.assertIn("WantedBy=default.target\n", unit)
         for dependency in ("After", "Requires"):
             self.assertIn(f"{dependency}=keel-hindsight-db.service\n", api)
@@ -350,11 +409,32 @@ class HindsightServerRoleTest(unittest.TestCase):
         self.assertEqual(self.service_actions(), [
             "--user daemon-reload",
             "--user start keel-hindsight-db.service",
+            "--user enable keel-hindsight-maple-proxy.service",
             "--user start keel-hindsight-maple-proxy.service",
             "--user start keel-hindsight.service",
         ])
+        self.clear_service_log()
+        self.assertEqual(changed_tasks(self.run_role()), [])
+        self.assertEqual(self.service_actions(), [])
 
-    def test_restoring_egress_quadlet_restarts_only_proxy_and_api(self):
+    def test_missing_or_non_executable_maple_agent_fails_clearly(self):
+        self.prepare_node(with_maple=False)
+        missing = self.run_role(expected_rc=2)
+        self.assertIn("Maple Agent is missing or not executable", missing.stdout)
+        self.assertFalse(self.state.exists())
+        self.assertFalse(self.quadlets.exists())
+        self.assertFalse(self.systemd_user.exists())
+
+        self.install_maple_binary(executable=False)
+        non_exec = self.run_role(expected_rc=2)
+        self.assertIn("Maple Agent is missing or not executable", non_exec.stdout)
+
+        check_disabled_maple = self.run_role(
+            check=True, key="", expected_rc=2, keel_enable_maple=False
+        )
+        self.assertIn("Maple Agent is missing or not executable", check_disabled_maple.stdout)
+
+    def test_restoring_egress_quadlet_restarts_only_api(self):
         self.prepare_node()
         self.run_role()
         self.clear_service_log()
@@ -364,7 +444,6 @@ class HindsightServerRoleTest(unittest.TestCase):
 
         self.assertEqual(self.service_actions(), [
             "--user daemon-reload",
-            "--user restart keel-hindsight-maple-proxy.service",
             "--user restart keel-hindsight.service",
         ])
 
@@ -384,9 +463,52 @@ class HindsightServerRoleTest(unittest.TestCase):
             "--user stop keel-hindsight-network.service",
             "podman network rm keel-hindsight",
             "--user start keel-hindsight-db.service",
+            "--user start keel-hindsight.service",
+        ])
+
+    def test_migrating_from_legacy_proxy_container_removes_quadlet_and_image(self):
+        self.prepare_node()
+        self.quadlets.mkdir(parents=True)
+        legacy_quadlet = self.quadlets / "keel-hindsight-maple-proxy.container"
+        legacy_quadlet.write_text("[Container]\nImage=ghcr.io/mapleprivacylabs/maple-proxy:0.6.4\n")
+        legacy_images = self.home / "legacy-proxy-images"
+        legacy_images.write_text("deadbeef1234\ndeadbeef1234\n")
+        for service in (
+            "keel-hindsight-network.service",
+            "keel-hindsight-db.service",
+            "keel-hindsight-maple-proxy.service",
+            "keel-hindsight.service",
+        ):
+            (self.home / f"{service}.active").touch()
+
+        preview = self.run_role(check=True)
+        self.assertIn("Remove the legacy Maple Proxy Quadlet", changed_tasks(preview))
+        self.assertIn("Report that a real run would remove legacy Maple Proxy images",
+                      changed_tasks(preview))
+        self.assertTrue(legacy_quadlet.exists())
+        self.assertTrue(legacy_images.exists())
+        self.assertEqual(self.service_actions(), [])
+
+        self.run_role()
+        self.assertFalse(legacy_quadlet.exists())
+        self.assertFalse(legacy_images.exists())
+        self.assertTrue((self.systemd_user / "keel-hindsight-maple-proxy.service").exists())
+        self.assertTrue((self.containers_conf_d / "50-keel-hindsight.conf").exists())
+        self.assertEqual(self.service_actions(), [
+            "--user stop keel-hindsight-maple-proxy.service",
+            "--user daemon-reload",
+            "podman image rm --force deadbeef1234",
+            "--user daemon-reload",
+            "--user stop keel-hindsight-network.service",
+            "--user start keel-hindsight-db.service",
+            "--user enable keel-hindsight-maple-proxy.service",
             "--user start keel-hindsight-maple-proxy.service",
             "--user start keel-hindsight.service",
         ])
+
+        self.clear_service_log()
+        self.assertEqual(changed_tasks(self.run_role()), [])
+        self.assertEqual(self.service_actions(), [])
 
     def test_key_change_restarts_only_api_and_repeat_run_is_idempotent(self):
         self.prepare_node()
@@ -424,20 +546,32 @@ class HindsightServerRoleTest(unittest.TestCase):
         self.run_role(key=new_key)
         self.assertEqual(self.service_actions(), ["--user restart keel-hindsight.service"])
 
-    def test_disabling_proxy_stops_and_removes_it_and_updates_api(self):
+    def test_disabling_proxy_stops_disables_and_removes_it_and_updates_api(self):
         self.prepare_node()
         self.run_role()
+        (self.home / "keel-hindsight-network.service.active").touch()
         self.clear_service_log()
+        self.maple_binary.unlink()
+
         self.run_role(keel_enable_hindsight_maple_proxy=False)
-        self.assertFalse((self.quadlets / "keel-hindsight-maple-proxy.container").exists())
+        self.assertFalse((self.systemd_user / "keel-hindsight-maple-proxy.service").exists())
+        self.assertFalse((self.containers_conf_d / "50-keel-hindsight.conf").exists())
         api = (self.quadlets / "keel-hindsight.container").read_text()
         self.assertNotIn("keel-hindsight-maple-proxy.service", api)
+        self.assertNotIn("AddHost=keel-hindsight-maple-proxy", api)
         self.assertNotIn("HINDSIGHT_API_LLM_BASE_URL", read_env(self.state / "server.env"))
         self.assertEqual(self.service_actions(), [
+            "--user disable keel-hindsight-maple-proxy.service",
             "--user stop keel-hindsight-maple-proxy.service",
             "--user daemon-reload",
-            "--user restart keel-hindsight.service",
+            "--user stop keel-hindsight-network.service",
+            "--user start keel-hindsight-db.service",
+            "--user start keel-hindsight.service",
         ])
+
+        self.clear_service_log()
+        self.assertEqual(changed_tasks(self.run_role(keel_enable_hindsight_maple_proxy=False)), [])
+        self.assertEqual(self.service_actions(), [])
 
     def test_real_run_waits_for_tailscale_without_configuring_anything(self):
         result = self.run_role(key="")
@@ -452,9 +586,13 @@ class HindsightServerRoleTest(unittest.TestCase):
         result = self.run_role(check=True, key="")
         changes = changed_tasks(result)
         self.assertIn("Preview private Hindsight environment files", changes)
+        self.assertIn("Render the Podman pasta loopback drop-in", changes)
+        self.assertIn("Render the Maple Proxy user service", changes)
         self.assertIn("Render Hindsight Quadlets", changes)
         self.assertFalse(self.state.exists())
         self.assertFalse(self.quadlets.exists())
+        self.assertFalse(self.systemd_user.exists())
+        self.assertFalse(self.containers_conf_d.exists())
         self.assertFalse(self.helper.exists())
         self.assertEqual(self.service_actions(), [])
 
