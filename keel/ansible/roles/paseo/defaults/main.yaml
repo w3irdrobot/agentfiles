@@ -20,5 +20,6 @@ keel_paseo_builtin_providers:
   - copilot
   - opencode
   - muse
+  - mistral-vibe
   - pi
   - omp

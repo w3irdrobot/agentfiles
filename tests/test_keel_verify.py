@@ -1334,6 +1334,7 @@ class VerifyTestCase(unittest.TestCase):
             "copilot": disabled,
             "opencode": disabled,
             "muse": disabled,
+            "mistral-vibe": disabled,
             "pi": disabled,
             "omp": disabled,
             "maple": {

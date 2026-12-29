@@ -282,7 +282,7 @@ inventory group, which lists the nodes you asked to configure:
   `systemctl --user start maple-agent.service` after pairing.
 - **`paseo`:** Builds `keel-node` (Node.js 22 with npm) into
   `~/.local/state/keel/node` and installs the `@getpaseo/cli` version pinned in
-  `roles/paseo/files/paseo/` (currently 0.22.4) into
+  `roles/paseo/files/paseo/` (currently 0.23.0) into
   `~/.local/share/paseo/versions/<version>` (D-104).
   `/usr/local/libexec/keel-paseo-install` runs `npm ci --ignore-scripts` from
   the committed `package-lock.json` in a staging directory, checks
@@ -308,9 +308,9 @@ inventory group, which lists the nodes you asked to configure:
   enables `claude`, `codex`, `antigravity`, and (on x86_64) `maple` as a
   custom ACP provider when their `keel.yaml` toggles are on, and sets every
   disabled provider plus Paseo's other built-ins (`copilot`, `opencode`,
-  `muse`, `pi`) to `{"enabled": false}`. When Tailscale has no IPv4 yet, the
-  role skips Paseo and `keel configure` reruns it after the node joins
-  Tailscale (D-086). The daemon password stays manual: SSH to the node and run
+  `muse`, `mistral-vibe`, `pi`, `omp`) to `{"enabled": false}`. When Tailscale
+  has no IPv4 yet, the role skips Paseo and `keel configure` reruns it after
+  the node joins Tailscale (D-086). Set the password manually over SSH with
   `paseo daemon set-password` (D-078). To register Maple Agent on a machine
   Keel doesn't manage, add an entry under `agents.providers` in
   `~/.paseo/config.json` and restart Paseo:
@@ -625,7 +625,7 @@ installs the new version and switches to it with a restart once no agent is
 running. On a busy node it prints
 
 ```
-Paseo 0.22.4 is installed but not switched: 2 agents are running on personal-1. Rerun `keel configure` when no agents are running to switch.
+Paseo 0.23.0 is installed but not switched: 2 agents are running on personal-1. Rerun `keel configure` when no agents are running to switch.
 ```
 
 and the rerun only switches. A `keel-node` bump through `flake.lock` and a
@@ -634,10 +634,16 @@ restart; when busy, restart `paseo.service` yourself once the agents are done.
 
 #### Upgrading Paseo
 
-Paseo is pinned in `keel/ansible/roles/paseo/files/paseo/`, not in
-`flake.lock`. To bump it, with the flake's npm (`nix shell .#keel-node`):
+Keel pins Paseo in `keel/ansible/roles/paseo/files/paseo/`. Capstan pins
+the matching client in `capstan/paseo/`. Both override dependencies that
+Paseo 0.23.0 pins to versions with known vulnerabilities. The overrides
+apply only to this release. On the next bump, remove them and rerun
+`npm audit` in Keel's pin directory and `pnpm audit` in Capstan's client
+directory after regenerating the locks. Keep only fixes still needed.
 
-1. Set the exact new version of `@getpaseo/cli` in `package.json` there and
+Use the flake's npm (`nix shell .#keel-node`) to update Keel.
+
+1. Set the exact new version of `@getpaseo/cli` in Keel's `package.json` and
    regenerate the lockfile in that directory:
 
    ```bash

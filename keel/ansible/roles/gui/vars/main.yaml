@@ -65,13 +65,13 @@ keel_cua_release: "{{ keel_cua_releases[keel_cua_arch] }}"
 # The pinned cua-driver release, keyed by keel_cua_arch.
 #
 # trycua/cua publishes a checksums.txt and a keyless Sigstore signature for
-# every asset. Pinned 2026-12-23 for cua-driver-rs v0.85.0 (plain SemVer tags
+# every asset. Pinned 2026-12-29 for cua-driver-rs v0.88.1 (plain SemVer tags
 # are the stable channel even when GitHub labels them pre-releases). Both
 # Linux archives were checked against the release's
 # checksums.txt and verified with cosign 2.x:
 #   cosign verify-blob --bundle <asset>.sigstore.json \
 #     --certificate-identity \
-#     https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.85.0 \
+#     https://github.com/trycua/cua/.github/workflows/cd-rust-cua-driver.yml@refs/tags/cua-driver-rs-v0.88.1 \
 #     --certificate-oidc-issuer https://token.actions.githubusercontent.com \
 #     <asset>
 # which printed "Verified OK" for both. The values below:
@@ -79,16 +79,16 @@ keel_cua_release: "{{ keel_cua_releases[keel_cua_arch] }}"
 #   binary_sha256  the `cua-driver` executable inside that archive, which
 #                  lets a rerun confirm the installed binary without
 #                  downloading.
-keel_cua_version: "0.85.0"
+keel_cua_version: "0.88.1"
 keel_cua_releases:
   x86_64:
-    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-linux-x86_64.tar.gz
-    sha256: 28e3432cc178108d179bcb95611d38ce028e4bb999c66481b360cc7199ff1793
-    binary_sha256: 1bbfee5292dcc81459952412f726ffcddb95bd9a3c824fcb8aae66bc690633ec
+    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.88.1/cua-driver-rs-0.88.1-linux-x86_64.tar.gz
+    sha256: a2842e3a75952734cc2cb6d34ce94e1d7fb0b6583a783e03b47cd90c518b175f
+    binary_sha256: 2943dad44d8b427cb118f474ed25c5eafea926096c4c407903ebc8057261e8a1
   aarch64:
-    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.85.0/cua-driver-rs-0.85.0-linux-arm64.tar.gz
-    sha256: 392993332c22aadc04198e4faf8ad7e523fd2ef5220a51a49934003aa636bf1a
-    binary_sha256: 5008952438bc3fdb1961787be8a088fc1c8293b2c63f82960d704fbe39455481
+    url: https://github.com/trycua/cua/releases/download/cua-driver-rs-v0.88.1/cua-driver-rs-0.88.1-linux-arm64.tar.gz
+    sha256: 172988a649c13b4db6c92a7d56a037c0709d68b271fca1c1c313766700d5a77a
+    binary_sha256: f7fa4359d57466b08db93c65c9f0edd99232297af9d696551ad35cf63320d55d
 
 # The display, its framebuffer, and the VNC port `keel view` tunnels to.
 # keel-gui-env and keel view assume :1 and 5901.

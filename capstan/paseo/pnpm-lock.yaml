@@ -4,13 +4,16 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@getpaseo/protocol@0.23.0>semver': 7.8.6
+
 importers:
 
   .:
     dependencies:
       '@getpaseo/client':
-        specifier: 0.22.3
-        version: 0.22.3
+        specifier: 0.23.0
+        version: 0.23.0
     devDependencies:
       '@types/node':
         specifier: 22.20.7
@@ -21,14 +24,14 @@ importers:
 
 packages:
 
-  '@getpaseo/client@0.22.3':
-    resolution: {integrity: sha512-tbSZ1422ZFb2U1rk9lYz9grts92ItDk2gbBmySoxNzBsXbXXUuFUUJUuIWhmoBaNXCAGQAoUg78fQ6dk1s2PqQ==}
+  '@getpaseo/client@0.23.0':
+    resolution: {integrity: sha512-AgLFtcCkqU1AZRHD8cabT2CZ+ZnfpAbAKhjFnB2m55RCUaL7hrY8Kf9UNxYw5g1SHnIidUnXWaZW9+LJ9Fi2JA==}
 
-  '@getpaseo/protocol@0.22.3':
-    resolution: {integrity: sha512-5GKbeQhvPT68RDT/q/4qUxbiU2yTwkuJqyHpXC3aX7zn83AfcRhC+X1q+haFkwM1zAeCL7gQTJDVhfmS1ULB3Q==}
+  '@getpaseo/protocol@0.23.0':
+    resolution: {integrity: sha512-pQWbszQ699REYZFAnYdDVfh2Inm+o3pC5CH6gR0szoIgvhsnCLIDWkfVw0jh12tUOewJ5Gkn+zwYsyns86S62g==}
 
-  '@getpaseo/relay@0.22.3':
-    resolution: {integrity: sha512-DFMsyL/kCipXstNWS/d6NljqCDWAgXZ3mbgUArY/PZB44j2DU8YWgwRubV348cerZm2x8SCnwED+3fZdZbKLXg==}
+  '@getpaseo/relay@0.23.0':
+    resolution: {integrity: sha512-i0jD2SeTQ8/4K1VUFwHk24TY313xDP2boxEadwt5POdSIcoVWSHMLgmoBb0pWtZu6v4+kYWHTvNs4k5LTXuXbw==}
 
   '@noble/ciphers@2.4.0':
     resolution: {integrity: sha512-AnjFn0Jv92laAkvMrghlFZq4qQCIN/4DxFV/eooqtC2YTjB7kBeLMS2T9KJX4Dn+ZVXLOwK0lSgqDtx9gvxtiw==}
@@ -168,8 +171,8 @@ packages:
   base64-js@1.5.1:
     resolution: {integrity: sha512-AKpaYlHn8t4SVbOHCy+b5+KKgvR4vrsD8vbvrbiQJps7fKDTkjkDry6ji0rUJjC0kzbNePLwzxq8iypo41qeWA==}
 
-  semver@7.8.5:
-    resolution: {integrity: sha512-Y7/KDsb8LjooZpwaqGyulO6DQlksgCncchHGk+sZIY4SBvUocMBEFH5Ur1fI4dV+Jvl0w6cjvucaIi40puRioA==}
+  semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
 
@@ -201,22 +204,23 @@ packages:
 
 snapshots:
 
-  '@getpaseo/client@0.22.3':
+  '@getpaseo/client@0.23.0':
     dependencies:
-      '@getpaseo/protocol': 0.22.3
-      '@getpaseo/relay': 0.22.3
+      '@getpaseo/protocol': 0.23.0
+      '@getpaseo/relay': 0.23.0
+      '@noble/curves': 2.4.0
       ws: 8.23.2
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@getpaseo/protocol@0.22.3':
+  '@getpaseo/protocol@0.23.0':
     dependencies:
-      semver: 7.8.5
+      semver: 7.8.6
       zod: 4.6.7
 
-  '@getpaseo/relay@0.22.3':
+  '@getpaseo/relay@0.23.0':
     dependencies:
       '@noble/ciphers': 2.4.0
       '@noble/curves': 2.4.0
@@ -302,7 +306,7 @@ snapshots:
 
   base64-js@1.5.1: {}
 
-  semver@7.8.5: {}
+  semver@7.8.6: {}
 
   tweetnacl@1.0.3: {}
 
