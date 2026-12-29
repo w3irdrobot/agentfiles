@@ -643,6 +643,39 @@ and the rerun only switches. A `keel-node` bump through `flake.lock` and a
 lockfile refresh without a version change follow the same rule for the
 restart; when busy, restart `paseo.service` yourself once the agents are done.
 
+#### Upgrading Kache from 2.5.0 to 2.6.1
+
+Keel overrides Kache's version and hashes in `flake.nix` using the existing
+Nixpkgs pin. You can upgrade directly with Keel's existing Cargo and Kache
+configs.
+
+Keel disables `auto_clean_outdated_units` so a lockfile change won't delete
+build outputs. It enables `seed_new_targets` so Cargo can reuse compatible
+registry and Git dependencies in a fresh debug target. Keep a separate target
+directory per worktree. Keel leaves incremental seeding off and keeps file
+timestamps in build-script cache keys until projects that embed Git metadata
+have verified their scripts track every input.
+
+Before rollout, check whether any Rust builds read secrets with `env!` or
+`option_env!` while using a shared cache. Older entries can contain those
+values in compiler dependency files. Rotate any exposed secrets. The
+[2.6.0 fix](https://github.com/kunobi-ninja/kache/releases/tag/v2.6.0)
+leaves existing entries intact, and compiled binaries can still embed secrets.
+
+Run `keel configure` and then `keel verify` on the affected nodes. The runtime
+role stops the old daemon when the binary changes. The next build starts it
+again. Expect a slower first build as workspace crates, path dependencies,
+build scripts, integration tests, and benchmarks rebuild.
+
+If a build script may have cached incorrect C or C++ objects (for example,
+after a header symlink or an absolute path in a compiler define changed),
+[2.6.1 can still restore that script's output](https://github.com/kunobi-ninja/kache/releases/tag/v2.6.1).
+Only in that case, run `cargo clean` in the affected project and
+`kache clean --cache` once on each affected node before rebuilding. The
+latter empties the main local store for **all projects** using it. If you
+also shared build-script runs remotely, remove the affected runs there
+separately. Keel doesn't enable that sharing by default.
+
 #### Upgrading Paseo
 
 Keel pins Paseo in `keel/ansible/roles/paseo/files/paseo/`. Capstan pins

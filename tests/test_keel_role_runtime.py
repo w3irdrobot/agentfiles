@@ -424,6 +424,7 @@ class RenderedTomlTemplatesTest(unittest.TestCase):
                     "local_only": True,
                     "local_max_size": "50GiB",
                     "auto_gc": True,
+                    "auto_clean_outdated_units": False,
                     "auto_clean_orphaned_targets": False,
                     "auto_clean_idle_targets_days": 0,
                     "auto_clean_unused_units_days": 0,
@@ -431,8 +432,9 @@ class RenderedTomlTemplatesTest(unittest.TestCase):
                     "auto_recover_targets": False,
                     "auto_share_target_files": False,
                     "scheduler": False,
-                    "seed_new_targets": False,
+                    "seed_new_targets": True,
                     "seed_incremental": False,
+                    "build_script_omit_checkout_mtime": False,
                 }
             },
         )
@@ -453,6 +455,8 @@ class RenderedTomlTemplatesTest(unittest.TestCase):
         parsed = tomllib.loads(render_template("kache-config.toml.j2", hostvars))
 
         self.assertIs(parsed["cache"]["local_only"], False)
+        self.assertIs(parsed["cache"]["auto_clean_outdated_units"], False)
+        self.assertIs(parsed["cache"]["seed_new_targets"], True)
         self.assertEqual(
             parsed["cache"]["remote"],
             {
