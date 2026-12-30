@@ -1564,6 +1564,21 @@ if [[ "$keyring_service_active" == true ]]; then
 		emit TODO "Keyring: locked or not initialized; ssh to node and run \`keel-keyring-unlock\`"
 	fi
 fi
+
+# 14. vim
+if ! command -v vim >/dev/null 2>&1; then
+	emit FAIL "vim: vim missing; run \`keel configure\`"
+else
+	vim_version=""
+	if vim_output="$(vim --version </dev/null 2>/dev/null)"; then
+		vim_version="${vim_output%%$'\n'*}"
+	fi
+	if [[ -n "$vim_version" ]]; then
+		emit OK "vim: $vim_version"
+	else
+		emit FAIL "vim: vim --version failed; run \`keel configure\`"
+	fi
+fi
 EOF
 	)"; then
 		printf '  [fail] ssh %s@%s failed\n' "$exec_user" "$address"

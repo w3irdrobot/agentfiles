@@ -264,7 +264,8 @@ inventory group, which lists the nodes you asked to configure:
 
 - **`base`:** Ensures `python3-libdnf5` is present (installed on new nodes by
   cloud-init, installed on real runs, and required before a `--check` dry run),
-  sets the hostname, formats a blank data volume as Btrfs labeled
+  sets the hostname, installs `vim-enhanced` (`vim`, leaving Fedora's default
+  `EDITOR` alone), formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
   `data_device_name` only when `data_volume_id` is empty, and refusing the root
   disk, partitioned disks, or non-Btrfs filesystems), mounts `/srv/agent-data`,
@@ -463,7 +464,7 @@ for execution-user checks) for every enabled component (D-058):
   status (`[note] reboot required: yes/no`, never failing verify per D-011),
   and each login's `authorized_keys` holding exactly the fleet's keys
   (D-066).
-- `keel-node-tools`, rootless `podman` + `podman-compose`, `kache` + Cargo
+- `keel-node-tools`, `vim`, rootless `podman` + `podman-compose`, `kache` + Cargo
   config, `git`/`gh`/identity/credential helper/SSH signing (`0600` key),
   GNOME Keyring (`gnome-keyring-daemon`, `secret-tool`,
   `keel-keyring-unlock`, D-Bus systemd override, `default.target.wants` link,
