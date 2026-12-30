@@ -457,6 +457,7 @@ class VerifyTestCase(unittest.TestCase):
         )
         write_exec(bin_dir / "gnome-keyring-daemon", "#!/bin/bash\nexit 0\n")
         write_exec(bin_dir / "secret-tool", "#!/bin/bash\nexit 0\n")
+        write_exec(bin_dir / "vim", "#!/bin/bash\necho 'VIM - Vi IMproved 9.1'\n")
         write_exec(local_bin / "keel-keyring-unlock", "#!/bin/bash\nexit 0\n")
         keyring_locked = "false" if logged_in else "true"
         write_exec(
@@ -614,6 +615,7 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[ok] dnf5-automatic.timer active (reboot = never)", out)
         self.assertIn("[ok] nix-daemon active, flakes enabled, agent is untrusted client", out)
         self.assertIn("[ok] node-tools: rg, just, shellcheck, shfmt, jq", out)
+        self.assertIn("[ok] vim: VIM - Vi IMproved 9.1", out)
         self.assertIn("[ok] podman rootless healthy", out)
         self.assertIn("[ok] kache configured (kache 2.4.0", out)
         self.assertIn("[ok] git/gh configured (Alex Example <alex@example.com>, gh helper, ssh signing enabled)", out)
@@ -2615,6 +2617,14 @@ class VerifyTestCase(unittest.TestCase):
             result.stdout,
         )
         self.assertFalse((self.node_home / "busctl-called").exists())
+
+    def test_broken_vim_fails_verify(self):
+        write_exec(self.node_bin / "vim", "#!/bin/bash\nexit 1\n")
+
+        result = self.keel("verify", "personal-1")
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("[fail] vim: vim --version failed; run `keel configure`", result.stdout)
 
 
 if __name__ == "__main__":

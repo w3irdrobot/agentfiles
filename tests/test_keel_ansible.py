@@ -204,6 +204,18 @@ class BaseRoleTest(unittest.TestCase):
             keys_import["name"], "Sync the login keys from the fleet's keys/ directories"
         )
 
+    def test_base_role_installs_vim_enhanced(self):
+        tasks = load_yaml("roles/base/tasks/main.yaml")
+        vim_tasks = [
+            task for task in tasks[3:-1]
+            if task.get("ansible.builtin.dnf") == {
+                "name": "vim-enhanced",
+                "state": "present",
+            }
+        ]
+        self.assertEqual(len(vim_tasks), 1)
+        self.assertEqual(vim_tasks[0]["name"], "Install vim")
+
 
 @unittest.skipUnless(REAL_ANSIBLE_PLAYBOOK,
                      "ansible-playbook not available via KEEL_TOOLS or PATH")
