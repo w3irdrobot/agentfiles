@@ -399,7 +399,7 @@ class NodeGuidanceTest(unittest.TestCase):
         "keel_nix_max_jobs", "keel_nix_cores", "keel_cargo_jobs",
         "keel_enable_kache", "keel_kache_max_size", "keel_enable_kache_remote",
         "keel_kache_remote_prefix", "keel_kache_bucket", "keel_kache_region",
-        "keel_enable_podman", "keel_enable_git_signing",
+        "keel_enable_podman", "keel_enable_git_signing", "keel_enable_agy", "keel_enable_paseo",
         "keel_node_role",
     }
 
@@ -432,6 +432,13 @@ class NodeGuidanceTest(unittest.TestCase):
         self.assertIn("2 derivations at a time with 4\n  cores each", text)
         self.assertIn("Its local-only store is ~/.cache/kache\n  with a 50GiB budget", text)
         self.assertIn("through capstan-sync --pull", text)
+
+    def test_antigravity_keyring_login_requires_both_roles(self):
+        login = "env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy login"
+        self.assertIn(login, self.render_node_md())
+        for role in ("agy", "paseo"):
+            with self.subTest(role=role):
+                self.assertNotIn(login, self.render_node_md(f"defaults:\n  {role}: false\n"))
 
     def test_knowledge_base_is_disabled(self):
         self.assertRegex(self.render_node_md(), r"## Knowledge base\n\nDisabled\.")

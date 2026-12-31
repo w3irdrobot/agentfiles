@@ -228,6 +228,9 @@ STUBS = {
             "HOME": node_home,
             "PATH": f"{node_bin}:/usr/bin:/bin",
             "GIT_CONFIG_NOSYSTEM": "1",
+            "SSH_CONNECTION": "198.51.100.1 12345 198.51.100.10 22",
+            "SSH_CLIENT": "198.51.100.1 12345 22",
+            "SSH_TTY": "/dev/pts/0",
             "XDG_RUNTIME_DIR": f"{node_home}/run",
             "DBUS_SESSION_BUS_ADDRESS": f"unix:path={node_home}/run/bus",
         }
@@ -448,7 +451,7 @@ class VerifyTestCase(unittest.TestCase):
             "#!/bin/bash\n"
             "export AGY_CLI_DISABLE_AUTO_UPDATE=true\n"
             "if [[ \"$1\" == \"--version\" ]]; then echo '1.5.30'; exit 0; fi\n"
-            f"if [[ \"$1\" == \"usage\" ]]; then exit {auth_rc}; fi\n"
+            f'if [[ "$*" == "login --status" ]]; then exit {auth_rc}; fi\n'
             "exit 1\n",
         )
         write_exec(
@@ -645,7 +648,10 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn(SIGNING_PUBKEY, out)
         self.assertIn("[todo] Claude Code: ssh to node and run `claude auth login`", out)
         self.assertIn("[todo] Codex: ssh to node and run `codex login --device-auth`", out)
-        self.assertIn("[todo] Antigravity: ssh to node and run `agy`", out)
+        self.assertIn(
+            "[todo] Antigravity: ssh to node and run "
+            "`env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy login`", out,
+        )
 
         # Private signing key must never appear anywhere in output.
         self.assertNotIn("PRIVATE KEY", out + result.stderr)
@@ -1882,14 +1888,32 @@ class VerifyTestCase(unittest.TestCase):
         self.assertIn("[done] Codex: authenticated", result.stdout)
         self.assertIn("[done] Antigravity: authenticated", result.stdout)
 
-    def test_agy_usage_timeout_falls_back_to_todo(self):
+    def test_agy_file_login_only_counts_when_paseo_is_disabled(self):
+        write_exec(
+            self.node_home / ".local/bin/agy",
+            "#!/bin/bash\n"
+            "export AGY_CLI_DISABLE_AUTO_UPDATE=true\n"
+            "if [[ \"$1\" == \"--version\" ]]; then echo '1.5.30'; exit 0; fi\n"
+            '[[ "$*" == "login --status" ]] || exit 1\n'
+            '[[ -v SSH_CONNECTION || -v SSH_CLIENT || -v SSH_TTY ]]\n',
+        )
+        result = self.keel("verify", "personal-1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[todo] Antigravity:", result.stdout)
+
+        (self.scratch / "keel.yaml").write_text("defaults:\n  paseo: false\n")
+        result = self.keel("verify", "personal-1")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("[done] Antigravity: authenticated", result.stdout)
+
+    def test_agy_login_status_timeout_falls_back_to_todo(self):
         write_exec(self.node_bin / "timeout", '#!/bin/bash\nshift\nexec /usr/bin/timeout 0.2 "$@"\n')
         write_exec(
             self.node_home / ".local/bin/agy",
             "#!/bin/bash\n"
             "export AGY_CLI_DISABLE_AUTO_UPDATE=true\n"
             "if [[ \"$1\" == \"--version\" ]]; then echo '1.5.30'; exit 0; fi\n"
-            "if [[ \"$1\" == \"usage\" ]]; then exec sleep 60; fi\n"
+            'if [[ "$*" == "login --status" ]]; then exec sleep 60; fi\n'
             "exit 1\n",
         )
 
@@ -1897,11 +1921,12 @@ class VerifyTestCase(unittest.TestCase):
         result = self.keel("verify", "personal-1")
         elapsed = time.monotonic() - start
 
-        self.assertLess(elapsed, 10, "verify should bound the agy usage probe")
+        self.assertLess(elapsed, 10, "verify should bound the agy login status probe")
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("[ok] agy: 1.5.30 (auto-update disabled)", result.stdout)
         self.assertIn(
-            "[todo] Antigravity: ssh to node and run `agy` to complete interactive sign-in",
+            "[todo] Antigravity: ssh to node and run "
+            "`env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy login` to complete interactive sign-in",
             result.stdout,
         )
 
