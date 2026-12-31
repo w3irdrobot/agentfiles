@@ -52,6 +52,7 @@ Your final message starts with these lines, exactly, so Hamster can read them:
 Role: <your role>
 Result: <one of the results your role lists>
 Commit: <full SHA of the commit your result is about, or none>
+Base-Commit: <full SHA of origin/<base> when running a feature-level check; omit for ticket roles>
 ```
 
 Then Markdown sections, kept short: what you did, the evidence (commands and

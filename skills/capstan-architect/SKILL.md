@@ -67,6 +67,35 @@ defends against. Reviewers come to the work cold and assume things were missed.
 This section is what tells them a hardening idea is outside the job, so a
 missing or vague one gets filled in by the strictest reviewer.
 
+### Risk assessment and high-risk design sections
+
+Classify the feature's review risk tier (`low`, `medium`, or `high`) and active
+risk areas (`auth`, `crypto`, `credentials`, `sensitive_data`, `migration`,
+`compatibility`, `concurrency`, `large_cross_component`):
+
+- Ordinary small changes stay `low` risk and keep the lightweight workflow.
+- Features touching authentication, authorization, cryptography, credential
+  handling, sensitive persistent data, migrations, cross-component
+  compatibility, or stateful concurrency are `high` risk. Features spanning
+  >= 3 components or >= 2,000 expected changed lines are at least `medium` risk.
+  The user or Architect can also escalate risk explicitly.
+- For features with applicable risk areas, include these sections in the design
+  (see [the templates](references/templates.md)):
+  - **Invariants**: explicit security and correctness invariants that MUST hold
+    throughout the feature, referenced in ticket acceptance criteria.
+  - **Compatibility matrix** (whenever persistent data, APIs, SDKs, or wire
+    formats change): old->new, new->old, shared persistent state, existing
+    clients on new server, rollback after new writes, and partial
+    deployment/migration states, naming how actual previous-version producers
+    and consumers will be tested and explaining any unsupported combination.
+  - **Concurrency and lifecycle matrix** (for stateful features): overlapping
+    operations vs invalidating events (revocation, credential removal, password
+    change, logout, account switch, refresh, client replacement), verified with
+    deterministic synchronization/barriers/controlled clocks checking both
+    return values and final persisted + client state.
+  - **Merge vs. production-enablement gates**: distinguish what must hold before
+    merging code from what must hold before enabling the feature in production.
+
 Record significant accepted choices in the decision log with their real dates,
 via `decisions.md` for `repo-files` or `capstan-ticket doc-set decisions` for an
 external backend; a decision accepted after the log exists goes on the end
@@ -135,6 +164,33 @@ Run `capstan-plan <ticket directory>` for `repo-files`, or
 until it reports no errors, and check that the tickets it lists as available
 are the ones you expect to start first.
 
+## 3.5. Independent design review (high-risk and escalated features)
+
+When the feature is `high` risk (or `medium` risk with `migration`,
+`compatibility`, or `concurrency` areas, or explicitly escalated), run an
+independent pre-implementation design review before handoff:
+
+1. Record the feature's risk configuration and component path map:
+   `capstan-review configure <feature> --risk <tier> --risk-area <area>...
+   --component <name>=<path>... --expected-lines <N> [--repo <checkout>]`.
+2. Commit the draft design and tickets (`repo-files`) and push `feat/<feature>`
+   (or ensure the external backend holds them), then dispatch an independent
+   Design Reviewer on a different model family:
+   `capstan-dispatch <feature> design-review --role design-reviewer
+   [--tickets <dir>] [--repo <checkout>]`.
+3. Record every design finding with `capstan-review finding-add <feature>
+   --phase design-review ...` and record the verdict with
+   `capstan-review record <feature> design-review --result <pass|fail|blocked>`.
+4. Feed accepted findings back into the design (especially **Invariants**,
+   **Compatibility matrix**, and **Concurrency and lifecycle matrix**) and into
+   the tickets' acceptance criteria. Resolve all `blocking` and `high` findings
+   (or get explicit human authorization via `capstan-review accept-risk`), rerun
+   `design-review-2` if needed, and confirm
+   `capstan-review check <feature> --stage design` exits 0 (`PASS`).
+
+Unresolved blocking design findings mechanically block `capstan-handoff` and
+`capstan-dispatch --role implementer` from starting implementation.
+
 For `repo-files`, Hamster retires the tickets in the last commit before the PR.
 For an external backend there is no retirement commit; Hamster closes the
 feature with `capstan-ticket close` instead. Either way, put lasting
@@ -145,19 +201,27 @@ the lasting contract if there is one.
 
 ## 4. Hand off
 
-When the user approves the plan:
+When the user approves the plan (and `capstan-review check <feature> --stage
+design` passes for features requiring design review):
 
 1. For `repo-files`, commit the design, decisions, and tickets on your current
    branch with a message in the repository's style. Don't push; Hamster creates
-   `feat/<feature>` from your commits. For an external backend the plan already
-   lives in the Space; there is nothing to commit. For a stacked feature,
-   start your branch from `origin/<parent branch>` first, even with nothing
-   to commit: Hamster starts `feat/<feature>` from your `HEAD`.
+   `feat/<feature>` from your commits (unless already pushed for design review,
+   in which case update the branch cleanly). For an external backend the plan
+   already lives in the Space; there is nothing to commit. For a stacked
+   feature, start your branch from `origin/<parent branch>` first, even with
+   nothing to commit: Hamster starts `feat/<feature>` from your `HEAD`.
 2. Run `capstan-handoff <feature>` from this Paseo session. It starts Hamster in
    this workspace with nothing tying it to you. For `repo-files`, pass
    `--docs <design directory>` (relative to the checkout, or absolute); for an
    external backend, omit `--docs` so handoff resolves the backend and its docs
-   itself. When this session's folder isn't the repository's checkout, add
+   itself. Pass `--risk`, `--risk-area`, `--component`, `--expected-lines`, and
+   `--specialist` if not already saved with `capstan-review configure` (for
+   ordinary low-risk changes, omit them to keep the lightweight workflow).
+   If you intentionally delegate running `design-review` to Hamster before
+   ticket 001 starts, pass `--design-review-in-hamster` — `capstan-dispatch`
+   still blocks all `implementer` tickets until `design-review` passes.
+   When this session's folder isn't the repository's checkout, add
    `--repo <checkout>` so Hamster is told where it is, and your own Git commands
    need `git -C <checkout>`. For a stacked feature, add
    `--base <parent branch>`, such as `--base feat/<parent>`; handoff refuses a

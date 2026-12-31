@@ -27,17 +27,33 @@ together.
   Handoff saves it in Hamster's state as `base` in
   `~/.local/state/capstan/<host>/<owner>/<repo>/<feature>/feature.yaml` and
   refuses a branch origin doesn't have. Without it, the feature branches from
-  and merges into origin's default branch.
+  and merges into origin's default branch. Optional `--risk`, `--risk-area`,
+  `--component`, `--expected-lines`, `--specialist`, and `--os` configure
+  risk-tiered review gates in `review.yaml`; high-risk features require a
+  passing `design-review` before handoff (or `--design-review-in-hamster`, in
+  which case `capstan-dispatch` blocks `implementer` tickets until
+  `design-review` passes).
 
 ## Running
 
 - `capstan-status` — show hosts, heavy slots, and Capstan agents.
 - `capstan-match` — pick a host for one heavy job.
 - `capstan-model` — pick a model for a Capstan role on a host.
-- `capstan-dispatch` — start a worker for a ticket on its host and in its
-  workspace: a plain worktree, or what the repo's [workspace hook](#workspace-hooks) makes.
-- `capstan-gate` — record the commit a Deslop or QA pass approved, for `capstan-merge`.
-- `capstan-merge` — land a passed ticket on its feature branch.
+- `capstan-dispatch` — start a worker for a ticket or feature check on its host
+  and in its workspace: a plain worktree, or what the repo's
+  [workspace hook](#workspace-hooks) makes. Mechanically blocks `implementer`
+  tickets while a required `design-review` is incomplete or failing, and blocks
+  `review-consolidation` until required independent reviewers finish.
+- `capstan-gate` — record the commit a Deslop or Ticket QA pass approved, for
+  ticket-level `capstan-merge`.
+- `capstan-merge` — land a passed ticket on its feature branch (and log the
+  merge event in `review.yaml` when review tracking is active).
+- `capstan-review` — manage risk-tiered feature review policies, structured
+  findings, SHA-bound evidence, freshness/base-branch drift checks, and
+  feature-level release gates (`configure`, `escalate`, `finding-add`,
+  `finding-update`, `accept-risk`, `findings`, `record`, `freshness`, `check`,
+  `status`). See [Risk-tiered reviews and gates](#risk-tiered-reviews-and-gates)
+  and the [worked authentication example](../docs/designs/capstan/worked-example-auth-review.md).
 
 ## Finishing
 
@@ -236,3 +252,47 @@ already removed everything.
 
 A hook only runs on this node. When a job lands here, it uses the hook; when
 it lands on another host, it gets a plain worktree there.
+
+## Risk-tiered reviews and gates
+
+Capstan separates **ticket-level merge gates** (`capstan-gate` + `capstan-merge`
+onto `feat/<feature>`) from **feature-level approval gates** (`capstan-review`,
+stored in `~/.local/state/capstan/<repo>/<feature>/review.yaml`).
+
+- **Low-risk changes** (no `review.yaml`, or `risk: low` with no high-risk
+  areas) keep the lightweight workflow: tickets -> Cross-OS QA -> generalist
+  `final-review` -> PR.
+- **High-risk changes** (any of `auth`, `crypto`, `credentials`,
+  `sensitive_data`, `migration`, `compatibility`, `concurrency`, or explicit
+  escalation via `capstan-review escalate`) require:
+  1. **Independent Design Review** (`design-review`) before implementation
+     starts. Unresolved blocking/high design findings block `capstan-handoff`
+     and `capstan-dispatch --role implementer`.
+  2. **Dedicated Adversarial Review** (`adversarial-review`) in a fresh context
+     without anchoring to prior QA `PASS` verdicts.
+  3. **Independent Specialist Final Reviewers** matched to active risk areas
+     and components (`review-backend`, `review-db`, `review-client`,
+     `review-compat`, `review-concurrency`), followed by
+     **Review Consolidation** (`review-consolidation`).
+  4. **Mixed-version compatibility matrix** (for `compatibility` / `migration`
+     changes, requiring real previous-version producers/consumers or an
+     explicit reason) and **Concurrency & lifecycle matrix** (for `concurrency`
+     / `credentials` / `auth` changes, requiring deterministic synchronization).
+  5. **Structured findings & strict dispositions**: unresolved blocking/high
+     findings fail approval; missing critical verification returns `BLOCKED`
+     (exit 2); pre-existing findings the feature depends on or amplifies cannot
+     be dismissed as unaffected; out-of-scope findings need explicit
+     disposition and tracking; `accept-risk` requires a human authorizer
+     (agents are mechanically rejected), rationale, mitigation, and
+     re-evaluation condition; `merge` and `production-enablement` stages are
+     tracked separately.
+  6. **SHA-bound freshness & base-branch drift**: `capstan-review record` binds
+     every check to exact `feature_sha`, `base_branch`, `base_sha`, and
+     `merge_base_sha`. `capstan-review freshness` and `capstan-review check`
+     detect fixes, rebases, stacked base changes, merge conflicts, and newly
+     introduced base-branch consumers, invalidating affected checks while
+     preserving demonstrably unaffected specialists.
+
+Existing active features without `review.yaml` continue working unchanged and
+can opt in mid-flight with `capstan-review configure` or `capstan-review
+escalate`.

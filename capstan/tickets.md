@@ -35,10 +35,12 @@ preserve_commits: false   # true keeps the ticket's commits instead of squashing
 
 Ticket IDs are letters, digits, and dashes, such as `001` or `ENG-142`
 ([D-007](../docs/designs/ticket-backends/decisions.md#d-007--relax-ticket-ids-for-non-file-backends)).
-`repo-files` still names files `<id>-<slug>.md`. The IDs `qa-linux`,
-`qa-macos`, `final-review`, and their `-N` reruns are reserved for feature
-checks and can't be used for tickets. The first `# ` heading is the ticket's
-title.
+`repo-files` still names files `<id>-<slug>.md`. The IDs `design-review`,
+`qa-linux`, `qa-macos`, `final-review`, `adversarial-review`,
+`review-backend`, `review-db`, `review-client`, `review-compat`,
+`review-concurrency`, `review-consolidation`, and their `-N` reruns are
+reserved for feature checks and can't be used for tickets. The first `# `
+heading is the ticket's title.
 
 Through `capstan-ticket`, a ticket body on any backend is the strict Markdown
 subset in the [README](README.md#ticket-documents); writes take `--format
@@ -67,8 +69,12 @@ puts it in the design body. Hamster measures the feature branch against it
 after every merge, excluding design docs from the diff
 ([D-036](../docs/designs/capstan/decisions.md#d-036--plans-carry-a-size-estimate-and-hamster-watches-it)).
 
-Hamster also dispatches feature checks under reserved IDs: `qa-linux` and
-`qa-macos` for cross-OS QA, `final-review` for the Final Reviewer, with a `-2`
-and so on for a rerun in a fresh workspace. They aren't files, and the reserved
+Hamster also dispatches feature checks under reserved IDs: `design-review`
+for pre-implementation design review, `qa-linux` and `qa-macos` for cross-OS
+QA, `final-review` for low-risk generalist final review, `adversarial-review`
+for dedicated adversarial review, `review-backend`, `review-db`,
+`review-client`, `review-compat`, and `review-concurrency` for specialist final
+reviews, and `review-consolidation` for the consolidation pass, with a `-2`
+and so on for reruns in a fresh workspace. They aren't files, and the reserved
 IDs keep them from colliding with a ticket
 ([D-022](../docs/designs/capstan/decisions.md#d-022--feature-checks-run-as-stand-in-tickets)).

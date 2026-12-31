@@ -24,8 +24,35 @@ Status: <draft or accepted direction; only what's known.>
 ## Boundaries and trust
 
 <What this deliberately doesn't do. Who writes its inputs, who it trusts, and
-who it has to hold up against. QA and the Final Reviewer hold the build to this
-section: a weakness against someone trusted here is a note, not a failure.>
+who it has to hold up against. QA and reviewers hold the build to this section
+and challenge omissions during design review.>
+
+## Risk tier and invariants
+
+<Include for medium/high-risk features; omit for ordinary low-risk changes.
+State the risk tier (`low`, `medium`, `high`), active risk areas, affected
+components, and the non-negotiable invariants every ticket and review must
+preserve.>
+
+## Compatibility matrix
+
+<Include whenever persistent data, APIs, SDK behavior, or serialization formats
+change. Cover applicable combinations: old->new, new->old, shared persistent
+state, existing clients on new server, rollback after new writes, and partial
+deployment/migration states. Name the real previous-version producer/consumer
+used to test each row, and explain any unsupported combination.>
+
+## Concurrency and lifecycle matrix
+
+<Include for stateful features. Map in-flight operations against invalidating
+events (revocation, credential removal, password change, logout, account switch,
+session refresh, client replacement), noting the deterministic synchronization
+method and expected return value + final persisted and client state.>
+
+## Merge vs. production-enablement gates
+
+<Include when code can merge before rollout. Separate requirements that block
+merging from requirements that block enabling the feature in production.>
 
 ## Current behavior
 

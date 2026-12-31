@@ -69,11 +69,22 @@ roles:
     - maple/glm-5-3-flash
     - maple/deepseek-v4-1-flash
   cross-os-qa: *qa
-  final-reviewer:
+  final-reviewer: &reviewers
     - claude/claude-fable-5-2
     - claude/claude-opus-5-5
     - codex/gpt-6.2-sol
     - antigravity/gemini-4-neon
+  design-reviewer: *reviewers
+  specialist-reviewer: *reviewers
+  review-consolidator: *reviewers
+  # Independent adversarial review: strong reasoning models plus defensive
+  # security pool; refusal-fallback remains last resort paired with a stronger reviewer.
+  adversarial-reviewer:
+    - claude/claude-fable-5-2
+    - claude/claude-opus-5-5
+    - codex/gpt-6.2-sol
+    - antigravity/gemini-4-neon
+    - maple/ergo
   # Defensive security review; ergo first. The uncensored model is the last
   # resort when other providers refuse, always paired with a stronger reviewer.
   security-review:
