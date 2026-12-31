@@ -23,9 +23,19 @@ BODY_FRONTMATTER_ERROR = (
 # They name branches and files, so no spaces, underscores, or leading dashes.
 # fullmatch, not `$`: `$` would let a trailing newline through.
 TICKET_ID = re.compile(r"[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*")
-# Stand-in IDs for feature checks (D-022): `qa-linux`, `qa-macos`, `final-review`,
-# and a `-2` rerun. A ticket can never take one of these names.
-FEATURE_CHECK = re.compile(r"(?:qa-(?P<os>linux|macos)|final-review)(?:-[0-9]+)?")
+# Stand-in IDs for feature checks (D-022): Cross-OS QA, design review,
+# generalist final review, adversarial review, specialist final reviews,
+# consolidation, and their `-2` reruns. A ticket can never take these names.
+FEATURE_CHECK = re.compile(
+    r"(?:"
+    r"qa-(?P<os>linux|macos)"
+    r"|design-review"
+    r"|final-review"
+    r"|adversarial-review"
+    r"|review-(?P<specialty>backend|db|client|compat|concurrency)"
+    r"|review-consolidation"
+    r")(?:-[0-9]+)?"
+)
 
 
 @dataclass

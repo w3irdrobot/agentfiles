@@ -298,6 +298,55 @@ class DispatchBackendTests(unittest.TestCase):
         self.assertIn("- Read: `custom/tickets/001-build.md` (relative to the repository root)\n",
                       prompt)
 
+    def test_implementer_is_blocked_while_required_design_review_is_pending(self):
+        rstate = cli.review.configure_review({}, risk="high", risk_areas=["auth"])
+        cli.fleet.save_review_state(self.KEY, "f", rstate)
+
+        with redirect_stderr(io.StringIO()) as error:
+            self.assertEqual(self.dispatch(), 1)
+        self.assertIn("design gate is BLOCKED", error.getvalue())
+        self.launch.assert_not_called()
+
+    def test_design_review_can_dispatch_while_tickets_are_planned(self):
+        pool = {**POOL, "roles": {**POOL["roles"], "design-reviewer": ["codex/sol"]}}
+        with mock.patch.object(cli.fleet, "load_model_pool", return_value=pool):
+            argv = ["capstan-dispatch", "f", "design-review", "--repo", str(self.repo),
+                    "--role", "design-reviewer"]
+            with mock.patch.object(sys, "argv", ["cli.py", *argv]), redirect_stdout(io.StringIO()):
+                rc = cli.main()
+        self.assertEqual(rc, 0)
+        self.launch.assert_called_once()
+        self.assertIn("# Design Reviewer", self.launch.call_args.kwargs["prompt"])
+
+    def test_specialist_dispatch_appends_specialty_brief_and_consolidation_waits(self):
+        metadata = {"id": "001", "status": "done", "depends_on": [], "blockers": []}
+        self.backend.read_plan.return_value = ([(None, "Build", metadata)], [])
+        rstate = cli.review.configure_review(
+            {}, risk="high", risk_areas=["compatibility"], required_os=["linux"])
+        cli.fleet.save_review_state(self.KEY, "f", rstate)
+        pool = {**POOL, "roles": {
+            **POOL["roles"],
+            "specialist-reviewer": ["codex/sol"],
+            "review-consolidator": ["codex/sol"],
+        }}
+        with mock.patch.object(cli.fleet, "load_model_pool", return_value=pool):
+            # Consolidation is refused before independent reviewers finish.
+            argv = ["capstan-dispatch", "f", "review-consolidation", "--repo", str(self.repo),
+                    "--role", "review-consolidator"]
+            with (mock.patch.object(sys, "argv", ["cli.py", *argv]),
+                  redirect_stderr(io.StringIO()) as err):
+                self.assertEqual(cli.main(), 1)
+            self.assertIn("independent reviewers must finish", err.getvalue())
+
+            # Specialist review-compat dispatches with both base + specialty brief.
+            argv = ["capstan-dispatch", "f", "review-compat", "--repo", str(self.repo),
+                    "--role", "specialist-reviewer"]
+            with mock.patch.object(sys, "argv", ["cli.py", *argv]), redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main(), 0)
+        prompt = self.launch.call_args.kwargs["prompt"]
+        self.assertIn("# Specialist Final Reviewer", prompt)
+        self.assertIn("Deployment, compatibility, and rollback (`review-compat`)", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

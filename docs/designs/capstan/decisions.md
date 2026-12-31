@@ -842,3 +842,123 @@ holds up work, and turning every suggestion into a ticket grows the plan.
 **Tradeoff:** I may see a choice I'd have made differently only at close-out.
 Hamster includes a short digest with the PR draft, counting decisions it
 settled and interruptions by reason so I can judge how well this works.
+
+## D-041 — Risk-tiered review gates and pre-implementation design review
+
+Proposed / implemented: 2026-12-31
+
+Amends [D-010](#d-010--cross-os-qa-from-github-in-place-fixers-cold-final-review)
+and [D-035](#d-035--final-review-fails-only-on-broken-promises-and-runs-twice).
+
+**Choice:** Capstan classifies features into `low`, `medium`, and `high` review
+risk tiers in `<state>/review.yaml` (via `capstan-review configure` /
+`capstan-review escalate` or `capstan-handoff` risk flags). Ordinary `low`-risk
+features keep the lightweight path (tickets -> Cross-OS QA -> generalist
+`final-review`). High-risk areas (`auth`, `crypto`, `credentials`,
+`sensitive_data`, `migration`, `compatibility`, `concurrency`) or explicit
+escalation trigger a mandatory independent `design-review` before
+implementation starts: `capstan-handoff` and `capstan-dispatch --role
+implementer` mechanically refuse to proceed while `design-review` is missing,
+blocked, or has unresolved blocking/high design findings.
+
+**Why:** A retrospective on a large authentication feature showed that
+ordinary ticket QA anchored too closely to ticket acceptance criteria without
+challenging whether the specification itself captured the right invariants,
+failure modes, compatibility rules, or concurrency guarantees.
+
+**Tradeoff:** High-risk features pay for an extra pre-implementation review
+pass and design-feedback round before ticket 001 starts. Low-risk features pay
+nothing extra.
+
+## D-042 — Independent adversarial review, specialist final reviews, and consolidation
+
+Proposed / implemented: 2026-12-31
+
+Amends [D-010](#d-010--cross-os-qa-from-github-in-place-fixers-cold-final-review),
+[D-012](#d-012--model-pool-per-role), and
+[D-022](#d-022--feature-checks-run-as-stand-in-tickets).
+
+**Choice:** High-risk and large cross-component features replace the single
+generalist `final-review` with:
+- a fresh-context `adversarial-review` (`adversarial-reviewer`) unanchored to
+  prior QA `PASS` verdicts, using isolated synthetic environments,
+- independent specialist final reviewers (`review-backend`, `review-db`,
+  `review-client`, `review-compat`, `review-concurrency` under role
+  `specialist-reviewer`) selected from active risk areas and components, and
+- a mandatory `review-consolidation` (`review-consolidator`) pass that
+  `capstan-dispatch` refuses to launch until all required independent reviewers
+  have recorded verdicts.
+
+`review-compat` mechanically requires compatibility-matrix attestation
+(including real previous-version producers/consumers or an explicit reason, and
+explanation of unsupported combinations) whenever compatibility/migration areas
+are active; `review-concurrency` mechanically requires deterministic
+concurrency-matrix attestation whenever stateful concurrency/credential/auth
+areas are active.
+
+**Why:** One generalist reviewer cannot reliably audit ~20,000 lines across
+backend, database, client SDK, deployment compatibility, and concurrency
+boundaries in a single pass. Running specialists independently before
+consolidation prevents groupthink while keeping disagreements resolved on
+evidence.
+
+**Tradeoff:** Higher model and wall-clock cost on high-risk features, mitigated
+by running independent specialists in parallel as `light` workload jobs and
+preserving unaffected specialists across targeted fixes.
+
+## D-043 — Durable structured findings and mechanical feature release gates
+
+Proposed / implemented: 2026-12-31
+
+**Choice:** `capstan-review` keeps a durable finding ledger and evidence log in
+`<state>/review.yaml`, separate from per-ticket `capstan-gate` /
+`capstan-merge` state. Every finding records severity, impact, prerequisites,
+`reproduced` vs `source-inspection` vs `missing-verification`, component, scope
+relation (`in-scope`, `pre-existing`, `out-of-scope`), requirement stage
+(`merge` vs `production-enablement`), disposition, owner, and verification
+status. Code enforces:
+- unresolved `blocking`/`high` findings fail approval,
+- `missing-verification` blockers return `BLOCKED` (exit 2),
+- `pre-existing` issues the feature depends on or amplifies cannot be dismissed
+  as unaffected or deferred,
+- `out-of-scope` findings require rationale and tracking reference (and
+  in-scope blocking/high findings cannot be silently deferred without human
+  authorization),
+- `accept-risk` requires a non-agent human authorizer, rationale, mitigation,
+  and re-evaluation condition,
+- `fixed` blocking/high findings require verification commit and regression
+  coverage (or explicit justification), and
+- `capstan-review record` rejects `pass` when open blocking/high findings or
+  contradictory report headers exist.
+
+**Why:** Prompt instructions alone failed to stop reviewers from issuing `PASS`
+while burying serious issues in notes or waving away amplified pre-existing
+bugs.
+
+**Tradeoff:** Hamster must record structured findings and verdicts via
+`capstan-review` commands rather than keeping them only in free-form Markdown.
+
+## D-044 — SHA-bound review freshness and base-branch consumer drift
+
+Proposed / implemented: 2026-12-31
+
+**Choice:** Every feature-level review/QA verdict recorded through
+`capstan-review record` binds to exact `feature_sha`, `feature_tree`,
+`base_branch` (accounting for stacked `feature.yaml["base"]`), `base_sha`,
+and `merge_base_sha`. Before PR readiness (`--stage pr`) and before any
+Capstan-controlled merge (`--stage merge`), `capstan-review check` inspects
+live `origin/feat/<feature>` and `origin/<base>`, runs a working-tree-free
+`git merge-tree --write-tree` integration check, detects fixes, rebases,
+stacked base switches, overlapping base edits, dependency manifest changes, and
+newly introduced base-branch consumers referencing feature-modified modules or
+symbols, and invalidates affected checks and fix verifications while preserving
+specialists whose declared component paths are demonstrably unaffected.
+
+**Why:** Reviews routinely went stale after fix commits, rebases, and new
+consumers landing on the base branch while a large feature was in flight.
+
+**Tradeoff:** Heuristic symbol/module consumer detection can occasionally flag
+a false positive when a base file mentions an unrelated identifier with the
+same name; failing safe (requiring a targeted check) is preferable to missing a
+real consumer. Existing active features without `review.yaml` are unaffected
+until they opt in.

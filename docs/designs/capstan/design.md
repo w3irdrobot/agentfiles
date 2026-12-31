@@ -79,13 +79,16 @@ third-party tools like gitleaks don't get their own tests.
 ```text
 Me (laptop, phone)
  └─ agent-node: PM node and Linux worker
-     ├─ Architect            designs with me, writes tickets, hands off
+     ├─ Architect            designs with me, writes tickets, runs design-review (high risk), hands off
      └─ Hamster              coordinates one feature until its PR is ready
+         ├─ Design Reviewer  independent pre-implementation review (high risk)
          ├─ per ticket, on the matched node and worktree:
          │   Implementer -> Deslop (fresh, cheap) -> Ticket QA (other family)
          ├─ Cross-OS QA      one per OS, pulls feat/<feature> from GitHub
          ├─ Fixer            spawned inside a failing QA runner's workspace
-         └─ Final Reviewer   cold, on a family the tickets mostly didn't use
+         ├─ Final Reviewer   low-risk cold generalist review
+         └─ High-risk review (independent, then consolidated):
+             Adversarial Reviewer + Specialist Reviewers -> Review Consolidator
 ```
 
 Role briefs live in `capstan/roles/*.md` so a worker on any provider gets the
@@ -194,28 +197,45 @@ into a tracked file, which no ignore rule can see.
 
 ### Feature verification
 
-Once every ticket is merged, Hamster starts a Linux and a macOS QA runner in
-parallel. Each pulls `feat/<feature>` from GitHub, so they test what a reviewer
-will see rather than a worker's worktree. A failure report has to include the
-repro command, the error, a suspected root cause, and whether it looks OS-specific
-or shared.
+Once every ticket is merged, Hamster runs feature checks calibrated to the
+feature's risk tier (`review.yaml`, managed by `capstan-review`).
 
-For an OS-specific failure, Hamster spawns a Fixer inside that QA runner's exact
-Paseo workspace, where the reproducer and the warm cache already are. The Fixer
-pushes its fix through the normal merge path and QA reruns. Shared failures go
-back through a regular ticket with my approval.
+- **Low-risk features** keep the lightweight path: Linux and macOS QA runners
+  pull `feat/<feature>` from GitHub in parallel, Fixers resolve OS-specific
+  failures in place, and one cold generalist Final Reviewer (`final-review`)
+  reads the branch on a model family that didn't dominate ticket work.
+- **High-risk and large cross-component features** (authentication,
+  authorization, cryptography, credentials, sensitive persistent data,
+  migrations, cross-component compatibility, stateful concurrency, or explicit
+  escalation) add mechanically enforced layers:
+  1. **Independent Design Review** (`design-review`) before implementation
+     starts. Unresolved blocking/high design findings block `capstan-handoff`
+     and `capstan-dispatch --role implementer`.
+  2. **Dedicated Adversarial Review** (`adversarial-review`) in a fresh
+     context, unanchored to prior QA `PASS` verdicts, using isolated synthetic
+     environments.
+  3. **Independent Specialist Final Reviewers** (`review-backend`, `review-db`,
+     `review-client`, `review-compat`, `review-concurrency`) selected from
+     active risk areas and components, followed by a mandatory
+     **Review Consolidator** (`review-consolidation`) that reconciles
+     disagreements, validates findings, checks bidirectional compatibility and
+     deterministic concurrency matrices, and identifies coverage gaps.
+  4. **Structured finding ledger & strict release gates** (`capstan-review
+     finding-add` / `finding-update` / `accept-risk` / `check`) separating
+     `merge` requirements from `production-enablement` requirements, rejecting
+     unconditional `pass` verdicts with open blocking/high findings, returning
+     `BLOCKED` on missing critical verification, requiring impact assessments on
+     pre-existing issues the feature depends on or amplifies, and requiring
+     human-authorized risk acceptance.
+  5. **SHA-bound review freshness & base-branch drift** (`capstan-review
+     record` / `freshness` / `check`) binding every feature check to exact
+     `feature_sha`, `base_branch`, `base_sha`, and `merge_base_sha`, detecting
+     fixes, rebases, merge conflicts, and newly introduced base-branch
+     consumers while avoiding unnecessary reruns of demonstrably unaffected
+     specialists.
 
-The Final Reviewer starts cold on `feat/<feature>` and excludes whichever model
-family did most of the ticket work. That review has caught things in-team review
-passed before, so it always runs.
-
-It fails the feature only for a broken acceptance criterion or design promise,
-lost data, a leaked secret, or a described path that doesn't work. Everything
-else it finds is a note. Hamster handles notes independently and brings me
-the required fixes together for approval. The fix ticket carries only what
-I chose to fix. One more review then checks the fixes, with the first
-report in hand, and that one is the last unless I ask for another
-([D-035](decisions.md#d-035--final-review-fails-only-on-broken-promises-and-runs-twice)).
+See [D-041 through D-044](decisions.md#d-041--risk-tiered-review-gates-and-pre-implementation-design-review)
+and the [worked authentication example](worked-example-auth-review.md).
 
 ### Handoff
 
@@ -363,6 +383,7 @@ Every settled choice is in [the decision log](decisions.md).
 ## Supporting documents
 
 - [Decision log](decisions.md)
+- [Worked authentication review example](worked-example-auth-review.md)
 - [Ticket schema](../../../capstan/tickets.md). The build's own tickets are in
   Git history.
 - Existing workflows Capstan replaces:

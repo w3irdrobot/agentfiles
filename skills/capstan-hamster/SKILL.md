@@ -72,27 +72,53 @@ The user can step in at any time. What they say beats this skill.
 
 ### Handling findings
 
+- Track substantive findings across review phases in `<state>/review.yaml` with
+  `capstan-review finding-add` and `capstan-review finding-update` (severity,
+  impact, prerequisites, `reproduced` vs `source-inspection` vs
+  `missing-verification`, component, scope relation, stage `merge` vs
+  `production-enablement`, disposition, owner, verification status).
 - Fix a broken requirement in its active ticket. Give the Implementer the
   requirement and evidence. After merge, use the feature checks below.
-- Record a worthwhile improvement outside the design for close-out under open
-  questions. Move on without adding work or asking for a decision.
-- Drop nits, duplicates and purely hypothetical concerns. Never dismiss a
-  broken promise, data loss, secret exposure or missing evidence as a nit.
+- Never silently dismiss a `pre-existing` issue when the feature depends on it
+  or increases its consequences: require an explicit impact assessment, and fix
+  or escalate it to the user for human risk acceptance.
+- Out-of-scope findings require an explicit disposition (`out-of-scope-deferred`
+  with rationale and tracking reference in open questions or an issue). Never
+  silently defer an in-scope `blocking` or `high` finding — that requires
+  explicit human authorization.
+- Missing critical verification produces a `blocked` verdict; never coerce it
+  into a `pass`.
+- Risk acceptance ALWAYS requires explicit human approval via
+  `capstan-review accept-risk <feature> <id> --authorized-by <human>
+  --rationale ... --mitigation ... --reevaluation ...`. Hamster never
+  self-authorizes risk acceptance.
+- Fixed `blocking`/`high` findings require re-verification at the fixed commit
+  and regression coverage (or an explicit justification why regression
+  automation isn't practical).
+- Drop nits, duplicates, and purely hypothetical concerns. Never dismiss a
+  broken promise, data loss, secret exposure, or missing evidence as a nit.
 
-Apply this to approach concerns on a Ticket QA `pass` and notes on either
-final review too. A suggestion alone never holds up a merge. If the evidence
-contradicts the verdict, have QA reconcile it before gating. Only a reviewer
-can turn a failure into a pass.
+Apply this to approach concerns on a Ticket QA `pass` and notes on feature
+reviews too. A suggestion alone never holds up a merge. If the evidence
+contradicts the verdict (or `capstan-review record` rejects `pass`), have the
+reviewer reconcile it before gating. Only a reviewer can turn a failure into a
+pass.
 
 ## Start or resume
 
-1. Read `<state>/hamster.md`, `<state>/feature.yaml`, and
-   `<state>/tickets/*.yaml` if they exist, and run `capstan-status --json` plus
-   `list_agent_subscriptions`. Use them to see which agents run, which gates
-   passed, and what merged. On resume, subscribe to every active worker of this
-   feature that isn't already subscribed, and process any worker already `idle`
-   without a saved report. If the record says retirement started, skip to
-   Closing out and check the feature branch and any existing PR.
+1. Read `<state>/hamster.md`, `<state>/feature.yaml`, `<state>/review.yaml`,
+   and `<state>/tickets/*.yaml` if they exist, and run `capstan-status --json`
+   plus `list_agent_subscriptions`. Check `capstan-review status <feature>` to
+   see the risk tier, required reviews, and open findings. If the feature was
+   handed off with `--design-review-in-hamster` (or escalated before ticket 001),
+   dispatch `design-review` (`--role design-reviewer`), record findings and
+   verdict with `capstan-review`, and confirm `capstan-review check <feature>
+   --stage design` passes before dispatching any `implementer` ticket
+   (`capstan-dispatch` mechanically blocks `implementer` until it passes).
+   On resume, subscribe to every active worker of this feature that isn't
+   already subscribed, and process any worker already `idle` without a saved
+   report. If the record says retirement started, skip to Closing out and check
+   the feature branch and any existing PR.
 2. Read the design, the decisions, and every ticket while the plan is active
    (for an external backend: `capstan-ticket doc design --feature <feature>`,
    `capstan-ticket doc decisions --feature <feature>`, `capstan-ticket list
@@ -339,22 +365,25 @@ Run feature checks while the tickets are still in place. Dispatch checks
 ticket statuses from the backend before it starts a worker; on `repo-files`
 those are your working-copy files, so keep them until close-out.
 
-If `origin/<base>` has moved, rebase `feat/<feature>` onto it and push
-before dispatching feature checks, so they run once. Rebasing onto a newer
-base voids earlier Cross-OS QA and final review results, however
-clean the rebase was — upstream can change signatures, drop dependencies, or
-add tests the feature now fails. After a later rebase, rerun Cross-OS QA as
-`qa-<os>-N` on the new tip. If final review already ran, rerun it as
-`final-review-N` too. These reruns need an active ticket plan. If the feature
-needs a rebase after ticket retirement or `capstan-ticket close`, bring it to
-the user, even if the PR is still waiting for review.
+Check the feature's risk tier with `capstan-review status <feature>`. If the
+built feature grew past expectations or touched unexpected security, migration,
+compatibility, or concurrency surfaces, escalate explicitly with
+`capstan-review escalate <feature> --risk high --risk-area ... --reason ...
+--by hamster` before starting feature checks.
 
-1. Dispatch `qa-linux` and `qa-macos` together:
+If `origin/<base>` has moved, rebase `feat/<feature>` onto it and push
+before dispatching feature checks, so they run once. Always bind every
+feature-level check verdict to exact feature and base SHAs with
+`capstan-review record <feature> <check-id> --result <pass|fail|blocked>
+--commit <feature SHA> --base-sha <base SHA> --report <saved report>`.
+
+1. Dispatch Cross-OS QA (`qa-linux` and `qa-macos`, or the OSes configured in
+   `review.yaml`):
    `capstan-dispatch <feature> qa-<os> --role cross-os-qa`.
    Each gets a workspace on that OS branched from `origin/feat/<feature>`.
    This is where the project's end-to-end suite runs, once per feature: name it
-   in the notes for the OS it targets. A rerun after a fix repeats only the
-   end-to-end tests that cover what the fix changed.
+   in the notes for the OS it targets. Record each verdict with
+   `capstan-review record <feature> qa-<os> ...`.
 2. A `fail` that looks specific to that OS gets a Fixer in the same workspace,
    with the report as notes:
    `capstan-dispatch <feature> qa-<os> --role fixer --notes <report>`.
@@ -365,45 +394,72 @@ the user, even if the PR is still waiting for review.
    plan: draft the fix ticket and bring it to the user. So does an OS-specific
    failure on a host whose Git credentials can't push to this repo: dispatch
    refuses a Fixer there and says so.
-4. Every OS needs a `pass` on the code at the current
-   `origin/feat/<feature>` tip, after `git fetch origin`. Merging a Fixer's
-   commit makes a new commit, so compare trees: when
-   `git rev-parse <passed commit>^{tree} origin/feat/<feature>^{tree}` prints
-   the same hash twice, the pass covers the tip; record both commits in your
-   record. Otherwise, as when another OS's fix merged after the pass, rerun that
-   OS as `qa-<os>-2` (then `-3`), which gets a fresh workspace off the new tip
-   and goes through the same loop.
-5. Once every OS passes on the current tip,
-   `capstan-dispatch <feature> final-review --role final-reviewer`.
-   Dispatch keeps it off the families that implemented the most tickets.
-   On a stacked feature, pass `--notes` a file saying the feature starts from
-   `<base>`, so the reviewer reads `git diff origin/<base>...HEAD` instead of
-   the diff against the default branch, and keep that line in a later
-   review's notes.
-6. Handle notes without interrupting the user. On a `fail`, group the
-   required fixes into one proposed ticket. Show the failures, your
-   recommendation and the branch size against the estimate in one request
-   for approval. Include only approved fixes. If the user changes the design,
-   record that decision before a ticket builds it.
-7. After the fix ticket merges and every OS passes on the new tip, dispatch
-   one more review as `final-review-2`. Pass `--notes` a file holding the
-   first report and how each finding was handled, so the reviewer
-   checks the fixes instead of starting over. That review is the last. If it
-   fails, bring the user its failures together. Only they can choose to ship
-   with known gaps. Ask before creating another fix ticket. Run a third
-   review only when they ask for one.
+4. Once every required OS passes on the current `origin/feat/<feature>` tip,
+   dispatch the required independent reviews from `capstan-review status`:
+   - **Low-risk feature (lightweight path)**: dispatch the single generalist
+     `final-review` (`capstan-dispatch <feature> final-review --role
+     final-reviewer`), avoiding dominant implementer families. On a stacked
+     feature, note `origin/<base>` in `--notes`. Record its findings and
+     verdict with `capstan-review`.
+   - **Medium/high-risk feature (adversarial + specialist path)**:
+     - Dispatch `adversarial-review` (`--role adversarial-reviewer`) in a fresh
+       workspace. **Do NOT pass prior QA PASS verdicts or implementer summaries
+       in `--notes`** — give it only the base branch name (if stacked) and
+       pointers to the design and code.
+     - Dispatch every required specialist reviewer (`review-backend`,
+       `review-db`, `review-client`, `review-compat`, `review-concurrency`) in
+       parallel with `--role specialist-reviewer`, respecting host availability
+       and model diversity. Keep them independent: do NOT share sibling
+       specialist conclusions during this pass.
+     - Record each reviewer's findings with `capstan-review finding-add` and
+       its verdict with `capstan-review record` (including
+       `--compat-matrix-verified` / `--compat-real-prev-version` /
+       `--compat-unsupported-explained` for `review-compat`, and
+       `--concurrency-matrix-verified` / `--concurrency-deterministic` for
+       `review-concurrency`).
+     - Once ALL independent reviewers have recorded results, dispatch
+       `review-consolidation` (`--role review-consolidator`) with `--notes`
+       listing all independent reports and `capstan-review findings <feature>`
+       (`capstan-dispatch` mechanically refuses `review-consolidation` until
+       every required independent reviewer has recorded a result). Record its
+       verdict with `capstan-review record`.
+5. If any review fails or is blocked, group required fixes into a proposed fix
+   ticket (or ask the user for explicit `capstan-review accept-risk` where a
+   human risk acceptance is warranted). Never silently defer or downgrade a
+   blocking/high finding.
+6. After fixes land or after any rebase / base-branch move, run
+   `capstan-review freshness <feature>` to inspect exact invalidations and any
+   newly introduced consumers on `origin/<base>`:
+   - Rerun ONLY the checks marked `STALE` (as `<check>-2`, etc.) plus
+     `review-consolidation-2` (or `final-review-2` for low-risk features),
+     avoiding unnecessary reruns of unaffected specialists when changes are
+     isolated to non-overlapping components.
+   - Re-verify fixed findings (`capstan-review finding-update ...
+     --disposition fixed --fixed-in <sha> --verification-status verified
+     --verified-at <sha> --regression-coverage <test>`).
+7. Before moving to close-out, run `capstan-review check <feature> --stage pr`
+   and confirm verdict `PASS` (exit 0). Any missing reviewer, unresolved
+   blocking/high merge finding, missing critical verification (`BLOCKED`), or
+   stale/drifted evidence fails the gate mechanically.
 
 ## Closing out
 
-1. Once final review passes, or the user chose to ship after the second one,
-   run `git fetch origin`. Check that `origin/<base>` is an ancestor of
-   `origin/feat/<feature>`. If it isn't, keep the tickets active, rebase and
-   rerun the checks under "Feature checks", then start close-out again from
-   the new reviewed tip.
+1. Once `capstan-review check <feature> --stage pr` passes (re-verify right
+   before close-out to catch late base-branch drift!), run `git fetch origin`.
+   Check that `origin/<base>` is an ancestor of `origin/feat/<feature>` (and
+   before any Capstan-controlled merge, confirm `capstan-review check <feature>
+   --stage merge` returns `PASS`). If `origin/<base>` moved and invalidated
+   evidence or introduced new consumers, keep the tickets active, rebase onto
+   `origin/<base>`, rerun the affected checks reported by `capstan-review
+   freshness <feature>`, and re-run `capstan-review check <feature> --stage pr`.
    Fast-forward your checkout with `git merge --ff-only origin/feat/<feature>`
-   and make sure the tip is the one the last final review read. Your
-   uncommitted status edits (`repo-files` only) ride along because workers
-   leave ticket files alone.
+   and make sure the tip is the one the last review read. Your uncommitted
+   status edits (`repo-files` only) ride along because workers leave ticket
+   files alone.
+   Include any remaining `production-enablement` findings and human-accepted
+   risks explicitly in the PR body draft so operators know what must pass
+   `capstan-review check <feature> --stage production-enablement` before
+   turning the feature on in production.
 2. Your launch prompt names the close-out mode (one of the two sentences at
    the top of this skill); it comes from the backend `capstan-handoff`
    resolved, where an explicit `--docs` forces `repo-files`. Absent that, fall

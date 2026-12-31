@@ -134,6 +134,11 @@ def feature_state_path(repo, feature):
     return STATE_ROOT / repo / feature / "feature.yaml"
 
 
+def review_state_path(repo, feature):
+    """Structured review policy, findings, and freshness evidence for a feature."""
+    return STATE_ROOT / repo / feature / "review.yaml"
+
+
 def load_state(path):
     if not path.exists():
         return {}
@@ -148,12 +153,20 @@ def load_feature_state(repo, feature):
     return load_state(feature_state_path(repo, feature))
 
 
+def load_review_state(repo, feature):
+    return load_state(review_state_path(repo, feature))
+
+
 def save_ticket_state(repo, feature, ticket_id, state):
     save_state(ticket_state_path(repo, feature, ticket_id), state)
 
 
 def save_feature_state(repo, feature, state):
     save_state(feature_state_path(repo, feature), state)
+
+
+def save_review_state(repo, feature, state):
+    save_state(review_state_path(repo, feature), state)
 
 
 def save_state(path, state):

@@ -6,6 +6,7 @@ Pure, so they test without Paseo or PyYAML; cli.py does the I/O.
 from collections import Counter
 import json
 
+import review
 import tickets
 
 # Roles that build or test, and so use a build slot when the ticket is heavy.
@@ -45,6 +46,34 @@ def families_to_avoid(role, agents, requested=()):
     return sorted(avoided)
 
 
+def check_kind(check_id):
+    """Category of a reserved feature-check ID, or None for ordinary tickets."""
+    found = FEATURE_CHECK.fullmatch(check_id)
+    if not found:
+        return None
+    if found["os"]:
+        return "qa"
+    if found["specialty"]:
+        return "specialist"
+    base = review.base_check_id(check_id)
+    if base in ("design-review", "final-review", "adversarial-review"):
+        return base
+    if base == "review-consolidation":
+        return "consolidation"
+    return None
+
+
+def check_specialty(check_id):
+    """The specialty name (`backend`, `db`, `client`, `compat`, `concurrency`), or None."""
+    found = FEATURE_CHECK.fullmatch(check_id)
+    return found["specialty"] if found else None
+
+
+def check_requires_tickets_done(check_id):
+    """Whether this feature check requires every planned ticket to be done first."""
+    return check_kind(check_id) != "design-review"
+
+
 def feature_check(check_id):
     """A ticket standing in for a feature check, or None if `check_id` isn't one.
 
@@ -75,16 +104,29 @@ def push_need(first_role):
 
 # The roles each kind of feature check accepts. A QA check starts with its QA
 # runner; a Fixer and Deslop only work where it found something.
-CHECK_ROLES = {"qa": ("cross-os-qa", "fixer", "deslop"), "final-review": ("final-reviewer",)}
-CHECK_FIRST_ROLE = {"qa": "cross-os-qa", "final-review": "final-reviewer"}
+CHECK_ROLES = {
+    "design-review": ("design-reviewer",),
+    "qa": ("cross-os-qa", "fixer", "deslop"),
+    "final-review": ("final-reviewer",),
+    "adversarial-review": ("adversarial-reviewer",),
+    "specialist": ("specialist-reviewer",),
+    "consolidation": ("review-consolidator",),
+}
+CHECK_FIRST_ROLE = {
+    "design-review": "design-reviewer",
+    "qa": "cross-os-qa",
+    "final-review": "final-reviewer",
+    "adversarial-review": "adversarial-reviewer",
+    "specialist": "specialist-reviewer",
+    "consolidation": "review-consolidator",
+}
 
 
 def check_role_problem(ticket_id, role, state):
     """Why `role` can't run on this feature check now, or None (also for tickets)."""
-    found = FEATURE_CHECK.fullmatch(ticket_id)
-    if not found:
+    kind = check_kind(ticket_id)
+    if not kind:
         return None
-    kind = "qa" if found["os"] else "final-review"
     if role not in CHECK_ROLES[kind]:
         return f"{role} doesn't run on {ticket_id}; it takes {', '.join(CHECK_ROLES[kind])}"
     first = CHECK_FIRST_ROLE[kind]
@@ -92,6 +134,58 @@ def check_role_problem(ticket_id, role, state):
     if role != first and not started:
         return f"{ticket_id} has no {first} run yet for {role} to work in"
     return None
+
+
+def design_gate_problem(review_state):
+    """Why implementation tickets cannot start yet, or None when allowed."""
+    if not review_state:
+        return None
+    gate = review.evaluate_design_gate(review_state)
+    if gate["verdict"] == "PASS":
+        return None
+    return (
+        f"design gate is {gate['verdict']}; implementation cannot start until "
+        f"resolved: {'; '.join(gate['reasons'])}"
+    )
+
+
+def consolidation_ready_problem(review_state):
+    """Why `review-consolidation` cannot run yet, or None when independent reviews are done."""
+    if not review_state:
+        return None
+    req = review.required_feature_checks(review_state)
+    latest = review.latest_evidence_by_check(review_state)
+    missing = [check for check in req["independent"] if check not in latest]
+    if missing:
+        return (
+            "independent reviewers must finish before review-consolidation starts; "
+            f"still missing: {', '.join(missing)}"
+        )
+    return None
+
+
+def sibling_review_families(ticket_states_by_id, current_check_id):
+    """Model families already used by sibling independent specialist/adversarial reviews."""
+    current_base = review.base_check_id(current_check_id)
+    families = set()
+    for check_id, state in ticket_states_by_id.items():
+        if review.base_check_id(check_id) == current_base:
+            continue
+        if check_kind(check_id) in ("specialist", "adversarial-review"):
+            for agent in state.get("agents", ()):
+                if agent.get("family"):
+                    families.add(agent["family"])
+    return sorted(families)
+
+
+def qa_families(ticket_states):
+    """Model families used by ordinary QA roles (ticket-qa and cross-os-qa)."""
+    families = set()
+    for state in ticket_states:
+        for agent in state.get("agents", ()):
+            if agent.get("role") in ("ticket-qa", "cross-os-qa") and agent.get("family"):
+                families.add(agent["family"])
+    return sorted(families)
 
 
 def offered_families(pool, role, offered):

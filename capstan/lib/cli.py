@@ -18,6 +18,7 @@ import fleet
 import gitops
 import hosts
 import models
+import review
 import tickets
 import workspaces
 
@@ -281,7 +282,26 @@ def host_add(argv):
     return 0
 
 
-def hamster_prompt(feature, repo, docs, starts_in_repo, retires_in_repo, stacked_on=None):
+def parse_components(entries):
+    """Parse `--component name=path` flags into `{name: [path, ...]}`."""
+    components = {}
+    for entry in entries or ():
+        if "=" not in entry:
+            raise review.ReviewError(
+                f"invalid --component {entry!r}; expected NAME=PATH (e.g. backend=src/server/)")
+        name, path = entry.split("=", 1)
+        name, path = name.strip(), path.strip()
+        if not name or not path:
+            raise review.ReviewError(
+                f"invalid --component {entry!r}; both name and path must be non-empty")
+        components.setdefault(name, [])
+        if path not in components[name]:
+            components[name].append(path)
+    return components
+
+
+def hamster_prompt(feature, repo, docs, starts_in_repo, retires_in_repo, stacked_on=None,
+                   review_state=None):
     if retires_in_repo:
         retirement = "Retire the tickets in the repository at close-out."
     else:
@@ -297,6 +317,15 @@ def hamster_prompt(feature, repo, docs, starts_in_repo, retires_in_repo, stacked
         prompt += (
             f" The feature stacks on `{stacked_on}`: it starts from that branch and its "
             "pull request targets it, not the default branch."
+        )
+    if review_state and review_state.get("risk") in ("medium", "high"):
+        req = review.required_feature_checks(review_state)
+        checks = [*req["design"], *req["independent"], *req["consolidation"]]
+        prompt += (
+            f" Review risk is `{review_state['risk']}` "
+            f"(areas: {', '.join(review_state.get('risk_areas', ())) or 'none'}; "
+            f"required reviews: {', '.join(checks)}). "
+            "Enforce gates with `capstan-review`."
         )
     if not starts_in_repo:
         prompt += (
@@ -319,6 +348,23 @@ def handoff(argv):
     parser.add_argument("--base", metavar="BRANCH",
                         help="stack the feature on this branch on origin, such as another "
                         "feature's feat/<feature> (default: origin's default branch)")
+    parser.add_argument("--risk", choices=review.RISK_TIERS,
+                        help="review risk tier (default: inferred from risk areas or low)")
+    parser.add_argument("--risk-area", action="append", default=[],
+                        choices=review.RISK_AREAS,
+                        help="risk area triggering extra scrutiny; repeatable")
+    parser.add_argument("--component", action="append", default=[], metavar="NAME=PATH",
+                        help="map a component to a repo-relative path or glob; repeatable")
+    parser.add_argument("--expected-lines", type=int,
+                        help="expected code diff size in lines (excluding design docs)")
+    parser.add_argument("--specialist", action="append", default=[],
+                        choices=review.SPECIALIST_CHECKS,
+                        help="extra specialist final reviewer to require; repeatable")
+    parser.add_argument("--os", dest="required_os", action="append", choices=("linux", "macos"),
+                        help="OS required for Cross-OS QA; repeatable (default: linux and macos)")
+    parser.add_argument("--design-review-in-hamster", action="store_true",
+                        help="allow handoff before design-review passes; capstan-dispatch "
+                        "still blocks implementation tickets until design-review passes")
     parser.add_argument("--provider", default=DEFAULT_HAMSTER_PROVIDER)
     parser.add_argument("--thinking", default=DEFAULT_HAMSTER_THINKING)
     parser.add_argument("--prompt-file", help="use this prompt instead of the default")
@@ -330,17 +376,48 @@ def handoff(argv):
               "(PASEO_WORKSPACE_ID is unset)", file=sys.stderr)
         return 1
 
+    repo = repo_root(args.repo)
+    gitops.check_name("feature", args.feature)
+    key = checkout_key(repo, allow_local=True)
+
+    has_review_opts = any((
+        args.risk is not None,
+        args.risk_area,
+        args.component,
+        args.expected_lines is not None,
+        args.specialist,
+        args.required_os,
+    ))
+    existing_review = fleet.load_review_state(key, args.feature)
+    review_state = None
+    if has_review_opts or existing_review:
+        review_state = review.configure_review(
+            existing_review,
+            risk=args.risk,
+            risk_areas=args.risk_area,
+            components=parse_components(args.component),
+            expected_lines=args.expected_lines,
+            extra_specialists=args.specialist,
+            required_os=args.required_os,
+            base=args.base,
+        )
+        if review.requires_design_review(review_state) and not args.design_review_in_hamster:
+            gate = review.evaluate_design_gate(review_state)
+            if gate["verdict"] != "PASS":
+                raise review.ReviewError(
+                    f"handoff blocked ({gate['verdict']}): {'; '.join(gate['reasons'])}. "
+                    "Complete independent design-review and resolve blocking findings first "
+                    "(or pass --design-review-in-hamster so Hamster runs design-review "
+                    "before any implementation ticket starts)")
+
     if args.prompt_file:
         with open(args.prompt_file) as prompt_file:
             prompt = prompt_file.read()
     else:
-        repo = repo_root(args.repo)
-        gitops.check_name("feature", args.feature)
         if args.docs is not None:
             docs = args.docs
             retires_in_repo = True
         else:
-            key = checkout_key(repo, allow_local=True)
             backend = backends.resolve_backend(repo, key)
             docs = backend.docs_ref(key, args.feature)
             retires_in_repo = backend.retires_in_repo
@@ -351,10 +428,12 @@ def handoff(argv):
         # Hamster starts in the workspace's folder, which is where this runs.
         starts_in_repo = Path.cwd().resolve().is_relative_to(repo)
         prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo, retires_in_repo,
-                                stacked_on=args.base)
+                                stacked_on=args.base, review_state=review_state)
     if args.base is not None:
         # Saved before Hamster starts, so its first dispatch already uses it.
-        record_base(repo_root(args.repo), args.feature, args.base)
+        record_base(repo, args.feature, args.base)
+    if review_state is not None:
+        fleet.save_review_state(key, args.feature, review_state)
 
     # Hamster runs unattended like its workers; Capstan's scripts and the
     # skill's rules are its gates, and the PR and deploys still go to the user.
@@ -795,11 +874,12 @@ def find_ticket(backend, key, feature, ticket_id):
                                "(see capstan-plan)")
     check = dispatch.feature_check(ticket_id)
     if check:
-        unfinished = [ticket.id for ticket in ticket_plan.tickets
-                      if ticket.status not in ("done", "ready for review")]
-        if unfinished:
-            raise fleet.FleetError(f"{ticket_id} checks the whole feature, but ticket(s) "
-                                   f"{', '.join(unfinished)} aren't done")
+        if dispatch.check_requires_tickets_done(ticket_id):
+            unfinished = [ticket.id for ticket in ticket_plan.tickets
+                          if ticket.status not in ("done", "ready for review")]
+            if unfinished:
+                raise fleet.FleetError(f"{ticket_id} checks the whole feature, but ticket(s) "
+                                       f"{', '.join(unfinished)} aren't done")
         return check
     found = [ticket for ticket in ticket_plan.tickets if ticket.id == ticket_id]
     if not found:
@@ -843,6 +923,15 @@ def merge(argv):
             state = fleet.load_ticket_state(key, args.feature, args.ticket)
             state["merged"] = {"tip": result["tip"], "commit": result["commit"]}
             fleet.save_ticket_state(key, args.feature, args.ticket, state)
+            if fleet.review_state_path(key, args.feature).exists():
+                rstate = fleet.load_review_state(key, args.feature)
+                rstate.setdefault("branch_events", []).append({
+                    "type": "ticket-merged",
+                    "ticket": args.ticket,
+                    "commit": result["commit"],
+                    "at": review.utc_now(),
+                })
+                fleet.save_review_state(key, args.feature, rstate)
     print(json.dumps(result, indent=2))
     return MERGE_CONFLICT_EXIT if result["result"] == "conflict" else 0
 
@@ -953,6 +1042,12 @@ def dispatch_worker(argv):
     if not brief_path.is_file():
         parser.error(f"{args.role} isn't a worker role; there's no {brief_path}")
     brief = (fleet.ROLES_DIR / "common.md").read_text() + "\n" + brief_path.read_text()
+    specialty = dispatch.check_specialty(args.ticket)
+    if specialty:
+        spec_path = fleet.ROLES_DIR / "specialties" / f"{specialty}.md"
+        if not spec_path.is_file():
+            parser.error(f"unknown specialist brief: {spec_path}")
+        brief += "\n" + spec_path.read_text()
     if args.notes:
         brief += "\n## From Hamster\n\n" + Path(args.notes).read_text()
     repo = repo_root(args.repo)
@@ -969,9 +1064,27 @@ def dispatch_worker(argv):
         state = fleet.load_ticket_state(key, args.feature, ticket.id)
         agents = state.setdefault("agents", [])
         avoided = dispatch.families_to_avoid(args.role, agents, args.avoid_family)
-        if args.role == "final-reviewer":
-            states = feature_states(key, args.feature).values()
-            avoided = sorted({*avoided, *dispatch.dominant_families(states)})
+        all_states = feature_states(key, args.feature)
+        review_state = fleet.load_review_state(key, args.feature)
+
+        if args.role == "implementer" and dispatch.check_kind(ticket.id) is None:
+            design_problem = dispatch.design_gate_problem(review_state)
+            if design_problem:
+                raise fleet.FleetError(design_problem)
+        if args.role == "review-consolidator":
+            consolidation_problem = dispatch.consolidation_ready_problem(review_state)
+            if consolidation_problem:
+                raise fleet.FleetError(consolidation_problem)
+
+        preferred_avoid = []
+        if args.role in ("final-reviewer", "adversarial-reviewer",
+                         "specialist-reviewer", "review-consolidator"):
+            avoided = sorted({*avoided, *dispatch.dominant_families(all_states.values())})
+        if args.role == "specialist-reviewer":
+            preferred_avoid = dispatch.sibling_review_families(all_states, ticket.id)
+        elif args.role == "adversarial-reviewer":
+            preferred_avoid = dispatch.qa_families(all_states.values())
+
         problem = dispatch.check_role_problem(ticket.id, args.role, state)
         if problem:
             raise fleet.FleetError(problem)
@@ -984,6 +1097,12 @@ def dispatch_worker(argv):
             role_avoids = avoided
             if args.role == "implementer":
                 role_avoids = [*avoided, *dispatch.unpartnered_families(pool, offered)]
+            if preferred_avoid:
+                try:
+                    return models.pick_model(
+                        pool, args.role, offered, [*role_avoids, *preferred_avoid])
+                except models.ModelPoolError:
+                    pass
             return models.pick_model(pool, args.role, offered, role_avoids)
 
         if "placement" in state:
@@ -1245,6 +1364,545 @@ def cleanup(argv):
     return 0
 
 
+def build_matrices_from_args(args):
+    matrices = {}
+    if getattr(args, "compat_matrix_verified", False) or getattr(args, "compat_no_real_prev_reason", None):
+        matrices["compatibility"] = {
+            "verified": bool(args.compat_matrix_verified),
+            "real_previous_version_used": bool(args.compat_real_prev_version),
+            "no_real_previous_version_reason": args.compat_no_real_prev_reason or "",
+            "unsupported_explained": bool(args.compat_unsupported_explained),
+        }
+    if getattr(args, "concurrency_matrix_verified", False) or getattr(args, "concurrency_deterministic", False):
+        matrices["concurrency"] = {
+            "verified": bool(args.concurrency_matrix_verified),
+            "deterministic_sync_used": bool(args.concurrency_deterministic),
+        }
+    return matrices
+
+
+def resolve_record_commits(repo, feature, check_id, commit_arg, base_arg, base_sha_arg,
+                           stacked_base):
+    """Resolve and verify feature SHA, tree SHA, base branch, base SHA, and merge base."""
+    base_branch = gitops.resolve_base_branch(repo, base_arg or stacked_base)
+    remote_base = f"refs/remotes/origin/{base_branch}"
+    if gitops.origin_tip(repo, base_branch) is not None:
+        gitops.git(repo, "fetch", "--quiet", "origin",
+                   f"+refs/heads/{base_branch}:{remote_base}")
+    if base_sha_arg:
+        base_sha = base_sha_arg
+    elif gitops.ref_exists(repo, remote_base):
+        base_sha = gitops.output(repo, "rev-parse", remote_base)
+    elif gitops.ref_exists(repo, f"refs/heads/{base_branch}"):
+        base_sha = gitops.output(repo, "rev-parse", f"refs/heads/{base_branch}")
+    else:
+        raise gitops.GitError(f"cannot resolve base commit for {base_branch}; pass --base-sha")
+
+    base_check = review.base_check_id(check_id)
+    feat_branch = f"feat/{feature}"
+    remote_feat = f"refs/remotes/origin/{feat_branch}"
+    if base_check == "design-review":
+        feature_sha = commit_arg or gitops.output(repo, "rev-parse", "HEAD")
+    else:
+        origin_feat = gitops.origin_tip(repo, feat_branch)
+        if origin_feat is not None:
+            gitops.git(repo, "fetch", "--quiet", "origin",
+                       f"+refs/heads/{feat_branch}:{remote_feat}")
+        if commit_arg:
+            feature_sha = commit_arg
+            if origin_feat is not None and commit_arg != origin_feat:
+                # Allow recording against a known commit only if it exists in git;
+                # freshness will immediately flag it if origin moved.
+                if not gitops.ref_exists(repo, f"{commit_arg}^{{commit}}"):
+                    raise gitops.GitError(
+                        f"commit {commit_arg} does not exist in {repo}")
+        elif origin_feat is not None:
+            feature_sha = origin_feat
+        else:
+            raise gitops.GitError(f"origin has no {feat_branch}; pass --commit explicitly")
+
+    feature_tree = (
+        gitops.tree_sha(repo, feature_sha)
+        if gitops.ref_exists(repo, f"{feature_sha}^{{commit}}") else None
+    )
+    merge_base_sha = (
+        gitops.merge_base(repo, base_sha, feature_sha)
+        if (gitops.ref_exists(repo, f"{base_sha}^{{commit}}")
+            and gitops.ref_exists(repo, f"{feature_sha}^{{commit}}"))
+        else base_sha
+    )
+    return feature_sha, feature_tree, base_branch, base_sha, merge_base_sha
+
+
+def review_command(argv):
+    parser = argparse.ArgumentParser(
+        prog="capstan-review",
+        description="Manage risk-tiered review gates, findings, and evidence freshness.")
+    commands = parser.add_subparsers(dest="action", required=True)
+
+    def add_common(cmd):
+        cmd.add_argument("feature")
+        cmd.add_argument("--repo", default=".", help="repository (default: current directory)")
+        cmd.add_argument("--json", action="store_true")
+
+    cfg = commands.add_parser("configure", help="set risk tier, areas, components, and required reviews")
+    add_common(cfg)
+    cfg.add_argument("--risk", choices=review.RISK_TIERS)
+    cfg.add_argument("--risk-area", action="append", default=[], choices=review.RISK_AREAS)
+    cfg.add_argument("--component", action="append", default=[], metavar="NAME=PATH")
+    cfg.add_argument("--expected-lines", type=int)
+    cfg.add_argument("--specialist", action="append", default=[], choices=review.SPECIALIST_CHECKS)
+    cfg.add_argument("--os", dest="required_os", action="append", choices=("linux", "macos"))
+    cfg.add_argument("--require-compat-matrix", action="store_true", default=None)
+    cfg.add_argument("--require-concurrency-matrix", action="store_true", default=None)
+    cfg.add_argument("--require-design-review", action="store_true", default=None)
+    cfg.add_argument("--require-adversarial-review", action="store_true", default=None)
+    cfg.add_argument("--base", help="explicit feature base branch")
+
+    esc = commands.add_parser("escalate", help="escalate feature risk tier or add risk areas/specialists")
+    add_common(esc)
+    esc.add_argument("--risk", choices=review.RISK_TIERS)
+    esc.add_argument("--risk-area", action="append", default=[], choices=review.RISK_AREAS)
+    esc.add_argument("--specialist", action="append", default=[], choices=review.SPECIALIST_CHECKS)
+    esc.add_argument("--reason", required=True)
+    esc.add_argument("--by", required=True, help="actor requesting escalation")
+
+    fadd = commands.add_parser("finding-add", help="record a structured review finding")
+    add_common(fadd)
+    fadd.add_argument("--id", dest="finding_id")
+    fadd.add_argument("--phase", choices=review.PHASES)
+    fadd.add_argument("--reviewer")
+    fadd.add_argument("--severity", choices=review.SEVERITIES)
+    fadd.add_argument("--title")
+    fadd.add_argument("--impact")
+    fadd.add_argument("--prerequisites")
+    fadd.add_argument("--evidence-kind", choices=review.EVIDENCE_KINDS)
+    fadd.add_argument("--evidence")
+    fadd.add_argument("--component")
+    fadd.add_argument("--scope-relation", choices=review.SCOPE_RELATIONS, default="in-scope")
+    fadd.add_argument("--stage", dest="requirement_stage", choices=review.REQUIREMENT_STAGES,
+                      default="merge")
+    fadd.add_argument("--owner", default="unassigned")
+    fadd.add_argument("--disposition", choices=review.DISPOSITIONS, default="open")
+    fadd.add_argument("--preexisting-assessment")
+    fadd.add_argument("--feature-depends-on", action="store_true")
+    fadd.add_argument("--increases-consequences", action="store_true")
+    fadd.add_argument("--out-of-scope-rationale")
+    fadd.add_argument("--tracking-ref")
+    fadd.add_argument("--authorized-by")
+    fadd.add_argument("--from-json", help="JSON file (or -) with one finding dict or a list")
+
+    fupd = commands.add_parser("finding-update", help="update finding disposition, owner, or verification")
+    add_common(fupd)
+    fupd.add_argument("finding_id")
+    fupd.add_argument("--severity", choices=review.SEVERITIES)
+    fupd.add_argument("--scope-relation", choices=review.SCOPE_RELATIONS)
+    fupd.add_argument("--stage", dest="requirement_stage", choices=review.REQUIREMENT_STAGES)
+    fupd.add_argument("--disposition", choices=review.DISPOSITIONS)
+    fupd.add_argument("--owner")
+    fupd.add_argument("--verification-status", choices=review.VERIFICATION_STATUSES)
+    fupd.add_argument("--fixed-in", dest="fixed_in_commit")
+    fupd.add_argument("--verified-at", dest="verified_at_commit")
+    fupd.add_argument("--regression-coverage")
+    fupd.add_argument("--regression-not-practical", dest="regression_not_practical_reason")
+    fupd.add_argument("--out-of-scope-rationale")
+    fupd.add_argument("--tracking-ref")
+    fupd.add_argument("--preexisting-assessment")
+    fupd.add_argument("--feature-depends-on", action=argparse.BooleanOptionalAction, default=None)
+    fupd.add_argument("--increases-consequences", action=argparse.BooleanOptionalAction, default=None)
+    fupd.add_argument("--authorized-by", help="human authorizer when deferring/downgrading blocking items")
+
+    arisk = commands.add_parser("accept-risk", help="record explicit human-authorized risk acceptance")
+    add_common(arisk)
+    arisk.add_argument("finding_id")
+    arisk.add_argument("--authorized-by", required=True)
+    arisk.add_argument("--rationale", required=True)
+    arisk.add_argument("--mitigation", required=True)
+    arisk.add_argument("--reevaluation", dest="reevaluation_condition", required=True)
+
+    flist = commands.add_parser("findings", help="list structured findings for a feature")
+    add_common(flist)
+    flist.add_argument("--phase", choices=review.PHASES)
+    flist.add_argument("--severity", choices=review.SEVERITIES)
+    flist.add_argument("--disposition", choices=review.DISPOSITIONS)
+    flist.add_argument("--stage", dest="requirement_stage", choices=review.REQUIREMENT_STAGES)
+
+    rec = commands.add_parser("record", help="record a feature-level review/QA verdict bound to SHAs")
+    add_common(rec)
+    rec.add_argument("check_id", help="feature check ID, e.g. design-review, qa-linux, review-backend")
+    rec.add_argument("--result", required=True, choices=review.VERDICTS)
+    rec.add_argument("--role", help="Capstan role (default: inferred from check_id)")
+    rec.add_argument("--commit", help="evaluated feature commit SHA (default: origin/feat/<feature>)")
+    rec.add_argument("--base", help="base branch (default: feature.yaml base or origin default)")
+    rec.add_argument("--base-sha", help="evaluated base commit SHA (default: origin/<base>)")
+    rec.add_argument("--path", dest="evaluated_paths", action="append",
+                     help="evaluated path/glob; repeatable (default: component paths or '*')")
+    rec.add_argument("--model")
+    rec.add_argument("--family")
+    rec.add_argument("--report", help="path to reviewer report Markdown for contradiction check")
+    rec.add_argument("--notes")
+    rec.add_argument("--compat-matrix-verified", action="store_true")
+    rec.add_argument("--compat-real-prev-version", action="store_true")
+    rec.add_argument("--compat-no-real-prev-reason")
+    rec.add_argument("--compat-unsupported-explained", action="store_true")
+    rec.add_argument("--concurrency-matrix-verified", action="store_true")
+    rec.add_argument("--concurrency-deterministic", action="store_true")
+
+    fresh = commands.add_parser("freshness", help="inspect review freshness and base-branch drift")
+    add_common(fresh)
+    fresh.add_argument("--base", help="override base branch")
+    fresh.add_argument("--no-fetch", action="store_true")
+
+    chk = commands.add_parser("check", help="evaluate the feature-level approval gate")
+    add_common(chk)
+    chk.add_argument("--stage", choices=review.GATE_STAGES, default="pr")
+    chk.add_argument("--base", help="override base branch")
+    chk.add_argument("--no-fetch", action="store_true")
+
+    rstat = commands.add_parser("status", help="summarize risk profile, required checks, and findings")
+    add_common(rstat)
+
+    args = parser.parse_args(argv)
+    gitops.check_name("feature", args.feature)
+    repo = repo_root(args.repo)
+    key = checkout_key(repo, allow_local=True)
+
+    match args.action:
+        case "configure":
+            with state_lock("dispatch"):
+                rstate = review.configure_review(
+                    fleet.load_review_state(key, args.feature),
+                    risk=args.risk,
+                    risk_areas=args.risk_area,
+                    components=parse_components(args.component),
+                    expected_lines=args.expected_lines,
+                    extra_specialists=args.specialist,
+                    required_os=args.required_os,
+                    require_compat_matrix=args.require_compat_matrix,
+                    require_concurrency_matrix=args.require_concurrency_matrix,
+                    require_design_review=args.require_design_review,
+                    require_adversarial_review=args.require_adversarial_review,
+                    base=args.base,
+                )
+                fleet.save_review_state(key, args.feature, rstate)
+            summary = {
+                "feature": args.feature,
+                "risk": rstate["risk"],
+                "risk_areas": rstate["risk_areas"],
+                "required_checks": review.required_feature_checks(rstate),
+                "required_matrices": review.required_matrices(rstate),
+                "components": rstate["components"],
+            }
+            if args.json:
+                print(json.dumps(summary, indent=2))
+            else:
+                req = summary["required_checks"]
+                print(f"Feature {args.feature}: risk={rstate['risk']} "
+                      f"areas={','.join(rstate['risk_areas']) or 'none'}")
+                print(f"  design: {', '.join(req['design']) or 'none'}")
+                print(f"  qa: {', '.join(req['qa']) or 'none'}")
+                print(f"  independent: {', '.join(req['independent']) or 'none'}")
+                print(f"  consolidation: {', '.join(req['consolidation']) or 'none'}")
+            return 0
+
+        case "escalate":
+            with state_lock("dispatch"):
+                rstate = review.escalate_review(
+                    fleet.load_review_state(key, args.feature),
+                    reason=args.reason,
+                    by=args.by,
+                    risk=args.risk,
+                    risk_areas=args.risk_area,
+                    extra_specialists=args.specialist,
+                )
+                fleet.save_review_state(key, args.feature, rstate)
+            if args.json:
+                print(json.dumps({
+                    "risk": rstate["risk"],
+                    "risk_areas": rstate["risk_areas"],
+                    "required_checks": review.required_feature_checks(rstate),
+                    "escalation": rstate["escalations"][-1],
+                }, indent=2))
+            else:
+                print(f"Escalated {args.feature} to risk={rstate['risk']} "
+                      f"(by {args.by}: {args.reason})")
+            return 0
+
+        case "finding-add":
+            with state_lock("dispatch"):
+                rstate = fleet.load_review_state(key, args.feature)
+                added = []
+                if args.from_json:
+                    payload = json.loads(ticket_text(args.from_json))
+                    items = payload if isinstance(payload, list) else [payload]
+                    for item in items:
+                        rstate, entry = review.add_finding(
+                            rstate,
+                            finding_id=item.get("id"),
+                            phase=item["phase"],
+                            reviewer=item["reviewer"],
+                            severity=item["severity"],
+                            title=item["title"],
+                            impact=item["impact"],
+                            prerequisites=item["prerequisites"],
+                            evidence_kind=item["evidence_kind"],
+                            evidence=item["evidence"],
+                            component=item["component"],
+                            scope_relation=item.get("scope_relation", "in-scope"),
+                            requirement_stage=item.get("requirement_stage", "merge"),
+                            owner=item.get("owner", "unassigned"),
+                            disposition=item.get("disposition", "open"),
+                            preexisting_assessment=item.get("preexisting_assessment"),
+                            feature_depends_on=item.get("feature_depends_on", False),
+                            increases_consequences=item.get("increases_consequences", False),
+                            out_of_scope_rationale=item.get("out_of_scope_rationale"),
+                            tracking_ref=item.get("tracking_ref"),
+                            deferred_by=item.get("deferred_by"),
+                            fixed_in_commit=item.get("fixed_in_commit"),
+                            verified_at_commit=item.get("verified_at_commit"),
+                            verification_status=item.get("verification_status", "unverified"),
+                            regression_coverage=item.get("regression_coverage"),
+                            regression_not_practical_reason=item.get("regression_not_practical_reason"),
+                            risk_acceptance=item.get("risk_acceptance"),
+                        )
+                        added.append(entry)
+                else:
+                    missing_opts = [
+                        name for name in ("phase", "reviewer", "severity", "title",
+                                          "impact", "prerequisites", "evidence_kind",
+                                          "evidence", "component")
+                        if not getattr(args, name)
+                    ]
+                    if missing_opts:
+                        raise review.ReviewError(
+                            "missing required option(s): "
+                            + ", ".join(f"--{opt.replace('_', '-')}" for opt in missing_opts))
+                    rstate, entry = review.add_finding(
+                        rstate,
+                        finding_id=args.finding_id,
+                        phase=args.phase,
+                        reviewer=args.reviewer,
+                        severity=args.severity,
+                        title=args.title,
+                        impact=args.impact,
+                        prerequisites=args.prerequisites,
+                        evidence_kind=args.evidence_kind,
+                        evidence=args.evidence,
+                        component=args.component,
+                        scope_relation=args.scope_relation,
+                        requirement_stage=args.requirement_stage,
+                        owner=args.owner,
+                        disposition=args.disposition,
+                        preexisting_assessment=args.preexisting_assessment,
+                        feature_depends_on=args.feature_depends_on,
+                        increases_consequences=args.increases_consequences,
+                        out_of_scope_rationale=args.out_of_scope_rationale,
+                        tracking_ref=args.tracking_ref,
+                        deferred_by=args.authorized_by,
+                    )
+                    added.append(entry)
+                fleet.save_review_state(key, args.feature, rstate)
+            if args.json:
+                print(json.dumps(added if len(added) > 1 else added[0], indent=2))
+            else:
+                for entry in added:
+                    print(f"Recorded {entry['id']} ({entry['severity']}, {entry['evidence_kind']}): "
+                          f"{entry['title']}")
+            return 0
+
+        case "finding-update":
+            updates = {
+                "severity": args.severity,
+                "scope_relation": args.scope_relation,
+                "requirement_stage": args.requirement_stage,
+                "disposition": args.disposition,
+                "owner": args.owner,
+                "verification_status": args.verification_status,
+                "fixed_in_commit": args.fixed_in_commit,
+                "verified_at_commit": args.verified_at_commit,
+                "regression_coverage": args.regression_coverage,
+                "regression_not_practical_reason": args.regression_not_practical_reason,
+                "out_of_scope_rationale": args.out_of_scope_rationale,
+                "tracking_ref": args.tracking_ref,
+                "preexisting_assessment": args.preexisting_assessment,
+                "feature_depends_on": args.feature_depends_on,
+                "increases_consequences": args.increases_consequences,
+                "authorized_by": args.authorized_by,
+            }
+            updates = {k: v for k, v in updates.items() if v is not None}
+            with state_lock("dispatch"):
+                rstate, entry = review.update_finding(
+                    fleet.load_review_state(key, args.feature), args.finding_id, updates)
+                fleet.save_review_state(key, args.feature, rstate)
+            if args.json:
+                print(json.dumps(entry, indent=2))
+            else:
+                print(f"Updated {entry['id']}: disposition={entry['disposition']} "
+                      f"verification={entry['verification_status']}")
+            return 0
+
+        case "accept-risk":
+            with state_lock("dispatch"):
+                rstate, entry = review.accept_risk(
+                    fleet.load_review_state(key, args.feature),
+                    args.finding_id,
+                    authorized_by=args.authorized_by,
+                    rationale=args.rationale,
+                    mitigation=args.mitigation,
+                    reevaluation_condition=args.reevaluation_condition,
+                )
+                fleet.save_review_state(key, args.feature, rstate)
+            if args.json:
+                print(json.dumps(entry, indent=2))
+            else:
+                print(f"Accepted risk on {entry['id']} (authorized by {args.authorized_by})")
+            return 0
+
+        case "findings":
+            rstate = fleet.load_review_state(key, args.feature)
+            items = list(rstate.get("findings", ()))
+            if args.phase:
+                items = [i for i in items if i.get("phase") == args.phase]
+            if args.severity:
+                items = [i for i in items if i.get("severity") == args.severity]
+            if args.disposition:
+                items = [i for i in items if i.get("disposition") == args.disposition]
+            if args.requirement_stage:
+                items = [i for i in items if i.get("requirement_stage") == args.requirement_stage]
+            if args.json:
+                print(json.dumps(items, indent=2))
+            elif not items:
+                print("No findings.")
+            else:
+                print(f"{'ID':<8} {'SEV':<9} {'STAGE':<10} {'DISP':<22} {'VERIF':<11} TITLE")
+                for item in items:
+                    print(f"{item['id']:<8} {item['severity']:<9} "
+                          f"{item['requirement_stage']:<10} {item['disposition']:<22} "
+                          f"{item['verification_status']:<11} {item['title']}")
+            return 0
+
+        case "record":
+            report_text = Path(args.report).read_text(encoding="utf-8") if args.report else None
+            feat_sha, feat_tree, base_branch, base_sha, mb_sha = resolve_record_commits(
+                repo, args.feature, args.check_id, args.commit, args.base, args.base_sha,
+                stacked_on(key, args.feature))
+            model_name, family_name = args.model, args.family
+            if not model_name or not family_name:
+                tstate = fleet.load_ticket_state(key, args.feature, args.check_id)
+                agents = tstate.get("agents", [])
+                if agents:
+                    model_name = model_name or agents[-1].get("model")
+                    family_name = family_name or agents[-1].get("family")
+            with state_lock("dispatch"):
+                rstate, entry = review.record_evidence(
+                    fleet.load_review_state(key, args.feature),
+                    check_id=args.check_id,
+                    result=args.result,
+                    feature_sha=feat_sha,
+                    feature_tree=feat_tree,
+                    base_branch=base_branch,
+                    base_sha=base_sha,
+                    merge_base_sha=mb_sha,
+                    role=args.role,
+                    evaluated_paths=args.evaluated_paths,
+                    model=model_name,
+                    family=family_name,
+                    report_text=report_text,
+                    matrices=build_matrices_from_args(args),
+                    notes=args.notes,
+                )
+                fleet.save_review_state(key, args.feature, rstate)
+            if args.json:
+                print(json.dumps(entry, indent=2))
+            else:
+                print(f"Recorded {entry['check_id']}={entry['result']} "
+                      f"(feat={feat_sha[:12]} base={base_branch}@{base_sha[:12]})")
+            return 0
+
+        case "freshness":
+            rstate = fleet.load_review_state(key, args.feature)
+            git_facts = gitops.inspect_branch_state(
+                repo, args.feature, rstate,
+                stacked_on=args.base or stacked_on(key, args.feature),
+                fetch=not args.no_fetch)
+            report = review.evaluate_freshness(rstate, git_facts)
+            if args.json:
+                print(json.dumps(report, indent=2))
+            else:
+                print(f"Feature {args.feature}: feat={report['current_feature_sha'][:12]} "
+                      f"base={report['current_base_branch']}@{report['current_base_sha'][:12]} "
+                      f"merge_clean={'yes' if report['merge_clean'] else 'NO'}")
+                for chk_name, info in report["fresh"].items():
+                    print(f"  FRESH  {chk_name} ({info['check_id']}): {info['reason']}")
+                for chk_name, info in report["stale"].items():
+                    print(f"  STALE  {chk_name} ({info['check_id']}): {'; '.join(info['reasons'])}")
+                for sf in report["stale_findings"]:
+                    print(f"  STALE-FIX {sf['id']}: {sf['reason']}")
+            has_drift = bool(report["stale"] or report["stale_findings"] or not report["merge_clean"])
+            return 1 if has_drift else 0
+
+        case "check":
+            rstate = fleet.load_review_state(key, args.feature)
+            git_facts = None
+            if args.stage != "design":
+                git_facts = gitops.inspect_branch_state(
+                    repo, args.feature, rstate,
+                    stacked_on=args.base or stacked_on(key, args.feature),
+                    fetch=not args.no_fetch)
+            gate_result = review.evaluate_gate(rstate, stage=args.stage, git_facts=git_facts)
+            if args.json:
+                print(json.dumps(gate_result, indent=2))
+            else:
+                print(f"Gate ({args.stage}) for {args.feature}: {gate_result['verdict']}")
+                for reason in gate_result.get("blocked_reasons", gate_result.get("reasons", ())):
+                    if gate_result["verdict"] == "BLOCKED":
+                        print(f"  BLOCKED: {reason}")
+                for reason in gate_result.get("failure_reasons", ()):
+                    print(f"  FAIL: {reason}")
+                if gate_result["verdict"] == "FAIL" and "reasons" in gate_result:
+                    for reason in gate_result["reasons"]:
+                        print(f"  FAIL: {reason}")
+            if gate_result["verdict"] == "PASS":
+                return 0
+            return 2 if gate_result["verdict"] == "BLOCKED" else 1
+
+        case "status":
+            rstate = fleet.load_review_state(key, args.feature)
+            req = review.required_feature_checks(rstate)
+            latest = review.latest_evidence_by_check(rstate)
+            issues = review.unresolved_findings(rstate, stage="merge")
+            summary = {
+                "feature": args.feature,
+                "risk": rstate.get("risk", "low"),
+                "risk_areas": rstate.get("risk_areas", []),
+                "required_checks": req,
+                "required_matrices": review.required_matrices(rstate),
+                "latest_evidence": {k: {"check_id": v["check_id"], "result": v["result"],
+                                        "feature_sha": v["feature_sha"],
+                                        "base_sha": v.get("base_sha")}
+                                    for k, v in latest.items()},
+                "findings": {
+                    "total": len(rstate.get("findings", ())),
+                    "blocked": len(issues["blocked"]),
+                    "unresolved_blocking_or_high": len(issues["blocking"]),
+                    "accepted_risk": len(issues["accepted_risk"]),
+                    "deferred_out_of_scope": len(issues["deferred_out_of_scope"]),
+                },
+            }
+            if args.json:
+                print(json.dumps(summary, indent=2))
+            else:
+                print(f"Feature {args.feature} (risk={summary['risk']})")
+                print(f"  Required checks: design={req['design']}, qa={req['qa']}, "
+                      f"independent={req['independent']}, consolidation={req['consolidation']}")
+                print(f"  Findings: total={summary['findings']['total']}, "
+                      f"blocked={summary['findings']['blocked']}, "
+                      f"open_blocking_high={summary['findings']['unresolved_blocking_or_high']}, "
+                      f"accepted_risk={summary['findings']['accepted_risk']}")
+            return 0
+    return 0
+
+
 COMMANDS = {
     "capstan-match": match,
     "capstan-status": status,
@@ -1257,6 +1915,7 @@ COMMANDS = {
     "capstan-dispatch": dispatch_worker,
     "capstan-cleanup": cleanup,
     "capstan-gate": gate,
+    "capstan-review": review_command,
 }
 
 
@@ -1265,7 +1924,8 @@ def main():
     try:
         return COMMANDS[command](argv)
     except (fleet.FleetError, gitops.GitError, models.ModelPoolError,
-            dispatch.DispatchError, backends.BackendError, document.DocumentError) as error:
+            dispatch.DispatchError, backends.BackendError, document.DocumentError,
+            review.ReviewError) as error:
         print(f"{command}: {error}", file=sys.stderr)
         return 1
 
