@@ -65,6 +65,13 @@ file alone, so edit it here when the node changes.
 - GNOME Keyring (`gnome-keyring` + `secret-tool`) provides the freedesktop
   Secret Service (`org.freedesktop.secrets`) via `gnome-keyring-daemon.service`;
   after a reboot, unlock it interactively with `~/.local/bin/keel-keyring-unlock`.
+{% if keel_enable_agy | bool and keel_enable_paseo | bool %}
+- Paseo runs `agy acp` without SSH variables and reads GNOME Keyring. A plain
+  Antigravity login over SSH saves a separate file token. For Paseo, the operator
+  should run `keel-keyring-unlock` if locked, then sign in over SSH with
+  `env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy login`.
+  Append `--no-browser` to open the URL elsewhere.
+{% endif %}
 
 ## Git
 

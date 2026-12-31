@@ -313,7 +313,10 @@ inventory group, which lists the nodes you asked to configure:
   `codex-code-mode-host` and `logs_client`). `agy` installs a pinned SHA-512 +
   SHA-256 verified binary under `~/.local/share/agy/versions/<version>/agy` with
   a wrapper at `~/.local/bin/agy` exporting `AGY_CLI_DISABLE_AUTO_UPDATE=true`
-  (D-054).
+  (D-054). With `agy` 1.5.14+, signing in over SSH saves the token in
+  `~/.gemini/antigravity-cli/antigravity-oauth-token-unified` if any of
+  `SSH_CONNECTION`, `SSH_CLIENT`, or `SSH_TTY` is set. Clearing all three
+  for the login saves the token in GNOME Keyring.
 - **`maple`:** On x86_64 Linux, verifies the stable feed's Minisign signature
   and the bundle's signed size and SHA-256, then runs the vendor installer
   and enables `maple-agent.service` for the execution user. A plain
@@ -355,7 +358,10 @@ inventory group, which lists the nodes you asked to configure:
   `muse`, `mistral-vibe`, `pi`, `omp`) to `{"enabled": false}`. When Tailscale
   has no IPv4 yet, the role skips Paseo and `keel configure` reruns it after
   the node joins Tailscale (D-086). Set the password manually over SSH with
-  `paseo daemon set-password` (D-078). To register Maple Agent on a machine
+  `paseo daemon set-password` (D-078). The built-in Antigravity provider runs
+  `agy acp` under `paseo.service` without the SSH variables, so it looks in
+  GNOME Keyring. [Sign in to Antigravity for Paseo](#sign-in-to-antigravity-for-paseo)
+  even if `agy` already works over SSH. To register Maple Agent on a machine
   Keel doesn't manage, add an entry under `agents.providers` in
   `~/.paseo/config.json` and restart Paseo:
 
@@ -505,6 +511,19 @@ status/commands for enabled `claude`,
 `~/.config/capstan/anytype.yaml` exists when Anytype is enabled)
 without failing on pending logins and without ever printing private keys,
 tokens, password hashes, or auth-store contents.
+
+### Sign in to Antigravity for Paseo
+
+SSH to the node as the execution user. If the login keyring is locked or
+uninitialized, run `keel-keyring-unlock` first. Then run:
+
+```bash
+env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy login
+```
+
+Append `--no-browser` to open the sign-in URL on another machine. Run
+`keel verify` again to check the keyring sign-in. When `paseo: false`,
+Keel checks the SSH token file instead and prompts for `agy login`.
 
 ### Fleet Hindsight
 

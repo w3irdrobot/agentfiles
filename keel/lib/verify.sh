@@ -930,10 +930,15 @@ if [[ "$enable_agy" == "true" ]]; then
 	else
 		emit FAIL "agy: $(join_by '; ' "${agy_errors[@]}")"
 	fi
-	if timeout 15 agy usage </dev/null >/dev/null 2>&1; then
+	agy_login=(agy login)
+	if [[ "$enable_paseo" == "true" ]]; then
+		# Match paseo.service so agy checks GNOME Keyring instead of the SSH token file.
+		agy_login=(env -u SSH_CONNECTION -u SSH_CLIENT -u SSH_TTY agy login)
+	fi
+	if timeout 15 "${agy_login[@]}" --status </dev/null >/dev/null 2>&1; then
 		emit DONE "Antigravity: authenticated"
 	else
-		emit TODO "Antigravity: ssh to node and run \`agy\` to complete interactive sign-in"
+		emit TODO "Antigravity: ssh to node and run \`${agy_login[*]}\` to complete interactive sign-in"
 	fi
 fi
 
