@@ -32,9 +32,11 @@
 
 # Fedora's vim-enhanced installs /usr/bin/vim for both root and the execution
 # user without replacing Fedora's default EDITOR (nano-default-editor).
-- name: Install vim
+- name: Install base utilities
   ansible.builtin.dnf:
-    name: vim-enhanced
+    name:
+      - bzip2
+      - vim-enhanced
     state: present
 
 - name: Set up the Btrfs data volume

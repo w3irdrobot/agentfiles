@@ -264,7 +264,7 @@ inventory group, which lists the nodes you asked to configure:
 
 - **`base`:** Ensures `python3-libdnf5` is present (installed on new nodes by
   cloud-init, installed on real runs, and required before a `--check` dry run),
-  sets the hostname, installs `vim-enhanced` (`vim`, leaving Fedora's default
+  sets the hostname, installs `bzip2` and `vim-enhanced` (`vim`, leaving Fedora's default
   `EDITOR` alone), formats a blank data volume as Btrfs labeled
   `agent-data` (matching AWS Nitro `data_volume_id`, falling back to
   `data_device_name` only when `data_volume_id` is empty, and refusing the root
