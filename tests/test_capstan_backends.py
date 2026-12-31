@@ -530,6 +530,64 @@ class RepoFilesTests(unittest.TestCase):
         with self.assertRaisesRegex(backends.BackendError, "isn't inside the repository"):
             backend.prepare_worker("agent-node", REPO_KEY, "feat", CHECK, {})
 
+    def test_ticket_move_moves_group_preserves_body_and_intra_deps(self):
+        self.backend.feature_create(REPO_KEY, "dst", "Destination", document.parse_markdown("# Dst\n"))
+        self.create_ticket("002", "Follow-up A", blockers=["Post-merge"])
+        self.create_ticket("003", "Follow-up B", depends_on=["002"])
+        original_002 = (self.tickets / "002-follow-up-a.md").read_text()
+
+        result = self.backend.ticket_move(REPO_KEY, "feat", "dst", ["002", "003"])
+
+        self.assertEqual(result, {"moved": ["002", "003"], "converted_dependencies": 0})
+        self.assertFalse((self.tickets / "002-follow-up-a.md").exists())
+        self.assertEqual(
+            (self.repo / "docs/designs/dst/tickets/002-follow-up-a.md").read_text(),
+            original_002,
+        )
+        dst_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "dst")[0])
+        self.assertEqual(dst_plan.errors, [])
+        self.assertEqual([t.id for t in dst_plan.tickets], ["002", "003"])
+        self.assertEqual(dst_plan.tickets[1].depends_on, ["002"])
+
+    def test_ticket_move_fails_on_cross_deps_unless_converting_to_blockers(self):
+        self.backend.feature_create(REPO_KEY, "dst", "Destination", document.parse_markdown("# Dst\n"))
+        self.create_ticket("002", "Follow-up", depends_on=["001"])
+        self.create_ticket("003", "Still in feat", depends_on=["002"])
+
+        with self.assertRaisesRegex(backends.BackendError, "--convert-deps-to-blockers"):
+            self.backend.ticket_move(REPO_KEY, "feat", "dst", ["002"])
+        self.assertTrue((self.tickets / "002-follow-up.md").exists())
+
+        result = self.backend.ticket_move(
+            REPO_KEY, "feat", "dst", ["002"], convert_deps_to_blockers=True)
+
+        self.assertEqual(result, {"moved": ["002"], "converted_dependencies": 2})
+        src_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "feat")[0])
+        dst_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "dst")[0])
+        self.assertEqual(src_plan.errors, [])
+        self.assertEqual(dst_plan.errors, [])
+        stay_003 = next(t for t in src_plan.tickets if t.id == "003")
+        self.assertEqual((stay_003.depends_on, stay_003.blockers), ([], ["Depends on dst/002"]))
+        moved_002 = next(t for t in dst_plan.tickets if t.id == "002")
+        self.assertEqual((moved_002.depends_on, moved_002.blockers), ([], ["Depends on feat/001"]))
+
+    def test_ticket_move_refuses_collision_missing_feature_or_tickets_override(self):
+        self.backend.feature_create(REPO_KEY, "dst", "Destination", document.parse_markdown("# Dst\n"))
+        self.backend.ticket_create(
+            REPO_KEY, "dst",
+            document.TicketRecord(id="001", title="Taken", status="planned",
+                                  depends_on=[], blockers=[], body=document.Document([]),
+                                  **tickets.DEFAULTS))
+
+        with self.assertRaisesRegex(backends.BackendError, "001 already exists in dst"):
+            self.backend.ticket_move(REPO_KEY, "feat", "dst", ["001"])
+        with self.assertRaisesRegex(backends.BackendError, "is missing"):
+            self.backend.ticket_move(REPO_KEY, "feat", "missing", ["001"])
+
+        override_backend = repo_files.RepoFilesBackend(self.repo, tickets_dir=self.tickets)
+        with self.assertRaisesRegex(backends.BackendError, "override"):
+            override_backend.ticket_move(REPO_KEY, "feat", "dst", ["001"])
+
 
 if __name__ == "__main__":
     unittest.main()

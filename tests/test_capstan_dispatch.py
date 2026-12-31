@@ -209,6 +209,28 @@ class FeatureCheckTests(unittest.TestCase):
         for name in ("003", "qa-windows", "qa-linux-", "final-review-x"):
             self.assertIsNone(dispatch.feature_check(name), name)
 
+    def test_feature_check_refuses_unfinished_externally_blocked_ticket_with_move_hint(self):
+        backend = mock.create_autospec(cli.backends.TicketBackend, instance=True)
+        backend.read_plan.return_value = ([
+            (None, "Done work", {"id": "001", "status": "done", "depends_on": [], "blockers": []}),
+            (None, "Post-merge", {"id": "002", "status": "blocked", "depends_on": [],
+                                  "blockers": ["Wait for prod deploy"]}),
+        ], [])
+
+        with self.assertRaises(cli.fleet.FleetError) as caught:
+            cli.find_ticket(backend, "example.invalid/o/r", "my-feat", "qa-linux")
+
+        message = str(caught.exception)
+        self.assertIn("002", message)
+        self.assertIn("externally blocked: 002", message)
+        self.assertIn("capstan-ticket ticket-move --id <id> --from my-feat --to <dst-feature>",
+                      message)
+        # Pre-implementation design-review still runs while tickets aren't done.
+        self.assertEqual(
+            cli.find_ticket(backend, "example.invalid/o/r", "my-feat", "design-review").id,
+            "design-review",
+        )
+
 
 class DispatchBackendTests(unittest.TestCase):
     KEY = "example.invalid/test/repo"

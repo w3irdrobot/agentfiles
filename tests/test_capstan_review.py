@@ -295,6 +295,51 @@ class FindingDispositionTests(unittest.TestCase):
                     "deterministic_sync_used": False,
                 }})
 
+    def test_design_review_finding_fixed_without_git_commit_or_with_non_git_revision(self):
+        state, entry = review.add_finding(
+            {},
+            **self.base_finding_args(
+                phase="design-review",
+                reviewer="design-review",
+                severity="blocking",
+                title="Missing retry bound in design",
+            ),
+        )
+        fid = entry["id"]
+
+        # External-backend design-review findings can be marked fixed without a Git SHA.
+        state, fixed = review.update_finding(state, fid, {"disposition": "fixed"})
+        self.assertEqual(fixed["disposition"], "fixed")
+
+        # Non-git revision/verification notes work without --fixed-in / --verified-at SHAs.
+        state, verified = review.update_finding(state, fid, {
+            "fixed_in_revision": "Anytype design updated 2026-04-19",
+            "verification_status": "verified",
+            "verified_at_revision": "design-review-2",
+            "regression_coverage": "Ticket 002 AC + retry bound section",
+        })
+        self.assertEqual(verified["fixed_in_revision"], "Anytype design updated 2026-04-19")
+        self.assertEqual(verified["verified_at_revision"], "design-review-2")
+        self.assertEqual(review.validate_finding(verified), [])
+
+        # Non-design-review findings STILL require fixed_in_commit and verified_at_commit.
+        code_state, code_entry = review.add_finding({}, **self.base_finding_args())
+        with self.assertRaisesRegex(review.ReviewError, "fixed_in_commit"):
+            review.update_finding(code_state, code_entry["id"], {
+                "disposition": "fixed",
+                "fixed_in_revision": "not a git sha",
+            })
+        code_state, _ = review.update_finding(code_state, code_entry["id"], {
+            "disposition": "fixed",
+            "fixed_in_commit": "a" * 40,
+        })
+        with self.assertRaisesRegex(review.ReviewError, "verified_at_commit"):
+            review.update_finding(code_state, code_entry["id"], {
+                "verification_status": "verified",
+                "verified_at_revision": "note-only",
+                "regression_coverage": "test_retry",
+            })
+
 
 class GitFreshnessAndGateE2ETests(unittest.TestCase):
     """End-to-end review CLI and Git freshness/drift tests against a real local origin."""
@@ -627,6 +672,165 @@ class GitFreshnessAndGateE2ETests(unittest.TestCase):
         rstate = fleet.load_review_state(self.REPO_KEY, feature)
         self.assertEqual(len(rstate["branch_events"]), 1)
         self.assertEqual(rstate["branch_events"][0]["ticket"], "001")
+
+    def test_review_configure_base_persists_for_pre_handoff_dispatch_record_freshness_and_check(self):
+        feature = "stacked-pre-handoff"
+        gitops.git(self.repo, "checkout", "--quiet", "-B", "feat/parent", "origin/main")
+        parent_sha = self.commit_file(
+            "feat/parent", "src/auth/parent_base.py", "def parent_auth():\n    return True\n")
+        self.push("feat/parent")
+        # Return local checkout to main so HEAD is NOT feat/parent.
+        gitops.git(self.repo, "checkout", "--quiet", "main")
+
+        # Missing base on origin fails cleanly before saving state.
+        with self.assertRaisesRegex(gitops.GitError, "origin has no feat/missing"):
+            self.run_review("configure", feature, "--risk", "high",
+                            "--risk-area", "auth", "--base", "feat/missing")
+        self.assertFalse(fleet.feature_state_path(self.REPO_KEY, feature).exists())
+        self.assertFalse(fleet.review_state_path(self.REPO_KEY, feature).exists())
+
+        # Configure stacked base BEFORE handoff.
+        rc, _, _ = self.run_review(
+            "configure", feature, "--risk", "high", "--risk-area", "auth",
+            "--component", "backend=src/auth/", "--os", "linux", "--base", "feat/parent",
+        )
+        self.assertEqual(rc, 0)
+        self.assertEqual(fleet.load_feature_state(self.REPO_KEY, feature), {"base": "feat/parent"})
+        self.assertEqual(cli.stacked_on(self.REPO_KEY, feature), "feat/parent")
+
+        # Pre-handoff capstan-dispatch design-review resolves feat/parent, not main.
+        host = cli.hosts.Host(
+            server_id="worker-1", label="worker", online=True, agents_known=True,
+            os="linux", max_heavy=2, reserve_for=None, is_self=True,
+            tags={"os": "linux", "max_heavy": "2"},
+        )
+        workspace = cli.workspaces.Workspace("wks-dr", "/work/dr", "/work/dr", parent_sha)
+        check_ticket = dispatch.feature_check("design-review")
+        with (mock.patch.object(cli, "fleet_state", return_value=({}, [host], {})),
+              mock.patch.object(cli.workspaces, "set_up", return_value=workspace) as set_up):
+            _, placement, _ = cli.place_ticket(
+                self.repo, self.REPO_KEY, feature, check_ticket, "design-reviewer",
+                lambda _: {"provider": "codex/sol", "family": "openai"},
+            )
+        self.assertEqual(placement["base"], "feat/parent")
+        self.assertEqual(set_up.call_args.args[5], "feat/parent")
+
+        # capstan-review record design-review resolves feat/parent + parent_sha.
+        rc, out, _ = self.run_review("record", feature, "design-review", "--result", "pass", "--json")
+        self.assertEqual(rc, 0)
+        recorded = json.loads(out)
+        self.assertEqual(recorded["base_branch"], "feat/parent")
+        self.assertEqual(recorded["base_sha"], parent_sha)
+
+        # Build feat/<feature> from origin/feat/parent and verify freshness & check resolve feat/parent.
+        gitops.git(self.repo, "checkout", "--quiet", "-B", f"feat/{feature}", "origin/feat/parent")
+        self.commit_file(
+            f"feat/{feature}", "src/auth/stacked_feature.py",
+            "def stacked_fn():\n    return 42\n")
+        self.push(f"feat/{feature}")
+        for check_id in ("qa-linux", "adversarial-review", "review-backend"):
+            self.assertEqual(self.run_review("record", feature, check_id, "--result", "pass")[0], 0)
+        self.assertEqual(self.run_review(
+            "record", feature, "review-concurrency", "--result", "pass",
+            "--concurrency-matrix-verified", "--concurrency-deterministic")[0], 0)
+        self.assertEqual(
+            self.run_review("record", feature, "review-consolidation", "--result", "pass")[0], 0)
+
+        rc, out, _ = self.run_review("freshness", feature, "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["current_base_branch"], "feat/parent")
+
+        rc, out, _ = self.run_review("check", feature, "--stage", "pr", "--json")
+        self.assertEqual(rc, 0)
+        gate = json.loads(out)
+        self.assertEqual(gate["verdict"], "PASS")
+        self.assertEqual(gate["freshness"]["current_base_branch"], "feat/parent")
+
+        # Even if feature.yaml is absent (older state), stacked_on falls back to review.yaml["base"].
+        fleet.feature_state_path(self.REPO_KEY, feature).unlink()
+        self.assertEqual(cli.stacked_on(self.REPO_KEY, feature), "feat/parent")
+
+    def test_external_backend_design_review_fixed_finding_does_not_trip_freshness_or_pr_gate(self):
+        feature = "anytype-design-fix"
+        self.assertEqual(self.run_review(
+            "configure", feature, "--risk", "high", "--risk-area", "auth",
+            "--component", "backend=src/auth/", "--os", "linux",
+        )[0], 0)
+
+        # Add two design-review findings (as in an Anytype-backed feature).
+        self.assertEqual(self.run_review(
+            "finding-add", feature, "--id", "DR-001", "--phase", "design-review",
+            "--reviewer", "design-review", "--severity", "blocking",
+            "--title", "Specify token TTL invariant", "--impact", "Unbounded session life",
+            "--prerequisites", "Token issued", "--evidence-kind", "source-inspection",
+            "--evidence", "Design doc omits max TTL", "--component", "backend",
+            "--owner", "architect",
+        )[0], 0)
+        self.assertEqual(self.run_review(
+            "finding-add", feature, "--id", "DR-002", "--phase", "design-review",
+            "--reviewer", "design-review", "--severity", "high",
+            "--title", "Clarify rotation error path", "--impact", "Ambiguous client retry",
+            "--prerequisites", "Concurrent refresh", "--evidence-kind", "source-inspection",
+            "--evidence", "Design doc section 4", "--component", "backend",
+            "--owner", "architect",
+        )[0], 0)
+
+        # Update DR-001 with non-git revision notes (no --fixed-in / --verified-at).
+        rc, out, _ = self.run_review(
+            "finding-update", feature, "DR-001",
+            "--disposition", "fixed",
+            "--fixed-in-revision", "Anytype design doc updated 2026-04-19",
+            "--verification-status", "verified",
+            "--verified-at-revision", "design-review-2",
+            "--regression-coverage", "Ticket 001 AC",
+            "--json",
+        )
+        self.assertEqual(rc, 0)
+        updated_1 = json.loads(out)
+        self.assertEqual(updated_1["fixed_in_revision"], "Anytype design doc updated 2026-04-19")
+        self.assertEqual(updated_1["verified_at_revision"], "design-review-2")
+
+        # Update DR-002 passing non-git strings even via --fixed-in / --verified-at.
+        rc, _, _ = self.run_review(
+            "finding-update", feature, "DR-002",
+            "--disposition", "fixed",
+            "--fixed-in", "anytype:design-v2",
+            "--verification-status", "verified",
+            "--verified-at", "design-review-2",
+            "--regression-not-practical", "Design-only specification clarification",
+        )
+        self.assertEqual(rc, 0)
+
+        # Record design-review-2 pass -> design gate passes.
+        self.assertEqual(
+            self.run_review("record", feature, "design-review-2", "--result", "pass")[0], 0)
+        rc, out, _ = self.run_review("check", feature, "--stage", "design", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["verdict"], "PASS")
+
+        # Now implement commits touching src/auth/ (the backend component!) and pass code reviews.
+        gitops.git(self.repo, "checkout", "--quiet", "-B", f"feat/{feature}", "origin/main")
+        self.commit_file(
+            f"feat/{feature}", "src/auth/token_store.py",
+            "def verify_session_token(tok):\n    return bool(tok)\n")
+        self.push(f"feat/{feature}")
+        for check_id in ("qa-linux", "adversarial-review", "review-backend"):
+            self.assertEqual(self.run_review("record", feature, check_id, "--result", "pass")[0], 0)
+        self.assertEqual(self.run_review(
+            "record", feature, "review-concurrency", "--result", "pass",
+            "--concurrency-matrix-verified", "--concurrency-deterministic")[0], 0)
+        self.assertEqual(
+            self.run_review("record", feature, "review-consolidation", "--result", "pass")[0], 0)
+
+        # Freshness and PR gate must NOT trip on DR-001 or DR-002!
+        rc, out, _ = self.run_review("freshness", feature, "--json")
+        self.assertEqual(rc, 0)
+        freshness = json.loads(out)
+        self.assertEqual(freshness["stale_findings"], [])
+
+        rc, out, _ = self.run_review("check", feature, "--stage", "pr", "--json")
+        self.assertEqual(rc, 0)
+        self.assertEqual(json.loads(out)["verdict"], "PASS")
 
 
 class PoolAndBriefIntegrityTests(unittest.TestCase):
