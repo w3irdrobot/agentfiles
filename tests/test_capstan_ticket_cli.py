@@ -271,6 +271,72 @@ class RepoFilesTicketCliTests(TicketCliFixture):
                                  "  001 — Build (any, heavy)\n"
                                  "  002 — Ship (any, heavy)\n")
 
+    def test_plan_warns_when_feature_has_externally_blocked_tickets(self):
+        self.ticket("ticket-create", "--id", "001", "--title", "Merge work")
+        self.ticket("ticket-create", "--id", "002", "--title", "Post-merge rollout",
+                    "--blocker", "Wait for prod enablement")
+
+        output, _ = self.run_cli("capstan-plan", "--repo", str(self.repo), "--feature", "f")
+        self.assertIn("Available:\n  001 — Merge work (any, heavy)\n", output)
+        self.assertIn("Note: externally blocked ticket(s) 002", output)
+        self.assertIn("capstan-ticket ticket-move", output)
+
+        json_out, _ = self.run_cli(
+            "capstan-plan", "--repo", str(self.repo), "--feature", "f", "--json")
+        summary = json.loads(json_out)
+        self.assertEqual(summary["errors"], [])
+        self.assertEqual(summary["available"], ["001"])
+        self.assertEqual(len(summary["warnings"]), 1)
+        self.assertIn("002", summary["warnings"][0])
+        self.assertIn("capstan-ticket ticket-move", summary["warnings"][0])
+
+        # Once merge work finishes, the externally blocked ticket still triggers the note.
+        self.ticket("status", "001", "done")
+        output, _ = self.run_cli("capstan-plan", "--repo", str(self.repo), "--feature", "f")
+        self.assertIn("Nothing available.\n", output)
+        self.assertIn("Note: externally blocked ticket(s) 002", output)
+
+        # Once the blocked ticket is done, the warning disappears.
+        self.ticket("status", "002", "done")
+        output, _ = self.run_cli("capstan-plan", "--repo", str(self.repo), "--feature", "f")
+        self.assertEqual(output, "Nothing available.\n")
+        json_out, _ = self.run_cli(
+            "capstan-plan", "--repo", str(self.repo), "--feature", "f", "--json")
+        self.assertEqual(json.loads(json_out)["warnings"], [])
+
+    def test_ticket_move_cli_moves_tickets_between_features(self):
+        self.ticket("feature-create", "--title", "Source")
+        self.run_cli("capstan-ticket", "feature-create", "--feature", "followup",
+                     "--title", "Follow-up", "--repo", str(self.repo))
+        self.ticket("ticket-create", "--id", "001", "--title", "Core")
+        self.ticket("ticket-create", "--id", "002", "--title", "Post-merge",
+                    "--depends-on", "001", "--blocker", "Wait for prod")
+
+        output, error = self.run_cli(
+            "capstan-ticket", "ticket-move", "--id", "002",
+            "--from", "f", "--to", "followup", "--repo", str(self.repo),
+            expected=1,
+        )
+        self.assertEqual(output, "")
+        self.assertIn("--convert-deps-to-blockers", error)
+
+        output, _ = self.run_cli(
+            "capstan-ticket", "ticket-move", "--id", "002",
+            "--from", "f", "--to", "followup", "--convert-deps-to-blockers",
+            "--repo", str(self.repo),
+        )
+        self.assertEqual(
+            output,
+            "Moved ticket 002 from f to followup "
+            "(converted 1 cross-feature dependency to blocker).\n",
+        )
+        self.assertEqual(self.ticket("list")[0], "001\tplanned\tCore\n")
+        dst_out, _ = self.run_cli(
+            "capstan-ticket", "list", "--feature", "followup", "--repo", str(self.repo), "--json")
+        dst_tickets = json.loads(dst_out)["tickets"]
+        self.assertEqual([t["id"] for t in dst_tickets], ["002"])
+        self.assertEqual(dst_tickets[0]["blockers"], ["Wait for prod", "Depends on f/001"])
+
     def test_write_commands_print_one_line_naming_what_they_wrote(self):
         writes = (
             (("feature-create", "--title", "Build"), "", "Created feature f.\n"),
@@ -453,6 +519,28 @@ class ExternalTicketCliTests(TicketCliFixture):
             mock.call.close_feature(key, "f"),
         ])
         self.assertFalse(self.docs.exists())
+
+    def test_ticket_move_forwards_ids_and_flags_to_backend(self):
+        self.backend.ticket_move.return_value = {
+            "moved": ["005", "006"],
+            "converted_dependencies": 2,
+        }
+
+        output, _ = self.run_cli(
+            "capstan-ticket", "ticket-move", "--id", "005", "--id", "006",
+            "--from", "feat-a", "--to", "feat-b", "--convert-deps-to-blockers",
+            "--repo", str(self.repo),
+        )
+
+        self.assertEqual(
+            output,
+            "Moved tickets 005, 006 from feat-a to feat-b "
+            "(converted 2 cross-feature dependencies to blockers).\n",
+        )
+        self.backend.ticket_move.assert_called_once_with(
+            self.KEY, "feat-a", "feat-b", ["005", "006"],
+            convert_deps_to_blockers=True,
+        )
 
 
 if __name__ == "__main__":

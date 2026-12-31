@@ -1294,6 +1294,114 @@ class RoundTripTests(AnytypeTestCase):
         with self.assertRaisesRegex(backends.BackendError, "one line"):
             self.create_ticket("smoke", "001", "First", blockers=["two\nlines"])
 
+    def test_ticket_move_preserves_object_body_and_intra_subset_deps(self):
+        self.create_feature("src", "Source")
+        self.create_feature("dst", "Destination")
+        self.create_ticket("src", "001", "Stay here", body="Stays in src.\n")
+        obj_002 = self.create_ticket(
+            "src", "002", "Move first", body="## Outcome\n\nMoved body two.\n",
+            os="linux", workload="light", preserve_commits=True,
+            blockers=["Post-merge rollout"])
+        obj_003 = self.create_ticket(
+            "src", "003", "Move second", depends_on=["002"],
+            body="## Outcome\n\nMoved body three.\n")
+        blocks_002 = copy.deepcopy(self.app.objects[obj_002]["blocks"])
+        blocks_003 = copy.deepcopy(self.app.objects[obj_003]["blocks"])
+
+        self.app.requests.clear()
+        result = self.backend.ticket_move(REPO_KEY, "src", "dst", ["002", "003"])
+
+        self.assertEqual(result, {"moved": ["002", "003"], "converted_dependencies": 0})
+        # Objects stay in place (no DELETE/POST) and their native blocks aren't rewritten.
+        self.assertEqual(
+            [m for m, path, _, _ in self.app.requests
+             if m in ("DELETE", "POST") and "/search" not in path],
+            [],
+        )
+        self.assertEqual(self.app.objects[obj_002]["blocks"], blocks_002)
+        self.assertEqual(self.app.objects[obj_003]["blocks"], blocks_003)
+
+        src_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "src")[0])
+        dst_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "dst")[0])
+        self.assertEqual(src_plan.errors, [])
+        self.assertEqual(dst_plan.errors, [])
+        self.assertEqual([t.id for t in src_plan.tickets], ["001"])
+        self.assertEqual([t.id for t in dst_plan.tickets], ["002", "003"])
+
+        moved_002 = self.backend.read_ticket(REPO_KEY, "dst", "002")
+        moved_003 = self.backend.read_ticket(REPO_KEY, "dst", "003")
+        self.assertEqual(moved_002.blockers, ["Post-merge rollout"])
+        self.assertEqual((moved_002.os, moved_002.workload, moved_002.preserve_commits),
+                         ("linux", "light", True))
+        self.assertEqual(moved_002.body, document.parse_markdown("## Outcome\n\nMoved body two.\n"))
+        self.assertEqual(moved_003.depends_on, ["002"])
+        self.assertEqual(moved_003.body, document.parse_markdown("## Outcome\n\nMoved body three.\n"))
+
+    def test_ticket_move_fails_cleanly_on_cross_feature_deps_both_directions(self):
+        self.create_feature("src", "Source")
+        self.create_feature("dst", "Destination")
+        self.create_ticket("src", "001", "Base")
+        self.create_ticket("src", "002", "Middle", depends_on=["001"])
+        self.create_ticket("src", "003", "Dependent", depends_on=["002"])
+
+        self.app.requests.clear()
+        with self.assertRaisesRegex(backends.BackendError, "002 depends on 001.*--convert-deps-to-blockers"):
+            self.backend.ticket_move(REPO_KEY, "src", "dst", ["002", "003"])
+        self.assertEqual([m for m, _, _, _ in self.app.requests if m == "PATCH"], [])
+
+        self.app.requests.clear()
+        with self.assertRaisesRegex(backends.BackendError, "003 in src depends on moved ticket.*002"):
+            self.backend.ticket_move(REPO_KEY, "src", "dst", ["001", "002"])
+        self.assertEqual([m for m, _, _, _ in self.app.requests if m == "PATCH"], [])
+
+        src_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "src")[0])
+        self.assertEqual([t.id for t in src_plan.tickets], ["001", "002", "003"])
+
+    def test_ticket_move_converts_cross_feature_deps_to_blockers_and_keeps_intra_deps(self):
+        self.create_feature("src", "Source")
+        self.create_feature("dst", "Destination")
+        self.create_ticket("src", "001", "Base")
+        self.create_ticket("src", "002", "Follow-up A", depends_on=["001"],
+                           blockers=["Wait for prod"])
+        self.create_ticket("src", "003", "Follow-up B", depends_on=["001", "002"])
+        self.create_ticket("src", "004", "Stays behind", depends_on=["001", "002"])
+
+        result = self.backend.ticket_move(
+            REPO_KEY, "src", "dst", ["002", "003"], convert_deps_to_blockers=True)
+
+        self.assertEqual(result, {"moved": ["002", "003"], "converted_dependencies": 3})
+        src_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "src")[0])
+        dst_plan = tickets.build_plan(self.backend.read_plan(REPO_KEY, "dst")[0])
+        self.assertEqual(src_plan.errors, [])
+        self.assertEqual(dst_plan.errors, [])
+
+        stay_004 = next(t for t in src_plan.tickets if t.id == "004")
+        self.assertEqual(stay_004.depends_on, ["001"])
+        self.assertEqual(stay_004.blockers, ["Depends on dst/002"])
+
+        moved_002 = next(t for t in dst_plan.tickets if t.id == "002")
+        self.assertEqual(moved_002.depends_on, [])
+        self.assertEqual(moved_002.blockers, ["Wait for prod", "Depends on src/001"])
+
+        moved_003 = next(t for t in dst_plan.tickets if t.id == "003")
+        self.assertEqual(moved_003.depends_on, ["002"])
+        self.assertEqual(moved_003.blockers, ["Depends on src/001"])
+
+    def test_ticket_move_refuses_destination_collision_and_same_feature(self):
+        self.create_feature("src", "Source")
+        self.create_feature("dst", "Destination")
+        self.create_ticket("src", "001", "First")
+        self.create_ticket("src", "002", "Second")
+        self.create_ticket("dst", "002", "Existing in dst")
+
+        self.app.requests.clear()
+        with self.assertRaisesRegex(backends.BackendError, "002 already exists in dst"):
+            self.backend.ticket_move(REPO_KEY, "src", "dst", ["001", "002"])
+        self.assertEqual([m for m, _, _, _ in self.app.requests if m == "PATCH"], [])
+
+        with self.assertRaisesRegex(backends.BackendError, "must differ"):
+            self.backend.ticket_move(REPO_KEY, "src", "src", ["001"])
+
 
 class PrepareWorkerTests(AnytypeTestCase):
     def setUp(self):
@@ -1503,6 +1611,35 @@ class StubbedSpaceCliTests(AnytypeTestCase):
         for args, stdin, expected in writes:
             with self.subTest(command=args[0]):
                 self.assertEqual(self.ticket(*args, stdin=stdin), expected)
+
+    def test_ticket_move_cli_moves_group_and_converts_cross_deps(self):
+        self.run_cli("capstan-ticket", "feature-create", "--feature", "src", "--title", "Src")
+        self.run_cli("capstan-ticket", "feature-create", "--feature", "dst", "--title", "Dst")
+        self.run_cli("capstan-ticket", "ticket-create", "--feature", "src",
+                     "--id", "001", "--title", "Merge ticket")
+        self.run_cli("capstan-ticket", "ticket-create", "--feature", "src",
+                     "--id", "002", "--title", "Follow-up 1", "--depends-on", "001")
+        self.run_cli("capstan-ticket", "ticket-create", "--feature", "src",
+                     "--id", "003", "--title", "Follow-up 2", "--depends-on", "002")
+
+        output = self.run_cli(
+            "capstan-ticket", "ticket-move", "--id", "002", "--id", "003",
+            "--from", "src", "--to", "dst", "--convert-deps-to-blockers",
+        )
+
+        self.assertEqual(
+            output,
+            "Moved tickets 002, 003 from src to dst "
+            "(converted 1 cross-feature dependency to blocker).\n",
+        )
+        src_list = json.loads(self.run_cli("capstan-ticket", "list", "--feature", "src", "--json"))
+        dst_list = json.loads(self.run_cli("capstan-ticket", "list", "--feature", "dst", "--json"))
+        self.assertEqual(src_list["errors"], [])
+        self.assertEqual(dst_list["errors"], [])
+        self.assertEqual([t["id"] for t in src_list["tickets"]], ["001"])
+        self.assertEqual([t["id"] for t in dst_list["tickets"]], ["002", "003"])
+        self.assertEqual(dst_list["tickets"][0]["blockers"], ["Depends on src/001"])
+        self.assertEqual(dst_list["tickets"][1]["depends_on"], ["002"])
 
 
 class CliTests(unittest.TestCase):

@@ -427,8 +427,9 @@ def handoff(argv):
                 raise fleet.FleetError(f"{docs} isn't a directory; --docs is relative to {repo}")
         # Hamster starts in the workspace's folder, which is where this runs.
         starts_in_repo = Path.cwd().resolve().is_relative_to(repo)
+        effective_base = args.base or stacked_on(key, args.feature)
         prompt = hamster_prompt(args.feature, repo, docs, starts_in_repo, retires_in_repo,
-                                stacked_on=args.base, review_state=review_state)
+                                stacked_on=effective_base, review_state=review_state)
     if args.base is not None:
         # Saved before Hamster starts, so its first dispatch already uses it.
         record_base(repo, args.feature, args.base)
@@ -464,7 +465,8 @@ def record_base(repo, feature, base):
 
 def stacked_on(key, feature):
     """The branch a stacked feature starts from, or None for the default branch."""
-    return fleet.load_feature_state(key, feature).get("base")
+    return (fleet.load_feature_state(key, feature).get("base")
+            or fleet.load_review_state(key, feature).get("base"))
 
 
 def ticket_summary(ticket, ready_ids):
@@ -489,10 +491,32 @@ def read_plan(backend, key, feature):
     return plan
 
 
+def externally_blocked_tickets(ticket_plan):
+    """Unfinished tickets carrying external blockers that hold up feature checks."""
+    return [ticket for ticket in ticket_plan.tickets
+            if ticket.status not in ("done", "ready for review") and ticket.blockers]
+
+
+def plan_warnings(ticket_plan):
+    """Early notes for plans that are valid but will block feature checks later."""
+    if ticket_plan.errors:
+        return []
+    blocked = externally_blocked_tickets(ticket_plan)
+    if not blocked:
+        return []
+    ids = ", ".join(ticket.id for ticket in blocked)
+    return [
+        f"externally blocked ticket(s) {ids} will prevent feature checks "
+        "(qa-linux, qa-macos, reviews) from running until done; move post-merge "
+        "or follow-up tickets to another feature with `capstan-ticket ticket-move`"
+    ]
+
+
 def plan_summary(plan, ready):
     ready_ids = {ticket.id for ticket in ready}
     return {
         "errors": plan.errors,
+        "warnings": plan_warnings(plan),
         "available": [ticket.id for ticket in ready],
         "tickets": [ticket_summary(ticket, ready_ids) for ticket in plan.tickets],
     }
@@ -534,6 +558,7 @@ def plan(argv):
     if args.directory is not None and not ticket_plan.tickets and not ticket_plan.errors:
         ticket_plan.errors.append(f"no ticket files in {args.directory}")
     ready = tickets.available(ticket_plan)
+    warnings = plan_warnings(ticket_plan)
 
     if args.json:
         print(json.dumps(plan_summary(ticket_plan, ready), indent=2))
@@ -541,12 +566,15 @@ def plan(argv):
         print("Plan errors; nothing is available until they're fixed:")
         for error in ticket_plan.errors:
             print(f"  {error}")
-    elif ready:
-        print("Available:")
-        for ticket in ready:
-            print(f"  {ticket_label(ticket)} ({ticket.os}, {ticket.workload})")
     else:
-        print("Nothing available.")
+        if ready:
+            print("Available:")
+            for ticket in ready:
+                print(f"  {ticket_label(ticket)} ({ticket.os}, {ticket.workload})")
+        else:
+            print("Nothing available.")
+        for warning in warnings:
+            print(f"Note: {warning}")
     return 1 if ticket_plan.errors else 0
 
 
@@ -678,6 +706,16 @@ def ticket_command(argv):
     ticket_write_args(ticket_create, creating=True)
     ticket_update = commands.add_parser("ticket-update", help="update ticket fields or body")
     ticket_write_args(ticket_update, creating=False)
+    ticket_move = commands.add_parser(
+        "ticket-move", help="move one or more tickets to another feature")
+    ticket_move.add_argument("--id", dest="ids", action="append", required=True,
+                             help="ticket ID to move; repeatable for a group")
+    ticket_move.add_argument("--from", dest="src_feature", required=True,
+                             help="source feature")
+    ticket_move.add_argument("--to", dest="dst_feature", required=True,
+                             help="destination feature")
+    ticket_move.add_argument("--convert-deps-to-blockers", action="store_true",
+                             help="convert cross-feature depends_on edges into blocker lines")
     doc_set = commands.add_parser("doc-set", help="replace the design or feature decisions")
     doc_set.add_argument("kind", choices=("design", "decisions"))
     doc_set.add_argument("--file", default="-", help="body file (default: stdin)")
@@ -692,10 +730,12 @@ def ticket_command(argv):
                         ticket_create, ticket_update, doc_set, doc_append)
     for command in backend_commands:
         add_backend_options(command)
-    # `projects` lists across a backend, and init-project creates one, so
-    # neither takes a feature. init-space names its Space directly.
+    # `projects` lists across a backend, `init-project` creates one, and
+    # `ticket-move` takes `--from`/`--to`, so none takes `--feature`.
+    # `init-space` names its Space directly.
     add_backend_options(projects, feature=False)
     add_backend_options(init_project, feature=False)
+    add_backend_options(ticket_move, feature=False)
     args = parser.parse_args(argv)
 
     if args.action == "init-space":
@@ -724,6 +764,23 @@ def ticket_command(argv):
         else:
             for entry in entries:
                 print(entry["repo_key"])
+        return 0
+    if args.action == "ticket-move":
+        gitops.check_name("feature", args.src_feature)
+        gitops.check_name("feature", args.dst_feature)
+        result = backend.ticket_move(
+            key, args.src_feature, args.dst_feature, args.ids,
+            convert_deps_to_blockers=args.convert_deps_to_blockers)
+        moved = result["moved"] if isinstance(result, dict) else list(dict.fromkeys(args.ids))
+        converted = result.get("converted_dependencies", 0) if isinstance(result, dict) else 0
+        suffix = (
+            f" (converted {converted} cross-feature "
+            f"{'dependency' if converted == 1 else 'dependencies'} to blocker"
+            f"{'' if converted == 1 else 's'})"
+            if converted else ""
+        )
+        print(f"Moved ticket{'' if len(moved) == 1 else 's'} {', '.join(moved)} "
+              f"from {args.src_feature} to {args.dst_feature}{suffix}.")
         return 0
 
     feature = args.feature
@@ -875,11 +932,18 @@ def find_ticket(backend, key, feature, ticket_id):
     check = dispatch.feature_check(ticket_id)
     if check:
         if dispatch.check_requires_tickets_done(ticket_id):
-            unfinished = [ticket.id for ticket in ticket_plan.tickets
+            unfinished = [ticket for ticket in ticket_plan.tickets
                           if ticket.status not in ("done", "ready for review")]
             if unfinished:
-                raise fleet.FleetError(f"{ticket_id} checks the whole feature, but ticket(s) "
-                                       f"{', '.join(unfinished)} aren't done")
+                ids = ", ".join(ticket.id for ticket in unfinished)
+                blocked = [ticket.id for ticket in unfinished if ticket.blockers]
+                detail = (f" (externally blocked: {', '.join(blocked)})"
+                          if blocked else "")
+                raise fleet.FleetError(
+                    f"{ticket_id} checks the whole feature, but ticket(s) {ids} "
+                    f"aren't done{detail}; finish them or move post-merge/follow-up "
+                    f"tickets out with `capstan-ticket ticket-move --id <id> "
+                    f"--from {feature} --to <dst-feature>`")
         return check
     found = [ticket for ticket in ticket_plan.tickets if ticket.id == ticket_id]
     if not found:
@@ -1501,8 +1565,14 @@ def review_command(argv):
     fupd.add_argument("--disposition", choices=review.DISPOSITIONS)
     fupd.add_argument("--owner")
     fupd.add_argument("--verification-status", choices=review.VERIFICATION_STATUSES)
-    fupd.add_argument("--fixed-in", dest="fixed_in_commit")
-    fupd.add_argument("--verified-at", dest="verified_at_commit")
+    fupd.add_argument("--fixed-in", dest="fixed_in_commit",
+                      help="commit SHA where fix landed (optional for design-review)")
+    fupd.add_argument("--fixed-in-revision",
+                      help="non-git revision or note for design-review fixes")
+    fupd.add_argument("--verified-at", dest="verified_at_commit",
+                      help="commit SHA where fix was verified (optional for design-review)")
+    fupd.add_argument("--verified-at-revision",
+                      help="non-git verification reference for design-review fixes")
     fupd.add_argument("--regression-coverage")
     fupd.add_argument("--regression-not-practical", dest="regression_not_practical_reason")
     fupd.add_argument("--out-of-scope-rationale")
@@ -1584,6 +1654,8 @@ def review_command(argv):
                     require_adversarial_review=args.require_adversarial_review,
                     base=args.base,
                 )
+                if args.base is not None:
+                    record_base(repo, args.feature, args.base)
                 fleet.save_review_state(key, args.feature, rstate)
             summary = {
                 "feature": args.feature,
@@ -1659,7 +1731,9 @@ def review_command(argv):
                             tracking_ref=item.get("tracking_ref"),
                             deferred_by=item.get("deferred_by"),
                             fixed_in_commit=item.get("fixed_in_commit"),
+                            fixed_in_revision=item.get("fixed_in_revision"),
                             verified_at_commit=item.get("verified_at_commit"),
+                            verified_at_revision=item.get("verified_at_revision"),
                             verification_status=item.get("verification_status", "unverified"),
                             regression_coverage=item.get("regression_coverage"),
                             regression_not_practical_reason=item.get("regression_not_practical_reason"),
@@ -1719,7 +1793,9 @@ def review_command(argv):
                 "owner": args.owner,
                 "verification_status": args.verification_status,
                 "fixed_in_commit": args.fixed_in_commit,
+                "fixed_in_revision": args.fixed_in_revision,
                 "verified_at_commit": args.verified_at_commit,
+                "verified_at_revision": args.verified_at_revision,
                 "regression_coverage": args.regression_coverage,
                 "regression_not_practical_reason": args.regression_not_practical_reason,
                 "out_of_scope_rationale": args.out_of_scope_rationale,

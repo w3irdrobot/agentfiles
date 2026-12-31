@@ -205,6 +205,136 @@ class RepoFilesBackend(TicketBackend):
         path.write_text(text)
         return path
 
+    def ticket_move(
+        self, repo_key, src_feature, dst_feature, ticket_ids, *,
+        convert_deps_to_blockers=False
+    ):
+        if self.override is not None:
+            raise BackendError("ticket-move cannot be used with a --tickets directory override")
+        if isinstance(ticket_ids, str):
+            ticket_ids = [ticket_ids]
+        unique_ids = list(dict.fromkeys(ticket_ids))
+        if not unique_ids:
+            raise BackendError("at least one ticket ID is required")
+        for ticket_id in unique_ids:
+            self.checked_id(ticket_id)
+        if src_feature == dst_feature:
+            raise BackendError("source and destination features must differ")
+
+        src_docs = self.docs_dir(src_feature)
+        dst_docs = self.docs_dir(dst_feature)
+        if not src_docs.is_dir():
+            raise BackendError(f"{src_docs} is missing")
+        if not dst_docs.is_dir():
+            raise BackendError(f"{dst_docs} is missing")
+        src_dir = self.tickets_dir(src_feature)
+        dst_dir = self.tickets_dir(dst_feature)
+        if not src_dir.is_dir():
+            raise BackendError(f"{src_dir}: ticket directory is missing")
+
+        moved = []
+        moved_paths = set()
+        for ticket_id in unique_ids:
+            path = self.ticket_path(src_feature, ticket_id)
+            if dst_dir.is_dir():
+                if ticket_files.tickets_with_id(dst_dir, ticket_id):
+                    raise BackendError(f"ticket {ticket_id} already exists in {dst_feature}")
+                if (dst_dir / path.name).exists():
+                    raise BackendError(
+                        f"can't move {path.name} to {dst_dir}: it already exists")
+            text = path.read_text()
+            try:
+                frontmatter, _ = ticket_files.parse_frontmatter(text, path.name)
+            except ticket_files.TicketFileError as error:
+                raise BackendError(str(error)) from None
+            moved.append((ticket_id, path, text, frontmatter))
+            moved_paths.add(path)
+
+        remaining = []
+        for path in sorted(src_dir.iterdir()):
+            if path in moved_paths or not ticket_files.TICKET_FILE.match(path.name):
+                continue
+            text = path.read_text()
+            try:
+                frontmatter, _ = ticket_files.parse_frontmatter(text, path.name)
+            except ticket_files.TicketFileError as error:
+                raise BackendError(str(error)) from None
+            remaining.append((path, text, frontmatter))
+
+        moved_id_set = set(unique_ids)
+        dep_errors = []
+        moved_texts = {}
+        src_texts = {}
+        converted = 0
+
+        for ticket_id, path, text, frontmatter in moved:
+            deps = frontmatter.get("depends_on") or []
+            kept_deps = [dep for dep in deps if dep in moved_id_set]
+            cross_deps = [dep for dep in deps if dep not in moved_id_set]
+            if cross_deps:
+                if not convert_deps_to_blockers:
+                    dep_errors.append(
+                        f"ticket {ticket_id} depends on {', '.join(cross_deps)} "
+                        f"in {src_feature}")
+                else:
+                    existing_blockers = list(frontmatter.get("blockers") or [])
+                    for dep in cross_deps:
+                        line = f"Depends on {src_feature}/{dep}"
+                        if line not in existing_blockers:
+                            existing_blockers.append(line)
+                    try:
+                        moved_texts[path] = ticket_files.set_frontmatter(
+                            text,
+                            {"depends_on": kept_deps, "blockers": existing_blockers},
+                            path.name,
+                        )
+                    except ticket_files.TicketFileError as error:
+                        raise BackendError(str(error)) from None
+                    converted += len(cross_deps)
+
+        for path, text, frontmatter in remaining:
+            rem_id = frontmatter.get("id") or path.name
+            deps = frontmatter.get("depends_on") or []
+            kept_deps = [dep for dep in deps if dep not in moved_id_set]
+            cross_deps = [dep for dep in deps if dep in moved_id_set]
+            if cross_deps:
+                if not convert_deps_to_blockers:
+                    dep_errors.append(
+                        f"ticket {rem_id} in {src_feature} depends on moved ticket(s) "
+                        f"{', '.join(cross_deps)}")
+                else:
+                    existing_blockers = list(frontmatter.get("blockers") or [])
+                    for dep in cross_deps:
+                        line = f"Depends on {dst_feature}/{dep}"
+                        if line not in existing_blockers:
+                            existing_blockers.append(line)
+                    try:
+                        src_texts[path] = ticket_files.set_frontmatter(
+                            text,
+                            {"depends_on": kept_deps, "blockers": existing_blockers},
+                            path.name,
+                        )
+                    except ticket_files.TicketFileError as error:
+                        raise BackendError(str(error)) from None
+                    converted += len(cross_deps)
+
+        if dep_errors:
+            raise BackendError(
+                "; ".join(dep_errors)
+                + "; move them together or pass --convert-deps-to-blockers")
+
+        dst_dir.mkdir(parents=True, exist_ok=True)
+        for path, updated_text in src_texts.items():
+            path.write_text(updated_text)
+        for _, path, _, _ in moved:
+            dst_path = dst_dir / path.name
+            if path in moved_texts:
+                dst_path.write_text(moved_texts[path])
+                path.unlink()
+            else:
+                path.rename(dst_path)
+        return {"moved": unique_ids, "converted_dependencies": converted}
+
     def refuse_unknown_fields(self, fields):
         unknown = sorted(set(fields) - set(TICKET_FIELDS))
         if unknown:

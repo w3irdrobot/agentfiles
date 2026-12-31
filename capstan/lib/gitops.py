@@ -473,6 +473,8 @@ def inspect_branch_state(repo, feature, state, *, stacked_on=None, fetch=True):
     # Check verified fixed findings against commits since verified_at_commit.
     per_finding = {}
     for finding in (state or {}).get("findings", ()):
+        if finding.get("phase") == "design-review":
+            continue
         if finding.get("disposition") != "fixed" or finding.get("verification_status") != "verified":
             continue
         verified_commit = finding.get("verified_at_commit")

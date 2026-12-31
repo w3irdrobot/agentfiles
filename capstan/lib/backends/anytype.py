@@ -133,6 +133,14 @@ def bool_property(properties, key):
     return bool(value)
 
 
+def _merge_blocker_lines(existing, additions):
+    merged = list(existing)
+    for line in additions:
+        if line not in merged:
+            merged.append(line)
+    return merged
+
+
 def sorted_docs(docs):
     """Decisions docs in the order the combined read prints them."""
     return sorted(docs, key=lambda row: (row.get("name") or "", row["id"]))
@@ -1016,6 +1024,128 @@ class AnytypeBackend(TicketBackend):
             ops.extend(self.replace_body_ops(self.space_id(), row["id"], body))
         self.patch_object(self.space_id(), row["id"], ops)
         return row["id"]
+
+    def ticket_move(
+        self, repo_key, src_feature, dst_feature, ticket_ids, *,
+        convert_deps_to_blockers=False
+    ):
+        if isinstance(ticket_ids, str):
+            ticket_ids = [ticket_ids]
+        unique_ids = list(dict.fromkeys(ticket_ids))
+        if not unique_ids:
+            raise BackendError("at least one ticket ID is required")
+        for ticket_id in unique_ids:
+            self.checked_id(ticket_id)
+        if src_feature == dst_feature:
+            raise BackendError("source and destination features must differ")
+
+        project = self.project(repo_key)
+        src_row = self.feature(project, src_feature)
+        dst_row = self.feature(project, dst_feature)
+        rows = self.project_tickets(project)
+        id_by_obj = ticket_id_map(rows)
+
+        src_rows = [
+            row for row in rows
+            if src_row["id"] in object_ids(row.get("properties") or {}, PROP_FEATURE)
+        ]
+        dst_rows = [
+            row for row in rows
+            if dst_row["id"] in object_ids(row.get("properties") or {}, PROP_FEATURE)
+        ]
+
+        moved = []
+        for ticket_id in unique_ids:
+            matches = [
+                row for row in src_rows
+                if text_property(row.get("properties") or {}, PROP_TICKET_ID) == ticket_id
+            ]
+            if not matches:
+                raise BackendError(f"no ticket {ticket_id} in {src_feature}")
+            if len(matches) > 1:
+                raise BackendError(
+                    f"several Anytype tickets have id {ticket_id} in {src_feature}")
+            dst_matches = [
+                row for row in dst_rows
+                if text_property(row.get("properties") or {}, PROP_TICKET_ID) == ticket_id
+            ]
+            if dst_matches:
+                raise BackendError(f"ticket {ticket_id} already exists in {dst_feature}")
+            moved.append((ticket_id, matches[0]))
+
+        moved_obj_ids = {row["id"] for _, row in moved}
+        dep_errors = []
+        moved_updates = {}
+        src_updates = {}
+        converted = 0
+
+        for ticket_id, row in moved:
+            props = row.get("properties") or {}
+            deps = object_ids(props, PROP_DEPENDS_ON)
+            kept_deps = [oid for oid in deps if oid in moved_obj_ids]
+            cross_deps = [oid for oid in deps if oid not in moved_obj_ids]
+            updates = {PROP_FEATURE: [dst_row["id"]]}
+            if cross_deps:
+                cross_labels = [id_by_obj.get(oid, oid) for oid in cross_deps]
+                if not convert_deps_to_blockers:
+                    dep_errors.append(
+                        f"ticket {ticket_id} depends on {', '.join(cross_labels)} "
+                        f"in {src_feature}")
+                else:
+                    existing_blockers = [
+                        line.strip()
+                        for line in text_property(props, PROP_BLOCKERS).splitlines()
+                        if line.strip()
+                    ]
+                    added = [f"Depends on {src_feature}/{label}" for label in cross_labels]
+                    new_blockers = _merge_blocker_lines(existing_blockers, added)
+                    self.check_blockers(new_blockers)
+                    updates[PROP_DEPENDS_ON] = kept_deps
+                    updates[PROP_BLOCKERS] = "\n".join(new_blockers)
+                    converted += len(cross_deps)
+            moved_updates[row["id"]] = updates
+
+        for rem_row in src_rows:
+            if rem_row["id"] in moved_obj_ids:
+                continue
+            props = rem_row.get("properties") or {}
+            rem_id = text_property(props, PROP_TICKET_ID) or rem_row["id"]
+            deps = object_ids(props, PROP_DEPENDS_ON)
+            kept_deps = [oid for oid in deps if oid not in moved_obj_ids]
+            cross_deps = [oid for oid in deps if oid in moved_obj_ids]
+            if cross_deps:
+                cross_labels = [id_by_obj.get(oid, oid) for oid in cross_deps]
+                if not convert_deps_to_blockers:
+                    dep_errors.append(
+                        f"ticket {rem_id} in {src_feature} depends on moved ticket(s) "
+                        f"{', '.join(cross_labels)}")
+                else:
+                    existing_blockers = [
+                        line.strip()
+                        for line in text_property(props, PROP_BLOCKERS).splitlines()
+                        if line.strip()
+                    ]
+                    added = [f"Depends on {dst_feature}/{label}" for label in cross_labels]
+                    new_blockers = _merge_blocker_lines(existing_blockers, added)
+                    self.check_blockers(new_blockers)
+                    src_updates[rem_row["id"]] = {
+                        PROP_DEPENDS_ON: kept_deps,
+                        PROP_BLOCKERS: "\n".join(new_blockers),
+                    }
+                    converted += len(cross_deps)
+
+        if dep_errors:
+            raise BackendError(
+                "; ".join(dep_errors)
+                + "; move them together or pass --convert-deps-to-blockers")
+
+        space_id = self.space_id()
+        for obj_id, updates in src_updates.items():
+            self.patch_object(space_id, obj_id, [{"op": "set_properties", "set": updates}])
+        for _, row in moved:
+            self.patch_object(
+                space_id, row["id"], [{"op": "set_properties", "set": moved_updates[row["id"]]}])
+        return {"moved": unique_ids, "converted_dependencies": converted}
 
     def doc_set(self, repo_key, feature, kind, doc):
         project = self.project(repo_key)

@@ -529,10 +529,11 @@ def validate_finding(finding):
                     errors.append(f"risk_acceptance.{key} must be a non-empty string")
 
     if disposition == "fixed":
-        if not str(finding.get("fixed_in_commit") or "").strip():
+        is_design = finding.get("phase") == "design-review"
+        if not is_design and not str(finding.get("fixed_in_commit") or "").strip():
             errors.append("fixed findings require fixed_in_commit")
         if finding.get("verification_status") == "verified":
-            if not str(finding.get("verified_at_commit") or "").strip():
+            if not is_design and not str(finding.get("verified_at_commit") or "").strip():
                 errors.append("verified fixed findings require verified_at_commit")
             has_reg = bool(str(finding.get("regression_coverage") or "").strip())
             has_excuse = bool(str(finding.get("regression_not_practical_reason") or "").strip())
@@ -554,7 +555,8 @@ def add_finding(state, *, phase, reviewer, severity, title, impact, prerequisite
                 preexisting_assessment=None, feature_depends_on=False,
                 increases_consequences=False, out_of_scope_rationale=None,
                 tracking_ref=None, deferred_by=None, fixed_in_commit=None,
-                verified_at_commit=None, verification_status="unverified",
+                fixed_in_revision=None, verified_at_commit=None,
+                verified_at_revision=None, verification_status="unverified",
                 regression_coverage=None, regression_not_practical_reason=None,
                 risk_acceptance=None):
     """Add one validated finding to `state['findings']` and return it."""
@@ -594,8 +596,12 @@ def add_finding(state, *, phase, reviewer, severity, title, impact, prerequisite
         entry["deferred_by"] = deferred_by
     if fixed_in_commit is not None:
         entry["fixed_in_commit"] = fixed_in_commit
+    if fixed_in_revision is not None:
+        entry["fixed_in_revision"] = fixed_in_revision
     if verified_at_commit is not None:
         entry["verified_at_commit"] = verified_at_commit
+    if verified_at_revision is not None:
+        entry["verified_at_revision"] = verified_at_revision
     if regression_coverage is not None:
         entry["regression_coverage"] = regression_coverage
     if regression_not_practical_reason is not None:
@@ -1120,6 +1126,8 @@ def evaluate_freshness(state, git_facts, *, checks=None):
     per_finding = git_facts.get("per_finding_verification", {})
     components = (state or {}).get("components", {})
     for finding in (state or {}).get("findings", ()):
+        if finding.get("phase") == "design-review":
+            continue
         if finding.get("disposition") != "fixed" or finding.get("verification_status") != "verified":
             continue
         if finding.get("severity") not in BLOCKING_SEVERITIES:

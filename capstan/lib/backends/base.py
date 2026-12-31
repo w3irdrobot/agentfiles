@@ -76,6 +76,13 @@ class TicketBackend(ABC):
         """Change a ticket's metadata fields, and its body when given."""
 
     @abstractmethod
+    def ticket_move(
+        self, repo_key, src_feature, dst_feature, ticket_ids, *,
+        convert_deps_to_blockers=False
+    ):
+        """Move one or more tickets from `src_feature` to `dst_feature`."""
+
+    @abstractmethod
     def doc_set(self, repo_key, feature, kind, doc: Document):
         """Replace the feature's `design` or `decisions` doc."""
 
