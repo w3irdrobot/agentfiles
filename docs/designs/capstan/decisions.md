@@ -200,17 +200,17 @@ Accepted: by 2026-12-03
 
 **Choice:** `capstan/models.yaml` holds the pool below. Dispatch intersects it
 with the host's installed providers, enforces cross-family diversity, and omits
-`thinkingOptionId` where a model doesn't support it (for example `maple/ergo`).
+`thinkingOptionId` where a model doesn't support it.
 
 | Role | Models |
 | --- | --- |
 | Architect | `claude/claude-fable-5-2`, `antigravity/gemini-4-neon`, or whatever strong model I open |
 | Hamster | `claude/claude-opus-5-5` (medium), `claude/claude-sonnet-5-5`, `codex/gpt-6.2-sol` |
-| Implementer and Fixer | `claude/claude-opus-5-5`, `codex/gpt-6.2-sol`, `antigravity/gemini-4-neon`, `maple/ergo`, `maple/inkling-2-small`, `maple/glm-5-3` |
-| Deslop | `claude/claude-sonnet-5-5`, `codex/gpt-6-luna`, `maple/ergo`, `maple/glm-5-3-flash`, `maple/deepseek-v4-1-flash`, `maple/inkling-2-small` |
-| Ticket QA and Cross-OS QA | the Implementer pool plus `maple/glm-5-3-flash`, `maple/deepseek-v4-1-flash` |
+| Implementer and Fixer | `claude/claude-opus-5-5`, `codex/gpt-6.2-sol`, `antigravity/gemini-4-neon`, `maple/inkling-2-small`, `maple/glm-5-3` |
+| Deslop | `codex/gpt-6-luna`, `maple/glm-5-3-flash`, `maple/deepseek-v4-1-flash-1214` |
+| Ticket QA and Cross-OS QA | the Implementer pool plus `maple/glm-5-3-flash`, `maple/deepseek-v4-1-flash-1214` |
 | Final Reviewer | `claude/claude-fable-5-2`, `claude/claude-opus-5-5`, `codex/gpt-6.2-sol`, `antigravity/gemini-4-neon` |
-| Security review and refusal fallback | `maple/ergo` first; `maple/deepseek-v4-1-flash-1017-uncensored` last, paired with a stronger reviewer |
+| Security review and refusal fallback | `maple/inkling-2-small-uncensored` first; `maple/deepseek-v4-1-flash-1214-uncensored` last, paired with a stronger reviewer |
 
 `codex/gpt-6.2-astra` and `maple/kimi-k3-1-pro` are excluded from every role.
 
@@ -219,6 +219,12 @@ enough for a focused deslop pass.
 
 **Tradeoff:** Hamster has no Gemini option for now; I chose `gpt-6.2-sol`
 over checking `6.1-sol` pricing on 2026-12-03.
+
+Amended (2027-01-02): updated the Maple entries to match Maple's live catalog —
+removed `maple/ergo` (no longer offered), moved `deepseek-v4-1-flash` and
+`deepseek-v4-1-flash-1017-uncensored` to their `-1214` replacements, dropped
+Maple from `adversarial-reviewer`, and moved `security-review` to the new
+`maple/inkling-2-small-uncensored`.
 
 ## D-013 — Repo workspace setup when present, plain worktrees otherwise
 
@@ -566,8 +572,8 @@ the whole ticket still qualifies or runs Deslop. Carrying an approval requires
 an actual Deslop pass.
 
 `role_thinking` in `capstan/models.yaml` sets Deslop to `low`. GPT-6 Luna,
-GLM 5.3 Flash, and DeepSeek V4.1 Flash offer that option. Ergo has no thinking
-options, so its launch omits `thinkingOptionId`. Other roles use their
+GLM 5.3 Flash, and DeepSeek V4.1 Flash (1214) offer that option. Models without
+thinking options still omit `thinkingOptionId`. Other roles use their
 models' configured thinking levels.
 
 **Why:** Small diffs can go straight to QA. A lower thinking setting keeps

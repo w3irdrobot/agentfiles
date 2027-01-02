@@ -269,9 +269,9 @@ when idle.
 `capstan/models.yaml` lists the pool for each role. At dispatch Capstan intersects
 the pool with the target host's installed providers, enforces family diversity
 (QA differs from the Implementer, the Final Reviewer avoids the dominant ticket
-family), and leaves `thinkingOptionId` out for models that don't support it, such
-as `maple/ergo`. `codex/gpt-6.2-astra` and `maple/kimi-k3-1-pro` are excluded
-everywhere. The full pool is in [D-012](decisions.md#d-012--model-pool-per-role).
+family), and leaves `thinkingOptionId` out for models that don't support it.
+`codex/gpt-6.2-astra` and `maple/kimi-k3-1-pro` are excluded everywhere. The
+full pool is in [D-012](decisions.md#d-012--model-pool-per-role).
 
 ### Repositories and workspaces
 
