@@ -2,7 +2,7 @@
 #
 # `family` is who trained the model, not who serves it, so diversity checks
 # still hold when one provider serves several families. Maple doesn't say who
-# trained ergo or inkling, so each counts as its own family.
+# trained inkling, so it counts as its own family.
 #
 # `thinking` is the thinking option Capstan launches with. It's null for models
 # that have no thinking options, and the launch leaves thinkingOptionId out.
@@ -26,12 +26,12 @@ models:
   codex/gpt-6.2-sol: {family: openai, thinking: high}
   codex/gpt-6-luna: {family: openai, thinking: medium}
   antigravity/gemini-4-neon: {family: google, thinking: high}
-  maple/ergo: {family: ergo, thinking: null}
   maple/inkling-2-small: {family: inkling, thinking: high}
+  maple/inkling-2-small-uncensored: {family: inkling, thinking: high}
   maple/glm-5-3: {family: zhipu, thinking: high}
   maple/glm-5-3-flash: {family: zhipu, thinking: high}
-  maple/deepseek-v4-1-flash: {family: deepseek, thinking: high}
-  maple/deepseek-v4-1-flash-1017-uncensored: {family: deepseek, thinking: high}
+  maple/deepseek-v4-1-flash-1214: {family: deepseek, thinking: high}
+  maple/deepseek-v4-1-flash-1214-uncensored: {family: deepseek, thinking: high}
 
 # Override the model's thinking level for these roles when it supports thinking.
 role_thinking:
@@ -49,25 +49,22 @@ roles:
     - claude/claude-opus-5-5
     - codex/gpt-6.2-sol
     - antigravity/gemini-4-neon
-    - maple/ergo
     - maple/inkling-2-small
     - maple/glm-5-3
   fixer: *builders
   # Readability cleanup on top of the formatter and linter: fast models only.
   deslop:
     - codex/gpt-6-luna
-    - maple/ergo
     - maple/glm-5-3-flash
-    - maple/deepseek-v4-1-flash
+    - maple/deepseek-v4-1-flash-1214
   ticket-qa: &qa
     - claude/claude-opus-5-5
     - codex/gpt-6.2-sol
     - antigravity/gemini-4-neon
-    - maple/ergo
     - maple/inkling-2-small
     - maple/glm-5-3
     - maple/glm-5-3-flash
-    - maple/deepseek-v4-1-flash
+    - maple/deepseek-v4-1-flash-1214
   cross-os-qa: *qa
   final-reviewer: &reviewers
     - claude/claude-fable-5-2
@@ -77,17 +74,13 @@ roles:
   design-reviewer: *reviewers
   specialist-reviewer: *reviewers
   review-consolidator: *reviewers
-  # Independent adversarial review: strong reasoning models plus defensive
-  # security pool; refusal-fallback remains last resort paired with a stronger reviewer.
-  adversarial-reviewer:
-    - claude/claude-fable-5-2
-    - claude/claude-opus-5-5
-    - codex/gpt-6.2-sol
-    - antigravity/gemini-4-neon
-    - maple/ergo
-  # Defensive security review; ergo first. The uncensored model is the last
-  # resort when other providers refuse, always paired with a stronger reviewer.
+  # Independent adversarial review: strong reasoning models; security-review and
+  # refusal-fallback remain separate pools for defensive security or refusals.
+  adversarial-reviewer: *reviewers
+  # Defensive security review; inkling-2-small-uncensored first. The DeepSeek
+  # uncensored model is the last resort when other providers refuse, always
+  # paired with a stronger reviewer.
   security-review:
-    - maple/ergo
+    - maple/inkling-2-small-uncensored
   refusal-fallback:
-    - maple/deepseek-v4-1-flash-1017-uncensored
+    - maple/deepseek-v4-1-flash-1214-uncensored
